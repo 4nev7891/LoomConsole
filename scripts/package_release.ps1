@@ -5,15 +5,15 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $distRoot = Join-Path $repoRoot "dist"
-$stageDir = Join-Path $distRoot "Loomy"
-$zipPath = Join-Path $distRoot "Loomy-v$Version-win64.zip"
+$stageDir = Join-Path $distRoot "LoomC"
+$zipPath = Join-Path $distRoot "LoomC-v$Version-win64.zip"
 
 if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "worker") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "docs") | Out-Null
 
-& (Join-Path $PSScriptRoot "build.ps1") -OutDir $stageDir -ExeName "Loomy.exe"
+& (Join-Path $PSScriptRoot "build.ps1") -OutDir $stageDir -ExeName "LoomC.exe"
 
 Get-ChildItem (Join-Path $repoRoot "src\worker\*.py") | ForEach-Object {
     Copy-Item $_.FullName (Join-Path $stageDir "worker\$($_.Name)") -Force

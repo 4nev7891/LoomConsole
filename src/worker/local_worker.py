@@ -2,7 +2,7 @@
 """local_worker.py — Model-agnostic OpenAI-compatible SSE work-order dispatcher.
 
 Reads active backend from portable backend.json (Ollama / LM Studio / Basalt / llama.cpp / vLLM),
-streams responses via SSE, auto-opens/focuses LocalAI Console, and publishes live job telemetry.
+streams responses via SSE, auto-opens/focuses LoomC (LoomConsole), and publishes live job telemetry.
 """
 
 from __future__ import annotations

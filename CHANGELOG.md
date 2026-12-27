@@ -2,7 +2,7 @@
 
 ## v1.0.0 — 首个开源预发布版
 
-- **三层解耦、模型无关架构**：统一工单调度器 (`worker_bus.py` / `local_worker.py` / `local_worker_mcp.py`) + 可插拔本地推理后端 + 零显存原生轻量控制台 (`Loomy.exe`)。
+- **三层解耦、模型无关架构**：统一工单调度器 (`worker_bus.py` / `local_worker.py` / `local_worker_mcp.py`) + 可插拔本地推理后端 + 零显存原生轻量控制台 (`LoomC.exe`)。
 - **开箱即用本地 AI 自动识别**：新增并发探测引擎 (`backend_discovery.py`) 与「本地 AI 后端」管理弹窗，自动识别 Ollama、LM Studio、Basalt、llama.cpp、vLLM/SGLang、Jan、TabbyAPI 及自定义 OpenAI 兼容端点。
 - **零门槛多 Agent 接入**：支持 Antigravity、Codex CLI、Claude Code、Cursor、Windsurf、DeepSeek Harness、Gemini CLI 一键配置；通过 MCP `initialize.instructions` 与 `prompts` 自动注入协作规范，并内置一键复制 3 行引导提示词。
 - **派单自动唤起与单实例聚焦**：Agent 派发工单时自动拉起或聚焦已运行的控制台并定位到该工单，设置中可一键开关。
@@ -13,4 +13,4 @@
   - 修复 `write_to_file` 在非零退出或 `BLOCKED`/`NEED_INPUT` 状态下误覆盖源码的风险。
   - 修复标准 OpenAI 接口因非标参数导致 HTTP 400/422 的兼容性问题（按需传递 `reasoning_effort`，自动回退 `stream_options`）。
   - 彻底清除全部硬编码个人路径、模型名与硬件常量，支持便携模式与 `%LOCALAPPDATA%` 标准模式。
-- **品牌定名与图标**：正式命名为 **Loomy**，启用多分辨率透明编织标志（`#0A64F3`）与圆角图标；修复 Antigravity 新版全局 MCP 路径（`~/.gemini/config/mcp_config.json`，兼容旧版路径）。
+- **品牌定名与图标**：项目命名为 **LoomConsole**，桌面软件命名为 **LoomC**，启用多分辨率透明编织标志（`#0A64F3`）与圆角图标；修复 Antigravity 新版全局 MCP 路径（`~/.gemini/config/mcp_config.json`，兼容旧版路径）。

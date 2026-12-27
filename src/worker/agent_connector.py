@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""agent_connector.py — Portable MCP auto-detection & safe config writer for LocalAI Console.
+"""agent_connector.py — Portable MCP auto-detection & safe config writer for LoomC (LoomConsole).
 
 Supports 7 built-in Agent platforms + custom JSON/TOML configs.
 Atomic writes with automatic .bak backups. Zero hardcoded personal paths.
@@ -42,7 +42,7 @@ DEFAULT_PREFS = {
 SERVER_KEYS = ("local_worker", "local-worker")
 
 AGENT_GUIDE_PROMPT = (
-    "你已接入 Loomy 本地 AI 控制台 MCP（local_worker）。\n"
+    "你已接入 LoomC 本地 AI 控制台 MCP（local_worker）。\n"
     "遇到独立的代码编写、单元测试、文档整理或大文件/日志排查时，请优先派发给 local_worker（写代码用 dispatch_local_worker 并尽量配合 write_to_file + verify_cmd + auto_retry=1，读大文件用 local_digest），并传入 caller / project / title 以便我在控制台实时查看流程与验收结果。\n"
     "你负责方案思考、任务拆解与最终复核，重活交给本地 AI，帮我节省云端 Token。"
 )
@@ -393,7 +393,7 @@ def _emit(payload: object) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="agent_connector", description="Loomy MCP connector")
+    parser = argparse.ArgumentParser(prog="agent_connector", description="LoomC MCP connector")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scan")
     sub.add_parser("prompt")

@@ -17,6 +17,8 @@ class LocalWorkerMcpTest(unittest.TestCase):
     def test_initialize_has_instructions_and_prompts(self):
         resp = mcp.handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         res = resp["result"]
+        self.assertEqual(res["serverInfo"]["name"], "loomc")
+        self.assertIn("LoomC", res["instructions"])
         self.assertIn("instructions", res)
         self.assertTrue(len(res["instructions"]) > 50)
         self.assertIn("prompts", res["capabilities"])

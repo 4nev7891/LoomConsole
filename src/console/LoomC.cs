@@ -17,7 +17,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace Loomy
+namespace LoomC
 {
     public class ChatMessage
     {
@@ -103,7 +103,7 @@ namespace Loomy
                 _hdrName = new CleanLabel();
                 _hdrName.Font = UiFonts.SmallBold;
                 _hdrName.ForeColor = Palette.Ink;
-                _hdrName.Text = !string.IsNullOrEmpty(msg.ModelName) ? msg.ModelName : "Loomy";
+                _hdrName.Text = !string.IsNullOrEmpty(msg.ModelName) ? msg.ModelName : "LoomC";
                 _hdrName.Location = new Point(28, 1);
                 int nameW = Math.Min(220, Math.Max(48, UiText.MeasureSize(_hdrName.Text, UiFonts.SmallBold).Width + 4));
                 _hdrName.Size = new Size(nameW, 22);
@@ -200,7 +200,7 @@ namespace Loomy
             long uncached = Math.Max(0, (long)Msg.PromptTokens - (long)Msg.CachedTokens);
             double hit = Msg.PromptTokens > 0 ? (Msg.CachedTokens * 100.0 / Msg.PromptTokens) : 0.0;
             List<UsageRow> rows = new List<UsageRow>();
-            rows.Add(new UsageRow("模型", string.IsNullOrEmpty(Msg.ModelName) ? "Loomy" : Msg.ModelName));
+            rows.Add(new UsageRow("模型", string.IsNullOrEmpty(Msg.ModelName) ? "LoomC" : Msg.ModelName));
             rows.Add(new UsageRow("缓存命中", string.Format("{0:0.00}%", hit)));
             rows.Add(new UsageRow("未缓存输入", string.Format("{0:N0} tok", uncached)));
             rows.Add(new UsageRow("缓存读取", string.Format("{0:N0} tok", Msg.CachedTokens)));
@@ -724,7 +724,7 @@ namespace Loomy
 
         private void BuildUi()
         {
-            Text = "Loomy";
+            Text = "LoomC";
             Size = new Size(1180, 770);
             MinimumSize = new Size(880, 580);
             StartPosition = FormStartPosition.CenterScreen;
@@ -755,7 +755,7 @@ namespace Loomy
             _winBar.Controls.Add(logo);
 
             _lblBrandTitle = new CleanLabel();
-            _lblBrandTitle.Text = "Loomy";
+            _lblBrandTitle.Text = "LoomC";
             _lblBrandTitle.Font = UiFonts.SmallBold;
             _lblBrandTitle.ForeColor = Palette.Ink;
             _lblBrandTitle.Location = new Point(42, 9);
@@ -1158,7 +1158,7 @@ namespace Loomy
                 await EnsureBackendOnStartupAsync();
                 _pollTimer.Start();
                 if (!_prefs.OnboardingDone
-                    && Environment.GetEnvironmentVariable("LOOMY_SKIP_ONBOARDING") != "1"
+                    && Environment.GetEnvironmentVariable("LOOMC_SKIP_ONBOARDING") != "1"
                     && Environment.GetEnvironmentVariable("LOOM_CONSOLE_SKIP_ONBOARDING") != "1"
                     && Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_SKIP_ONBOARDING") != "1")
                 {
@@ -1305,11 +1305,11 @@ namespace Loomy
         private void ApplyBackendChrome()
         {
             if (_backend == null) return;
-            string disp = string.IsNullOrEmpty(_backend.DisplayName) ? "Loomy" : _backend.DisplayName;
+            string disp = string.IsNullOrEmpty(_backend.DisplayName) ? "LoomC" : _backend.DisplayName;
             if (_lblBrandTitle != null)
             {
-                _lblBrandTitle.Text = "Loomy";
-                int bw = Math.Max(52, UiText.MeasureSize("Loomy", UiFonts.SmallBold).Width + 4);
+                _lblBrandTitle.Text = "LoomC";
+                int bw = Math.Max(52, UiText.MeasureSize("LoomC", UiFonts.SmallBold).Width + 4);
                 _lblBrandTitle.Width = bw;
                 if (_lblBrandSub != null) _lblBrandSub.Left = _lblBrandTitle.Right + 8;
             }
@@ -1335,8 +1335,8 @@ namespace Loomy
                 _btnPower.Invalidate();
             }
             Text = hasCtx
-                ? ("Loomy · " + ContextConfig.FormatCtxShort(_ctxCfg.MaxContext))
-                : ("Loomy — " + disp);
+                ? ("LoomC · " + ContextConfig.FormatCtxShort(_ctxCfg.MaxContext))
+                : ("LoomC — " + disp);
             LayoutTopBar();
         }
 
@@ -1362,7 +1362,7 @@ namespace Loomy
 
         private async Task OpenSettingsDialogAsync()
         {
-            string bSummary = (_backend != null ? _backend.DisplayName : "LocalAI");
+            string bSummary = (_backend != null ? _backend.DisplayName : "LoomC");
             if (_backend != null && !string.IsNullOrEmpty(_backend.ModelAlias) && _backend.ModelAlias != "auto")
                 bSummary = _backend.DisplayName + " · " + _backend.ModelAlias;
             string webUrl = (_backend != null && _backend.Engine == "basalt") ? BaseUrl : "";
@@ -1599,7 +1599,7 @@ namespace Loomy
         private void CreateNewSession(bool focusInput)
         {
             SaveCurrentSession();
-            string mName = (_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "LocalAI";
+            string mName = (_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "LoomC";
             SessionRecord rec = new SessionRecord { Id = "session_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"), Title = "新对话", UpdatedAt = DateTime.Now.ToString("MM-dd HH:mm") };
             rec.Messages.Add(new ChatMessage { Role = "assistant", TimeStr = DateTime.Now.ToString("HH:mm"), Content = "已准备就绪，可直接对话或派发结构化工单。", Meta = "", ModelName = mName });
             _sessions.Insert(0, rec);
@@ -2052,7 +2052,7 @@ namespace Loomy
             }
 
             bool createdNew = true;
-            try { _singleMutex = new Mutex(true, @"Local\Loomy_SingleInstance", out createdNew); }
+            try { _singleMutex = new Mutex(true, @"Local\LoomC_SingleInstance", out createdNew); }
             catch { createdNew = true; }
 
             if (!createdNew)

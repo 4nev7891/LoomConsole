@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace Loomy
+namespace LoomC
 {
     class DiscoveredBackend
     {

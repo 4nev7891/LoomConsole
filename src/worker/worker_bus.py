@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""worker_bus.py — Portable stateless event bus & backend config loader for LocalAI Console.
+"""worker_bus.py — Portable stateless event bus & backend config loader for LoomC (LoomConsole).
 
 Pure Python 3.10+ standard library. Explicit UTF-8 I/O.
 Supports portable mode (portable.flag -> ./data) and standard per-user app data mode.
@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 # Portable path resolution
 # ---------------------------------------------------------------------------
 
-MUTEX_NAME = r"Local\Loomy_SingleInstance"
+MUTEX_NAME = r"Local\LoomC_SingleInstance"
 VALID_VERIFY_RESULTS = ("pass", "retry", "fail")
 
 _RETRY_DELAYS = (0.015, 0.03, 0.05, 0.08, 0.12, 0.16)
@@ -62,10 +62,10 @@ def resolve_data_dir() -> str:
     """Resolve runtime data directory:
     1. Env LOCAL_AI_CONSOLE_DATA
     2. <app_dir>/data when <app_dir>/portable.flag exists and is writable
-    3. %LOCALAPPDATA%/LocalAIConsole (Windows) or ~/.local/share/local-ai-console
+    3. %LOCALAPPDATA%/LoomC (Windows) or ~/.local/share/loomc
     """
     env_dir = (
-        os.environ.get("LOOMY_DATA")
+        os.environ.get("LOOMC_DATA")
         or os.environ.get("LOOM_CONSOLE_DATA")
         or os.environ.get("LOCAL_AI_CONSOLE_DATA")
         or ""
@@ -82,10 +82,10 @@ def resolve_data_dir() -> str:
 
     if sys.platform == "win32":
         lad = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
-        return os.path.join(lad, "Loomy")
+        return os.path.join(lad, "LoomC")
 
     xdg = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(xdg, "loomy")
+    return os.path.join(xdg, "loomc")
 
 
 def default_backend_file(data_dir: Optional[str] = None) -> str:
@@ -106,7 +106,7 @@ def default_focus_file(data_dir: Optional[str] = None) -> str:
 
 def resolve_console_exe() -> str:
     env_exe = (
-        os.environ.get("LOOMY_EXE")
+        os.environ.get("LOOMC_EXE")
         or os.environ.get("LOOM_CONSOLE_EXE")
         or os.environ.get("LOCAL_AI_CONSOLE_EXE")
         or ""
@@ -116,9 +116,9 @@ def resolve_console_exe() -> str:
 
     app_dir = resolve_app_dir()
     for rel in (
-        "Loomy.exe",
-        os.path.join("dist", "Loomy", "Loomy.exe"),
-        os.path.join("dist", "Loomy.exe"),
+        "LoomC.exe",
+        os.path.join("dist", "LoomC", "LoomC.exe"),
+        os.path.join("dist", "LoomC.exe"),
         "LoomConsole.exe",
         os.path.join("dist", "LoomConsole", "LoomConsole.exe"),
     ):
@@ -391,7 +391,7 @@ def notify_console_dispatch(
 ) -> Dict[str, Any]:
     """Focus the running console on `job_id` or launch it detached. Never raises."""
     env_off = (
-        os.environ.get("LOOMY_NO_AUTO_OPEN")
+        os.environ.get("LOOMC_NO_AUTO_OPEN")
         or os.environ.get("LOOM_CONSOLE_NO_AUTO_OPEN")
         or os.environ.get("LOCAL_AI_CONSOLE_NO_AUTO_OPEN")
         or ""

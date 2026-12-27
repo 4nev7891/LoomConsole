@@ -4,10 +4,10 @@
 )
 $ErrorActionPreference = "Stop"
 $appDir = $PSScriptRoot
-$exePath = Join-Path $appDir "Loomy.exe"
+$exePath = Join-Path $appDir "LoomC.exe"
 $workerScript = Join-Path $appDir "worker\backend_discovery.py"
 
-Write-Host "=== Loomy 安装与初始化 ===" -ForegroundColor Cyan
+Write-Host "=== LoomC 安装与初始化 ===" -ForegroundColor Cyan
 
 $pyFound = $false; $pyExe = $null; $pyArgs = @()
 if (Get-Command py -ErrorAction SilentlyContinue) {
@@ -36,13 +36,13 @@ if ($pyFound -and (Test-Path $workerScript)) {
 if (-not $NoShortcut -and (Test-Path $exePath)) {
     try {
         $desktop = [Environment]::GetFolderPath("Desktop")
-        $lnkPath = Join-Path $desktop "Loomy.lnk"
+        $lnkPath = Join-Path $desktop "LoomC.lnk"
         $wsh = New-Object -ComObject WScript.Shell
         $sc = $wsh.CreateShortcut($lnkPath)
         $sc.TargetPath = $exePath
         $sc.WorkingDirectory = $appDir
-        $sc.Description = "Loomy — 轻量零显存本地 AI 编排控制台"
-        $icoPath = Join-Path $appDir "loomy.ico"
+        $sc.Description = "LoomC — 轻量零显存本地 AI 编排控制台"
+        $icoPath = Join-Path $appDir "loomc.ico"
         if (Test-Path $icoPath) { $sc.IconLocation = $icoPath }
         $sc.Save()
         Write-Host "[OK] 已创建桌面快捷方式：$lnkPath"
@@ -52,7 +52,7 @@ if (-not $NoShortcut -and (Test-Path $exePath)) {
 }
 
 if (-not $NoLaunch -and (Test-Path $exePath)) {
-    Write-Host "正在启动 Loomy..."
+    Write-Host "正在启动 LoomC..."
     Start-Process -FilePath $exePath -WorkingDirectory $appDir
 }
 Write-Host "=== 初始化完成 ===" -ForegroundColor Green

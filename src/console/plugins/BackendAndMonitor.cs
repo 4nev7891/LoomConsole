@@ -13,7 +13,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace Loomy
+namespace LoomC
 {
     public static class AppPaths
     {
@@ -59,7 +59,7 @@ namespace Loomy
         {
             get
             {
-                string envDir = Environment.GetEnvironmentVariable("LOOMY_DATA");
+                string envDir = Environment.GetEnvironmentVariable("LOOMC_DATA");
                 if (string.IsNullOrEmpty(envDir) || envDir.Trim().Length == 0)
                     envDir = Environment.GetEnvironmentVariable("LOOM_CONSOLE_DATA");
                 if (string.IsNullOrEmpty(envDir) || envDir.Trim().Length == 0)
@@ -76,7 +76,7 @@ namespace Loomy
 
                 string lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (string.IsNullOrEmpty(lad)) lad = AppDir;
-                return Path.Combine(lad, "Loomy");
+                return Path.Combine(lad, "LoomC");
             }
         }
 
@@ -99,7 +99,7 @@ namespace Loomy
         public static string LiveJobsDir { get { return Path.Combine(DataDir, "live", "jobs"); } }
         public static string FocusSignalPath { get { return Path.Combine(DataDir, "live", "console_focus.json"); } }
         public static string HistoryDir { get { return Path.Combine(DataDir, "history"); } }
-        public static string IconPath { get { return Path.Combine(AppDir, "loomy.ico"); } }
+        public static string IconPath { get { return Path.Combine(AppDir, "loomc.ico"); } }
 
         public static void AtomicWriteText(string path, string content)
         {

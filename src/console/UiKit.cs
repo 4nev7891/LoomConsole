@@ -10,7 +10,7 @@ using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace Loomy
+namespace LoomC
 {
     static class Native
     {
@@ -800,7 +800,7 @@ namespace Loomy
             _markLoaded = true;
             try
             {
-                System.IO.Stream s = typeof(BrandAvatarBox).Assembly.GetManifestResourceStream("Loomy.mark.png");
+                System.IO.Stream s = typeof(BrandAvatarBox).Assembly.GetManifestResourceStream("LoomC.mark.png");
                 if (s != null)
                 {
                     using (s) _markImg = Image.FromStream(s);

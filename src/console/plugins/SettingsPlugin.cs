@@ -1,11 +1,11 @@
-// Monochrome Settings Modal for LocalAI Console (.NET Framework 4.x / C# 5.0).
+// Monochrome Settings Modal for LoomC (LoomConsole) (.NET Framework 4.x / C# 5.0).
 // Centralizes toggles, dispatch auto-open, backend management, and Agent MCP onboarding.
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
-namespace Loomy
+namespace LoomC
 {
     class SettingsLinkRow : Control
     {

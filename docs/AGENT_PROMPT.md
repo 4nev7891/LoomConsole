@@ -9,7 +9,7 @@
 ## 一、3 行极简通用提示词（推荐）
 
 ```text
-你已接入 Loomy 本地 AI 控制台 MCP（local_worker）。
+你已接入 LoomC 本地 AI 控制台 MCP（local_worker）。
 遇到独立的代码编写、单元测试、文档整理或大文件/日志排查时，请优先派发给 local_worker（写代码用 dispatch_local_worker 并尽量配合 write_to_file + verify_cmd + auto_retry=1，读大文件用 local_digest），并传入 caller / project / title 以便我在控制台实时查看流程与验收结果。
 你负责方案思考、任务拆解与最终复核，重活交给本地 AI，帮我节省云端 Token。
 ```

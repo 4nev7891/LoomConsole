@@ -19,6 +19,8 @@ class WorkerBusTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"LOCAL_AI_CONSOLE_DATA": td}):
                 self.assertEqual(wb.resolve_data_dir(), os.path.abspath(td))
                 self.assertEqual(wb.default_backend_file(), os.path.join(os.path.abspath(td), "backend.json"))
+            with mock.patch.dict(os.environ, {"LOOMC_DATA": td, "LOCAL_AI_CONSOLE_DATA": ""}):
+                self.assertEqual(wb.resolve_data_dir(), os.path.abspath(td))
 
     def test_atomic_write_retries_permission_error(self):
         with tempfile.TemporaryDirectory() as td:
