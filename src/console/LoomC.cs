@@ -1594,16 +1594,39 @@ namespace LoomC
                 Array.Sort(files, delegate(string a, string b) { return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)); });
                 for (int i = 0; i < Math.Min(25, files.Length); i++)
                 {
-                    try { SessionRecord rec = _json.Deserialize<SessionRecord>(File.ReadAllText(files[i], Encoding.UTF8)); if (rec != null && !string.IsNullOrEmpty(rec.Id)) _sessions.Add(rec); } catch { }
+                    try
+                    {
+                        SessionRecord rec = _json.Deserialize<SessionRecord>(File.ReadAllText(files[i], Encoding.UTF8));
+                        if (rec != null && !string.IsNullOrEmpty(rec.Id) && !_sessions.Exists(delegate(SessionRecord s) { return s.Id == rec.Id; }))
+                            _sessions.Add(rec);
+                    }
+                    catch { }
                 }
             }
             catch { }
             RebuildHistorySidebar();
         }
 
+        // 只有欢迎语、还没有用户发言的会话属于“新对话”占位，不计入历史、也不应重复出现。
+        private static bool IsBlankSession(SessionRecord rec)
+        {
+            if (rec == null || rec.Messages == null) return true;
+            foreach (ChatMessage m in rec.Messages) if (m != null && m.Role == "user") return false;
+            return true;
+        }
+
+        private string NewSessionId()
+        {
+            string baseId = "session_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
+            string id = baseId; int n = 1;
+            while (File.Exists(Path.Combine(AppPaths.HistoryDir, id + ".json")) || _sessions.Exists(delegate(SessionRecord s) { return s != null && s.Id == id; }))
+                id = baseId + "_" + (++n);
+            return id;
+        }
+
         private void SaveCurrentSession()
         {
-            if (_currentSession == null || _currentSession.Messages.Count <= 1) return;
+            if (_currentSession == null || _currentSession.Messages == null || _currentSession.Messages.Count <= 1 || IsBlankSession(_currentSession)) return;
             try
             {
                 _currentSession.UpdatedAt = DateTime.Now.ToString("MM-dd HH:mm");
@@ -1615,16 +1638,29 @@ namespace LoomC
         private void CreateNewSession(bool focusInput)
         {
             SaveCurrentSession();
+            // 清掉之前遗留的空白占位（不是当前会话），列表里最多只保留一个“新对话”。
+            for (int i = _sessions.Count - 1; i >= 0; i--)
+                if (!object.ReferenceEquals(_sessions[i], _currentSession) && IsBlankSession(_sessions[i])) _sessions.RemoveAt(i);
+            // 当前已经在空白新对话里：直接复用它，不再插入一条新的“新对话”。
+            if (_currentSession != null && IsBlankSession(_currentSession))
+            {
+                SelectSession(_currentSession);
+                if (focusInput) _inputBox.Focus();
+                return;
+            }
             string mName = (_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "LoomC";
-            SessionRecord rec = new SessionRecord { Id = "session_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"), Title = "新对话", UpdatedAt = DateTime.Now.ToString("MM-dd HH:mm") };
+            SessionRecord rec = new SessionRecord { Id = NewSessionId(), Title = "新对话", UpdatedAt = DateTime.Now.ToString("MM-dd HH:mm") };
             rec.Messages.Add(new ChatMessage { Role = "assistant", TimeStr = DateTime.Now.ToString("HH:mm"), Content = "已准备就绪，可直接对话或派发结构化工单。", Meta = "", ModelName = mName });
             _sessions.Insert(0, rec);
-            SelectSession(rec); RebuildHistorySidebar();
+            SelectSession(rec);
             if (focusInput) _inputBox.Focus();
         }
 
         private void SelectSession(SessionRecord rec)
         {
+            // 离开空白占位时不保留它，避免历史栏残留一条“新对话”。
+            if (_currentSession != null && !object.ReferenceEquals(_currentSession, rec) && IsBlankSession(_currentSession))
+                _sessions.Remove(_currentSession);
             _currentSession = rec; _pendingPlanText = null; _pendingPlanTask = null;
             if (!_viewingJobsTab) _lblSessionTitle.Text = rec.Title;
             RenderAllMessages(); RebuildHistorySidebar(); RefreshSendButtonLabel();

@@ -1008,6 +1008,9 @@ namespace LoomC
             Font = UiFonts.Small;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            // 由 OnMouseUp 自己按“按下并在按钮内抬起”触发 Click；
+            // 关闭基类的 StandardClick，否则基类 WmMouseUp 还会再触发一次，导致一次点击执行两遍。
+            SetStyle(ControlStyles.StandardClick, false);
         }
 
         public override string Text { get { return base.Text; } set { if (base.Text != value) { base.Text = value; Invalidate(); } } }
