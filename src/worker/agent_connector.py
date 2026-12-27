@@ -1,0 +1,451 @@
+# -*- coding: utf-8 -*-
+"""agent_connector.py — Portable MCP auto-detection & safe config writer for LocalAI Console.
+
+Supports 7 built-in Agent platforms + custom JSON/TOML configs.
+Atomic writes with automatic .bak backups. Zero hardcoded personal paths.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import worker_bus as wb
+
+MCP_SERVER_NAME = "local_worker"
+MCP_SCRIPT_PATH = os.path.join(_HERE, "local_worker_mcp.py")
+PREFS_PATH = wb.default_prefs_path()
+
+DEFAULT_PREFS = {
+    "show_usage": True,
+    "auto_open_on_dispatch": True,
+    "onboarding_done": False,
+    "custom_agents": [],
+}
+SERVER_KEYS = ("local_worker", "local-worker")
+
+AGENT_GUIDE_PROMPT = (
+    "你已接入本地 AI 控制台 MCP（local_worker）。\n"
+    "遇到独立的代码编写、单元测试、文档整理或大文件/日志排查时，请优先派发给 local_worker（写代码用 dispatch_local_worker 并尽量配合 write_to_file + verify_cmd + auto_retry=1，读大文件用 local_digest），并传入 caller / project / title 以便我在控制台实时查看流程与验收结果。\n"
+    "你负责方案思考、任务拆解与最终复核，重活交给本地 AI，帮我节省云端 Token。"
+)
+
+_BUILTIN = [
+    ("antigravity", "Google Antigravity", "json", r".gemini\antigravity\mcp_config.json", r".gemini\antigravity"),
+    ("codex", "OpenAI Codex CLI", "toml", r".codex\config.toml", r".codex"),
+    ("claude-code", "Claude Code", "json", r".claude.json", r".claude"),
+    ("cursor", "Cursor IDE", "json", r".cursor\mcp.json", r".cursor"),
+    ("windsurf", "Windsurf IDE", "json", r".codeium\windsurf\mcp_config.json", r".codeium\windsurf"),
+    ("dsh", "DeepSeek Harness", "json", r".dsh\mcp_config.json", r".dsh"),
+    ("gemini-cli", "Gemini CLI", "json", r".gemini\settings.json", r".gemini"),
+]
+
+
+def detect_python_cmd() -> Tuple[str, List[str]]:
+    """Detect a real working Python launcher, avoiding the WindowsApps store stub."""
+    if sys.platform == "win32":
+        py_exe = shutil.which("py")
+        if py_exe:
+            try:
+                proc = subprocess.run([py_exe, "-3", "--version"], capture_output=True, timeout=5)
+                if proc.returncode == 0:
+                    return "py", ["-3", "-X", "utf8"]
+            except Exception:
+                pass
+    exe = sys.executable or "python3"
+    if "windowsapps" in exe.lower():
+        fallback = shutil.which("python")
+        if fallback and "windowsapps" not in fallback.lower():
+            exe = fallback
+    return exe, ["-X", "utf8"]
+
+
+def _home(user_home: Optional[str]) -> Path:
+    return Path(user_home or os.path.expanduser("~"))
+
+
+def _p(*parts: str) -> str:
+    return str(Path(*parts))
+
+
+def mask_home(path: str) -> str:
+    """Replace user's home directory prefix with ~ for cleaner, privacy-safe display."""
+    if not path:
+        return ""
+    home = os.path.expanduser("~")
+    if home and path.lower().startswith(home.lower()):
+        return "~" + path[len(home):]
+    return path
+
+
+def get_builtin_agents(user_home: Optional[str] = None) -> List[dict]:
+    home = _home(user_home)
+    out = []
+    for aid, name, fmt, cfg, det in _BUILTIN:
+        out.append({
+            "id": aid,
+            "name": name,
+            "format": fmt,
+            "config_path": _p(str(home), cfg),
+            "detect_dir": _p(str(home), det),
+            "installed": False,
+            "connected": False,
+            "is_custom": False,
+        })
+    return out
+
+
+def load_prefs(prefs_path: Optional[str] = None) -> dict:
+    path = Path(prefs_path or wb.default_prefs_path())
+    if not path.exists():
+        return json.loads(json.dumps(DEFAULT_PREFS))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    merged = dict(DEFAULT_PREFS)
+    merged.update(data)
+    if not isinstance(merged.get("custom_agents"), list):
+        merged["custom_agents"] = []
+    return merged
+
+
+def save_prefs(prefs: dict, prefs_path: Optional[str] = None) -> None:
+    wb.atomic_write_json(str(prefs_path or wb.default_prefs_path()), prefs)
+
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return s or "agent"
+
+
+def add_custom_agent(
+    name: str, config_path: str, fmt: str = "json", prefs_path: Optional[str] = None
+) -> dict:
+    if fmt not in ("json", "toml"):
+        raise ValueError("format must be 'json' or 'toml'")
+    if not name or not name.strip():
+        raise ValueError("name is required")
+    if not config_path or not config_path.strip():
+        raise ValueError("config_path is required")
+    prefs = load_prefs(prefs_path)
+    agents: List[dict] = prefs["custom_agents"]
+    base = _slug(name)
+    aid, n = base, 2
+    while any(a.get("id") == aid for a in agents):
+        aid = f"{base}-{n}"
+        n += 1
+    expanded = os.path.expanduser(config_path.strip())
+    agent = {
+        "id": aid,
+        "name": name.strip(),
+        "format": fmt,
+        "config_path": expanded,
+        "detect_dir": str(Path(expanded).parent),
+        "installed": True,
+        "connected": False,
+        "is_custom": True,
+    }
+    agents.append(agent)
+    save_prefs(prefs, prefs_path)
+    return agent
+
+
+def remove_custom_agent(agent_id: str, prefs_path: Optional[str] = None) -> bool:
+    prefs = load_prefs(prefs_path)
+    agents: List[dict] = prefs["custom_agents"]
+    keep = [a for a in agents if a.get("id") != agent_id]
+    if len(keep) == len(agents):
+        return False
+    prefs["custom_agents"] = keep
+    save_prefs(prefs, prefs_path)
+    return True
+
+
+def _read_json(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as exc:
+        raise ValueError(f"invalid JSON in {path}") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def _is_server_key(key: str) -> bool:
+    return key.strip().lower().replace("-", "_") == "local_worker"
+
+
+def _json_connected(data: dict) -> bool:
+    servers = data.get("mcpServers") or data.get("mcp_servers") or {}
+    return isinstance(servers, dict) and any(_is_server_key(k) for k in servers)
+
+
+def _toml_section_re(name: str) -> re.Pattern:
+    return re.compile(r"^\[mcp_servers\." + re.escape(name) + r"\]\s*$", re.MULTILINE)
+
+
+def _toml_connected(text: str) -> bool:
+    return any(_toml_section_re(k).search(text) for k in SERVER_KEYS)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def scan_agents(user_home: Optional[str] = None, prefs_path: Optional[str] = None) -> List[dict]:
+    agents = get_builtin_agents(user_home)
+    for a in load_prefs(prefs_path).get("custom_agents", []):
+        if isinstance(a, dict) and a.get("id"):
+            agents.append({
+                "id": a["id"],
+                "name": a.get("name", a["id"]),
+                "format": a.get("format", "json"),
+                "config_path": a.get("config_path", ""),
+                "detect_dir": a.get("detect_dir", ""),
+                "installed": True,
+                "connected": False,
+                "is_custom": True,
+            })
+    for a in agents:
+        cfg = Path(a["config_path"]) if a["config_path"] else None
+        det = Path(a["detect_dir"]) if a["detect_dir"] else None
+        a["installed"] = bool(a["is_custom"]) or (
+            (det is not None and det.exists()) or (cfg is not None and cfg.exists())
+        )
+        a["display_path"] = mask_home(a["config_path"])
+        a["connected"] = False
+        if not a["installed"] or cfg is None or not cfg.exists():
+            continue
+        try:
+            if a["format"] == "toml":
+                a["connected"] = _toml_connected(cfg.read_text(encoding="utf-8", errors="replace"))
+            else:
+                a["connected"] = _json_connected(_read_json(cfg))
+        except (OSError, ValueError):
+            a["connected"] = False
+    return agents
+
+
+def _backup(config_path: str) -> Optional[str]:
+    src = Path(config_path)
+    if not src.exists():
+        return None
+    bak = Path(str(src) + ".bak")
+    bak.write_bytes(src.read_bytes())
+    return str(bak)
+
+
+def _toml_block(mcp_script: str, py_cmd: Optional[str] = None, py_args: Optional[List[str]] = None) -> str:
+    if py_cmd is None or py_args is None:
+        py_cmd, py_args = detect_python_cmd()
+    esc_cmd = py_cmd.replace("\\", "\\\\")
+    all_args = list(py_args) + [mcp_script]
+    args_str = ", ".join('"' + a.replace("\\", "\\\\") + '"' for a in all_args)
+    return (
+        f"\n[mcp_servers.{MCP_SERVER_NAME}]\n"
+        f'command = "{esc_cmd}"\n'
+        f"args = [{args_str}]\n"
+    )
+
+
+def install_agent(
+    config_path: str,
+    fmt: str,
+    mcp_script: str = MCP_SCRIPT_PATH,
+    py_cmd: Optional[str] = None,
+    py_args: Optional[List[str]] = None,
+) -> dict:
+    if fmt not in ("json", "toml"):
+        return {"ok": False, "error": "format must be 'json' or 'toml'"}
+    if py_cmd is None or py_args is None:
+        py_cmd, py_args = detect_python_cmd()
+    path = Path(os.path.expanduser(config_path))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        backup_path = _backup(str(path))
+        if fmt == "json":
+            data = _read_json(path)
+            servers = data.get("mcpServers")
+            if not isinstance(servers, dict):
+                servers = {}
+            data["mcpServers"] = servers
+            servers[MCP_SERVER_NAME] = {"command": py_cmd, "args": list(py_args) + [mcp_script]}
+            wb.atomic_write_json(str(path), data)
+        else:
+            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            block = _toml_block(mcp_script, py_cmd, py_args)
+            replaced = False
+            for key in SERVER_KEYS:
+                pat = _toml_section_re(key)
+                m = pat.search(text)
+                if not m:
+                    continue
+                start = m.start()
+                nxt = text.find("\n[", m.end())
+                end = len(text) if nxt == -1 else nxt + 1
+                text = text[:start] + block.lstrip("\n") + text[end:]
+                replaced = True
+                break
+            if not replaced:
+                text = text.rstrip("\n")
+                text = (text + "\n" if text else "") + block
+            _atomic_write_text(path, text)
+        return {"ok": True, "config_path": str(path), "backup_path": backup_path}
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "error": str(exc), "config_path": str(path)}
+
+
+def uninstall_agent(config_path: str, fmt: str) -> dict:
+    if fmt not in ("json", "toml"):
+        return {"ok": False, "error": "format must be 'json' or 'toml'"}
+    path = Path(os.path.expanduser(config_path))
+    if not path.exists():
+        return {"ok": False, "error": f"config not found: {path}", "config_path": str(path)}
+    try:
+        backup_path = _backup(str(path))
+        if fmt == "json":
+            data = _read_json(path)
+            removed = False
+            for root in ("mcpServers", "mcp_servers"):
+                servers = data.get(root)
+                if isinstance(servers, dict):
+                    for key in [k for k in servers if _is_server_key(k)]:
+                        servers.pop(key, None)
+                        removed = True
+            wb.atomic_write_json(str(path), data)
+        else:
+            text = path.read_text(encoding="utf-8")
+            removed = False
+            for key in SERVER_KEYS:
+                pat = _toml_section_re(key)
+                m = pat.search(text)
+                if not m:
+                    continue
+                start = m.start()
+                nxt = text.find("\n[", m.end())
+                end = len(text) if nxt == -1 else nxt + 1
+                text = text[:start] + text[end:]
+                removed = True
+            _atomic_write_text(path, text)
+        return {"ok": True, "removed": removed, "config_path": str(path), "backup_path": backup_path}
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "error": str(exc), "config_path": str(path)}
+
+
+def get_snippet(fmt: str = "json", mcp_script: str = MCP_SCRIPT_PATH) -> str:
+    py_cmd, py_args = detect_python_cmd()
+    if fmt == "toml":
+        return _toml_block(mcp_script, py_cmd, py_args).strip("\n")
+    return json.dumps({
+        "mcpServers": {
+            MCP_SERVER_NAME: {
+                "command": py_cmd,
+                "args": list(py_args) + [mcp_script],
+            }
+        }
+    }, ensure_ascii=False, indent=2)
+
+
+def _emit(payload: object) -> None:
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="agent_connector", description="LocalAI Console MCP connector")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("scan")
+    sub.add_parser("prompt")
+    p_inst = sub.add_parser("install")
+    p_inst.add_argument("--id")
+    p_inst.add_argument("--all-installed", action="store_true")
+    p_un = sub.add_parser("uninstall")
+    p_un.add_argument("--id")
+    p_add = sub.add_parser("add-custom")
+    p_add.add_argument("--name", required=True)
+    p_add.add_argument("--path", required=True)
+    p_add.add_argument("--format", default="json", choices=["json", "toml"])
+    p_sn = sub.add_parser("snippet")
+    p_sn.add_argument("--format", default="json", choices=["json", "toml"])
+    args = parser.parse_args(argv)
+
+    try:
+        if args.cmd == "scan":
+            _emit({"ok": True, "agents": scan_agents()})
+            return 0
+        if args.cmd == "prompt":
+            _emit({"ok": True, "prompt": AGENT_GUIDE_PROMPT})
+            return 0
+        if args.cmd == "snippet":
+            _emit({"ok": True, "format": args.format, "snippet": get_snippet(args.format)})
+            return 0
+        if args.cmd == "add-custom":
+            agent = add_custom_agent(args.name, args.path, args.format)
+            _emit({"ok": True, "agent": agent})
+            return 0
+        if args.cmd == "install":
+            agents = scan_agents()
+            if args.all_installed:
+                targets = [a for a in agents if a["installed"]]
+            elif args.id:
+                targets = [a for a in agents if a["id"] == args.id]
+                if not targets:
+                    _emit({"ok": False, "error": f"unknown agent id: {args.id}"})
+                    return 2
+            else:
+                _emit({"ok": False, "error": "use --id <id> or --all-installed"})
+                return 2
+            results = [install_agent(a["config_path"], a["format"]) for a in targets]
+            _emit({"ok": all(r["ok"] for r in results), "results": results})
+            return 0 if all(r["ok"] for r in results) else 1
+        if args.cmd == "uninstall":
+            if not args.id:
+                _emit({"ok": False, "error": "--id is required"})
+                return 2
+            match = next((a for a in scan_agents() if a["id"] == args.id), None)
+            if match is None:
+                _emit({"ok": False, "error": f"unknown agent id: {args.id}"})
+                return 2
+            result = uninstall_agent(match["config_path"], match["format"])
+            if result.get("ok") and match.get("is_custom"):
+                result["custom_removed"] = remove_custom_agent(match["id"])
+            _emit(result)
+            return 0 if result.get("ok") else 1
+    except (OSError, ValueError) as exc:
+        _emit({"ok": False, "error": str(exc)})
+        return 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

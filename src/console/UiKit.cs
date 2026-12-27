@@ -1,0 +1,2332 @@
+// Shared Flat Monochrome UI Kit v7 (Antigravity x Linear x DSH) for QwenBasaltConsole.
+// Unified outer shell, zero-idle-CPU 60 FPS AnimClock, zero native ComboBox/CheckBox chrome.
+// Target: .NET Framework 4.x csc.exe (C# 5.0 compatible).
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace QwenBasaltConsole
+{
+    static class Native
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MARGINS
+        {
+            public int Left, Right, Top, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct NCCALCSIZE_PARAMS
+        {
+            public RECT rgrc0, rgrc1, rgrc2;
+            public IntPtr lppos;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS pMarInset);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern bool ReleaseCapture();
+
+        public const int SW_RESTORE = 9;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        public class MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+            public MEMORYSTATUSEX() { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern bool GlobalMemoryStatusEx([In, Out] MEMORYSTATUSEX lpBuffer);
+
+        public const int EM_GETLINECOUNT = 0x00BA;
+        public const int WM_SETREDRAW = 0x000B;
+        public const int WM_NCCALCSIZE = 0x0083;
+        public const int WM_NCHITTEST = 0x0084;
+        public const int SM_CXSIZEFRAME = 32;
+        public const int SM_CYSIZEFRAME = 33;
+        public const int SM_CXPADDEDBORDER = 92;
+
+        public const int HTCLIENT = 1;
+        public const int HTCAPTION = 2;
+        public const int HTLEFT = 10;
+        public const int HTRIGHT = 11;
+        public const int HTTOP = 12;
+        public const int HTTOPLEFT = 13;
+        public const int HTTOPRIGHT = 14;
+        public const int HTBOTTOM = 15;
+        public const int HTBOTTOMLEFT = 16;
+        public const int HTBOTTOMRIGHT = 17;
+
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWA_BORDER_COLOR = 34;
+        public const int DWMWA_CAPTION_COLOR = 35;
+        public const int DWMWA_TEXT_COLOR = 36;
+        public const int DWMWCP_ROUND = 2;
+        public const int DWMWCP_ROUNDSMALL = 3;
+        public const int CS_DROPSHADOW = 0x00020000;
+
+        public static int ToColorRef(Color c)
+        {
+            return (c.B << 16) | (c.G << 8) | c.R;
+        }
+
+        public static bool TryApplyRoundedWindow(IntPtr handle, bool smallRadius)
+        {
+            try
+            {
+                int pref = smallRadius ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
+                int hr = DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+                int brd = ToColorRef(Palette.Border);
+                DwmSetWindowAttribute(handle, DWMWA_BORDER_COLOR, ref brd, sizeof(int));
+                return hr == 0;
+            }
+            catch { return false; }
+        }
+
+        public static void ApplyDwmCaption(IntPtr handle, Color captionBg, Color textColor, Color borderColor)
+        {
+            try
+            {
+                int cap = ToColorRef(captionBg);
+                int txt = ToColorRef(textColor);
+                int brd = ToColorRef(borderColor);
+                DwmSetWindowAttribute(handle, DWMWA_CAPTION_COLOR, ref cap, sizeof(int));
+                DwmSetWindowAttribute(handle, DWMWA_TEXT_COLOR, ref txt, sizeof(int));
+                DwmSetWindowAttribute(handle, DWMWA_BORDER_COLOR, ref brd, sizeof(int));
+                int pref = DWMWCP_ROUND;
+                DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+            }
+            catch { }
+        }
+
+        public static void EnableDwmShadowAndRound(IntPtr handle, Color borderColor)
+        {
+            try
+            {
+                MARGINS m = new MARGINS { Left = 0, Right = 0, Top = 1, Bottom = 0 };
+                DwmExtendFrameIntoClientArea(handle, ref m);
+                int pref = DWMWCP_ROUND;
+                DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+                int brd = ToColorRef(borderColor);
+                DwmSetWindowAttribute(handle, DWMWA_BORDER_COLOR, ref brd, sizeof(int));
+            }
+            catch { }
+        }
+    }
+
+    static class Palette
+    {
+        // Unified outer shell (#F4F4F5 wraps top, sidebar, right & bottom margins seamlessly)
+        public static readonly Color ShellBg       = Color.FromArgb(244, 244, 245); // #F4F4F5
+        public static readonly Color ShellHover    = Color.FromArgb(232, 232, 236); // #E8E8EC
+        public static readonly Color ShellActive   = Color.FromArgb(224, 224, 229); // #E0E0E5
+        public static readonly Color SidebarBg     = ShellBg;
+
+        public static readonly Color CanvasBg      = Color.FromArgb(255, 255, 255); // #FFFFFF
+        public static readonly Color CardBg        = Color.FromArgb(255, 255, 255); // #FFFFFF
+        public static readonly Color FlatSurface   = Color.FromArgb(248, 248, 250); // #F8F8FA
+        public static readonly Color RowHover      = Color.FromArgb(247, 247, 248); // #F7F7F8
+        public static readonly Color Surface       = Color.FromArgb(244, 244, 245); // #F4F4F5
+        public static readonly Color SurfaceHover  = Color.FromArgb(234, 234, 238); // #EAEAEE
+        public static readonly Color SurfaceActive = Color.FromArgb(224, 224, 229); // #E0E0E5
+
+        public static readonly Color Border        = Color.FromArgb(228, 228, 231); // #E4E4E7
+        public static readonly Color BorderSubtle  = Color.FromArgb(240, 240, 242); // #F0F0F2
+        public static readonly Color BorderStrong  = Color.FromArgb(212, 212, 216); // #D4D4D8
+        public static readonly Color BorderFocus   = Color.FromArgb(24, 24, 27);    // #18181B
+
+        public static readonly Color Primary       = Color.FromArgb(24, 24, 27);    // #18181B
+        public static readonly Color PrimaryHover  = Color.FromArgb(39, 39, 42);    // #27272A
+        public static readonly Color PrimaryPress  = Color.FromArgb(9, 9, 11);      // #09090B
+
+        public static readonly Color Ink           = Color.FromArgb(24, 24, 27);    // #18181B
+        public static readonly Color InkBody       = Color.FromArgb(39, 39, 42);    // #27272A
+        public static readonly Color Muted         = Color.FromArgb(113, 113, 122); // #71717A
+        public static readonly Color Subtle        = Color.FromArgb(161, 161, 170); // #A1A1AA
+
+        public static readonly Color CodeBg        = Color.FromArgb(244, 244, 245);
+        public static readonly Color ThinkBg       = Color.FromArgb(249, 249, 250);
+        public static readonly Color UserBubbleBg  = Color.FromArgb(244, 244, 245);
+
+        public static readonly Color CloseHover    = Color.FromArgb(232, 17, 35);   // #E81123
+
+        // Restrained semantic dots / destructive stop
+        public static readonly Color GreenDot      = Color.FromArgb(22, 163, 74);
+        public static readonly Color GreenText     = Color.FromArgb(21, 128, 61);
+        public static readonly Color GreenFill     = Color.FromArgb(240, 253, 244);
+
+        public static readonly Color AmberDot      = Color.FromArgb(217, 119, 6);
+        public static readonly Color AmberText     = Color.FromArgb(180, 83, 9);
+        public static readonly Color AmberFill     = Color.FromArgb(255, 251, 235);
+
+        public static readonly Color RedDot        = Color.FromArgb(220, 38, 38);
+        public static readonly Color RedText       = Color.FromArgb(185, 28, 28);
+        public static readonly Color RedFill       = Color.FromArgb(254, 242, 242);
+        public static readonly Color RedHover      = Color.FromArgb(254, 226, 226);
+        public static readonly Color RedBorder     = Color.FromArgb(254, 202, 202);
+    }
+
+    // Zero-idle-CPU shared 60 FPS animation clock (timer STOPS completely when idle!)
+    static class AnimClock
+    {
+        private class Entry
+        {
+            public object Key;
+            public bool Continuous;
+            public long StartTicks;
+            public double DurationMs;
+            public Action<float> OnFrame;
+            public Action OnDone;
+            public Func<bool> Step;
+        }
+
+        private static readonly Stopwatch _sw = Stopwatch.StartNew();
+        private static readonly List<Entry> _entries = new List<Entry>();
+        private static System.Windows.Forms.Timer _timer;
+
+        public static bool IsRunning
+        {
+            get { return _timer != null && _timer.Enabled; }
+        }
+
+        private static void EnsureTimer()
+        {
+            if (_timer == null)
+            {
+                _timer = new System.Windows.Forms.Timer();
+                _timer.Interval = 15; // ~66 Hz smooth micro-animations
+                _timer.Tick += Tick;
+            }
+            if (!_timer.Enabled) _timer.Start();
+        }
+
+        public static void Run(object key, int durationMs, Action<float> onFrame, Action onDone)
+        {
+            Cancel(key);
+            if (durationMs <= 0)
+            {
+                if (onFrame != null) onFrame(1f);
+                if (onDone != null) onDone();
+                return;
+            }
+            _entries.Add(new Entry
+            {
+                Key = key,
+                Continuous = false,
+                StartTicks = _sw.ElapsedMilliseconds,
+                DurationMs = durationMs,
+                OnFrame = onFrame,
+                OnDone = onDone
+            });
+            EnsureTimer();
+        }
+
+        public static void RunContinuous(object key, Func<bool> step)
+        {
+            Cancel(key);
+            _entries.Add(new Entry { Key = key, Continuous = true, Step = step });
+            EnsureTimer();
+        }
+
+        public static void Cancel(object key)
+        {
+            for (int i = _entries.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(_entries[i].Key, key)) _entries.RemoveAt(i);
+            }
+            if (_entries.Count == 0 && _timer != null && _timer.Enabled) _timer.Stop();
+        }
+
+        private static void Tick(object sender, EventArgs e)
+        {
+            long now = _sw.ElapsedMilliseconds;
+            List<Entry> snapshot = new List<Entry>(_entries);
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                Entry en = snapshot[i];
+                if (!_entries.Contains(en)) continue;
+                try
+                {
+                    if (en.Continuous)
+                    {
+                        bool keep = en.Step != null && en.Step();
+                        if (!keep) _entries.Remove(en);
+                    }
+                    else
+                    {
+                        float raw = (float)((now - en.StartTicks) / en.DurationMs);
+                        if (raw >= 1f)
+                        {
+                            _entries.Remove(en);
+                            if (en.OnFrame != null) en.OnFrame(1f);
+                            if (en.OnDone != null) en.OnDone();
+                        }
+                        else if (raw > 0f)
+                        {
+                            if (en.OnFrame != null) en.OnFrame(EaseOutCubic(raw));
+                        }
+                    }
+                }
+                catch
+                {
+                    _entries.Remove(en);
+                }
+            }
+            if (_entries.Count == 0 && _timer != null && _timer.Enabled) _timer.Stop();
+        }
+
+        public static float EaseOutCubic(float t)
+        {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            float inv = 1f - t;
+            return 1f - inv * inv * inv;
+        }
+
+        public static Color LerpColor(Color a, Color b, float t)
+        {
+            if (t <= 0f) return a;
+            if (t >= 1f) return b;
+            int A = (int)(a.A + (b.A - a.A) * t);
+            int R = (int)(a.R + (b.R - a.R) * t);
+            int G = (int)(a.G + (b.G - a.G) * t);
+            int B = (int)(a.B + (b.B - a.B) * t);
+            return Color.FromArgb(A, R, G, B);
+        }
+    }
+
+    static class UiFonts
+    {
+        public static readonly Font Title     = new Font("Microsoft YaHei", 16f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Heading   = new Font("Microsoft YaHei", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Bold      = new Font("Microsoft YaHei", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Body      = new Font("Microsoft YaHei", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font Input     = new Font("Microsoft YaHei", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font SmallBold = new Font("Microsoft YaHei", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Small     = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font Tiny      = new Font("Microsoft YaHei", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font TinyBold  = new Font("Microsoft YaHei", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Code      = new Font("Consolas", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+    }
+
+    static class Gfx
+    {
+        public static Color ResolveParentBg(Control c, Color fallback)
+        {
+            Control p = c != null ? c.Parent : null;
+            while (p != null)
+            {
+                RoundPanel rp = p as RoundPanel;
+                if (rp != null && rp.FillColor.A == 255) return rp.FillColor;
+                if (p.BackColor.A == 255 && p.BackColor != Color.Transparent) return p.BackColor;
+                p = p.Parent;
+            }
+            return fallback;
+        }
+
+        public static GraphicsPath RoundRect(RectangleF r, float radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            if (radius <= 0.5f) { p.AddRectangle(r); return p; }
+            float d = radius * 2f;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    static class UiText
+    {
+        private static readonly object _measureLock = new object();
+        private static Bitmap _scratchBmp;
+        private static Graphics _scratchG;
+
+        public static StringFormat MakeFormat(StringAlignment hAlign, StringAlignment vAlign, bool ellipsis)
+        {
+            StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone();
+            sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.LineLimit;
+            sf.Alignment = hAlign;
+            sf.LineAlignment = vAlign;
+            sf.Trimming = ellipsis ? StringTrimming.EllipsisCharacter : StringTrimming.None;
+            return sf;
+        }
+
+        public static void Draw(Graphics g, string text, Font f, RectangleF rect, Color color,
+            StringAlignment hAlign, StringAlignment vAlign, bool ellipsis)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            using (StringFormat sf = MakeFormat(hAlign, vAlign, ellipsis))
+            using (SolidBrush b = new SolidBrush(color))
+                g.DrawString(text, f ?? UiFonts.Small, b, rect, sf);
+        }
+
+        public static int MeasureWidth(Graphics g, string text, Font f)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            using (StringFormat sf = MakeFormat(StringAlignment.Near, StringAlignment.Near, false))
+            {
+                SizeF sz = g.MeasureString(text, f ?? UiFonts.Small, new PointF(0, 0), sf);
+                return (int)Math.Ceiling(sz.Width) + 2;
+            }
+        }
+
+        public static Size MeasureSize(string text, Font f)
+        {
+            if (string.IsNullOrEmpty(text)) return new Size(0, (int)Math.Ceiling((f ?? UiFonts.Small).GetHeight()));
+            lock (_measureLock)
+            {
+                if (_scratchBmp == null)
+                {
+                    _scratchBmp = new Bitmap(4, 4);
+                    _scratchG = Graphics.FromImage(_scratchBmp);
+                    _scratchG.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                }
+                using (StringFormat sf = MakeFormat(StringAlignment.Near, StringAlignment.Near, false))
+                {
+                    SizeF sz = _scratchG.MeasureString(text, f ?? UiFonts.Small, new PointF(0, 0), sf);
+                    return new Size((int)Math.Ceiling(sz.Width) + 2, (int)Math.Ceiling(sz.Height) + 2);
+                }
+            }
+        }
+    }
+
+    public enum UiIcon
+    {
+        None, Plus, Gear, Database, ChevronDown, ChevronRight, Check, Copy,
+        Paperclip, Template, Sliders, Plug, Power, Close, ExternalLink, Dot,
+        RingDot, BrandMark, Send, Stop, Bot, Folder, Message, FileTask,
+        WinMin, WinMax, WinRestore, Server
+    }
+
+    static class UiIcons
+    {
+        public static void Draw(Graphics g, UiIcon icon, RectangleF r, Color color)
+        {
+            if (icon == UiIcon.None) return;
+            SmoothingMode prevSm = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float cx = r.X + r.Width / 2f;
+            float cy = r.Y + r.Height / 2f;
+            float s = Math.Min(r.Width, r.Height);
+
+            using (Pen pen = new Pen(color, Math.Max(1.15f, s * 0.09f)))
+            using (SolidBrush br = new SolidBrush(color))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+
+                switch (icon)
+                {
+                    case UiIcon.Plus:
+                        {
+                            float h = s * 0.34f;
+                            g.DrawLine(pen, cx - h, cy, cx + h, cy);
+                            g.DrawLine(pen, cx, cy - h, cx, cy + h);
+                            break;
+                        }
+                    case UiIcon.Close:
+                        {
+                            float h = s * 0.30f;
+                            g.DrawLine(pen, cx - h, cy - h, cx + h, cy + h);
+                            g.DrawLine(pen, cx + h, cy - h, cx - h, cy + h);
+                            break;
+                        }
+                    case UiIcon.WinMin:
+                        {
+                            float h = s * 0.38f;
+                            g.DrawLine(pen, cx - h, cy, cx + h, cy);
+                            break;
+                        }
+                    case UiIcon.WinMax:
+                        {
+                            float sd = s * 0.68f;
+                            using (GraphicsPath p = Gfx.RoundRect(new RectangleF(cx - sd / 2f, cy - sd / 2f, sd, sd), 1.5f))
+                                g.DrawPath(pen, p);
+                            break;
+                        }
+                    case UiIcon.WinRestore:
+                        {
+                            float sd = s * 0.56f;
+                            RectangleF back = new RectangleF(cx - sd / 2f + 1.5f, cy - sd / 2f - 1.5f, sd, sd);
+                            RectangleF front = new RectangleF(cx - sd / 2f - 1.5f, cy - sd / 2f + 1.5f, sd, sd);
+                            using (GraphicsPath pb = Gfx.RoundRect(back, 1.2f))
+                            using (GraphicsPath pf = Gfx.RoundRect(front, 1.2f))
+                            {
+                                g.DrawPath(pen, pb);
+                                using (SolidBrush bg = new SolidBrush(Palette.ShellBg)) g.FillPath(bg, pf);
+                                g.DrawPath(pen, pf);
+                            }
+                            break;
+                        }
+                    case UiIcon.Check:
+                        {
+                            PointF[] pts = new PointF[]
+                            {
+                                new PointF(cx - s * 0.30f, cy + s * 0.02f),
+                                new PointF(cx - s * 0.08f, cy + s * 0.24f),
+                                new PointF(cx + s * 0.32f, cy - s * 0.22f)
+                            };
+                            g.DrawLines(pen, pts);
+                            break;
+                        }
+                    case UiIcon.ChevronDown:
+                        {
+                            PointF[] pts = new PointF[]
+                            {
+                                new PointF(cx - s * 0.26f, cy - s * 0.12f),
+                                new PointF(cx, cy + s * 0.15f),
+                                new PointF(cx + s * 0.26f, cy - s * 0.12f)
+                            };
+                            g.DrawLines(pen, pts);
+                            break;
+                        }
+                    case UiIcon.ChevronRight:
+                        {
+                            PointF[] pts = new PointF[]
+                            {
+                                new PointF(cx - s * 0.12f, cy - s * 0.26f),
+                                new PointF(cx + s * 0.15f, cy),
+                                new PointF(cx - s * 0.12f, cy + s * 0.26f)
+                            };
+                            g.DrawLines(pen, pts);
+                            break;
+                        }
+                    case UiIcon.Dot:
+                        {
+                            float d = Math.Max(6f, s * 0.56f);
+                            g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
+                            break;
+                        }
+                    case UiIcon.RingDot:
+                        {
+                            float d = Math.Max(6f, s * 0.58f);
+                            g.DrawEllipse(pen, cx - d / 2f, cy - d / 2f, d, d);
+                            break;
+                        }
+                    case UiIcon.Database:
+                        {
+                            float w = s * 0.72f, eh = s * 0.24f;
+                            float left = cx - w / 2f, top = cy - s * 0.36f, bot = cy + s * 0.24f;
+                            using (Pen thin = new Pen(color, Math.Max(1.1f, s * 0.082f)))
+                            {
+                                g.DrawEllipse(thin, left, top, w, eh);
+                                g.DrawLine(thin, left, top + eh / 2f, left, bot + eh / 2f);
+                                g.DrawLine(thin, left + w, top + eh / 2f, left + w, bot + eh / 2f);
+                                g.DrawArc(thin, left, cy - eh * 0.35f, w, eh, 0, 180);
+                                g.DrawArc(thin, left, bot, w, eh, 0, 180);
+                            }
+                            break;
+                        }
+                    case UiIcon.Copy:
+                        {
+                            float bw = s * 0.48f, bh = s * 0.54f;
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                RectangleF back = new RectangleF(cx - s * 0.34f, cy - s * 0.36f, bw, bh);
+                                RectangleF front = new RectangleF(cx - s * 0.14f, cy - s * 0.18f, bw, bh);
+                                using (GraphicsPath pBack = Gfx.RoundRect(back, s * 0.1f))
+                                using (GraphicsPath pFront = Gfx.RoundRect(front, s * 0.1f))
+                                {
+                                    g.DrawPath(thin, pBack);
+                                    using (SolidBrush bg = new SolidBrush(Palette.CanvasBg)) g.FillPath(bg, pFront);
+                                    g.DrawPath(thin, pFront);
+                                }
+                            }
+                            break;
+                        }
+                    case UiIcon.Gear:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                float innerR = s * 0.16f, outerR = s * 0.31f, toothR = s * 0.41f;
+                                g.DrawEllipse(thin, cx - innerR, cy - innerR, innerR * 2f, innerR * 2f);
+                                g.DrawEllipse(thin, cx - outerR, cy - outerR, outerR * 2f, outerR * 2f);
+                                for (int i = 0; i < 8; i++)
+                                {
+                                    double ang = i * Math.PI / 4.0;
+                                    g.DrawLine(thin, cx + (float)Math.Cos(ang) * outerR, cy + (float)Math.Sin(ang) * outerR,
+                                                     cx + (float)Math.Cos(ang) * toothR, cy + (float)Math.Sin(ang) * toothR);
+                                }
+                            }
+                            break;
+                        }
+                    case UiIcon.Sliders:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.082f)))
+                            {
+                                float l = cx - s * 0.36f, rr = cx + s * 0.36f;
+                                float y1 = cy - s * 0.22f, y2 = cy, y3 = cy + s * 0.22f;
+                                g.DrawLine(thin, l, y1, rr, y1);
+                                g.DrawLine(thin, l, y2, rr, y2);
+                                g.DrawLine(thin, l, y3, rr, y3);
+                                float kr = s * 0.095f;
+                                using (SolidBrush bg = new SolidBrush(Palette.CanvasBg))
+                                {
+                                    float k1 = cx - s * 0.10f, k2 = cx + s * 0.14f, k3 = cx - s * 0.02f;
+                                    g.FillEllipse(bg, k1 - kr, y1 - kr, kr * 2, kr * 2); g.DrawEllipse(thin, k1 - kr, y1 - kr, kr * 2, kr * 2);
+                                    g.FillEllipse(bg, k2 - kr, y2 - kr, kr * 2, kr * 2); g.DrawEllipse(thin, k2 - kr, y2 - kr, kr * 2, kr * 2);
+                                    g.FillEllipse(bg, k3 - kr, y3 - kr, kr * 2, kr * 2); g.DrawEllipse(thin, k3 - kr, y3 - kr, kr * 2, kr * 2);
+                                }
+                            }
+                            break;
+                        }
+                    case UiIcon.Paperclip:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                float w = s * 0.34f, h = s * 0.68f, x = cx - w / 2f, y = cy - h / 2f;
+                                g.DrawArc(thin, x, y, w, w, 180, 180);
+                                g.DrawLine(thin, x, y + w / 2f, x, y + h - w * 0.35f);
+                                g.DrawLine(thin, x + w, y + w / 2f, x + w, y + h - w * 0.6f);
+                                g.DrawArc(thin, x, y + h - w * 0.7f, w, w * 0.7f, 0, 180);
+                                g.DrawLine(thin, x + w * 0.32f, y + h - w * 0.35f, x + w * 0.32f, y + w * 0.45f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Template:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.082f)))
+                            {
+                                RectangleF doc = new RectangleF(cx - s * 0.30f, cy - s * 0.36f, s * 0.60f, s * 0.72f);
+                                using (GraphicsPath dp = Gfx.RoundRect(doc, s * 0.08f)) g.DrawPath(thin, dp);
+                                float lx = doc.X + s * 0.13f, rx = doc.Right - s * 0.13f;
+                                g.DrawLine(thin, lx, cy - s * 0.12f, rx, cy - s * 0.12f);
+                                g.DrawLine(thin, lx, cy + s * 0.05f, rx, cy + s * 0.05f);
+                                g.DrawLine(thin, lx, cy + s * 0.22f, lx + s * 0.22f, cy + s * 0.22f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Plug:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                float x1 = cx - s * 0.12f, x2 = cx + s * 0.12f;
+                                g.DrawLine(thin, x1, cy - s * 0.34f, x1, cy - s * 0.12f);
+                                g.DrawLine(thin, x2, cy - s * 0.34f, x2, cy - s * 0.12f);
+                                RectangleF body = new RectangleF(cx - s * 0.26f, cy - s * 0.12f, s * 0.52f, s * 0.28f);
+                                using (GraphicsPath bp = Gfx.RoundRect(body, s * 0.08f)) g.DrawPath(thin, bp);
+                                g.DrawLine(thin, cx, cy + s * 0.16f, cx, cy + s * 0.36f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Power:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.2f, s * 0.09f)))
+                            {
+                                float rad = s * 0.30f;
+                                g.DrawArc(thin, cx - rad, cy - rad + s * 0.03f, rad * 2f, rad * 2f, -52f, 284f);
+                                g.DrawLine(thin, cx, cy - s * 0.36f, cx, cy - s * 0.02f);
+                            }
+                            break;
+                        }
+                    case UiIcon.ExternalLink:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                g.DrawLine(thin, cx - s * 0.22f, cy + s * 0.22f, cx + s * 0.26f, cy - s * 0.26f);
+                                g.DrawLine(thin, cx - s * 0.02f, cy - s * 0.26f, cx + s * 0.26f, cy - s * 0.26f);
+                                g.DrawLine(thin, cx + s * 0.26f, cy - s * 0.26f, cx + s * 0.26f, cy + s * 0.02f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Send:
+                        {
+                            float h = s * 0.28f;
+                            g.DrawLine(pen, cx, cy + h, cx, cy - h);
+                            PointF[] head = new PointF[]
+                            {
+                                new PointF(cx - s * 0.22f, cy - s * 0.06f),
+                                new PointF(cx, cy - h),
+                                new PointF(cx + s * 0.22f, cy - s * 0.06f)
+                            };
+                            g.DrawLines(pen, head);
+                            break;
+                        }
+                    case UiIcon.Stop:
+                        {
+                            float sd = s * 0.44f;
+                            using (GraphicsPath sp = Gfx.RoundRect(new RectangleF(cx - sd / 2f, cy - sd / 2f, sd, sd), s * 0.09f))
+                                g.FillPath(br, sp);
+                            break;
+                        }
+                    case UiIcon.BrandMark:
+                        {
+                            RectangleF tile = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f);
+                            using (GraphicsPath tp = Gfx.RoundRect(tile, Math.Max(4f, s * 0.26f)))
+                            using (SolidBrush tb = new SolidBrush(Palette.Primary))
+                                g.FillPath(tb, tp);
+                            float qd = s * 0.44f;
+                            using (Pen qp = new Pen(Color.White, Math.Max(1.5f, s * 0.11f)))
+                            {
+                                qp.StartCap = LineCap.Round;
+                                qp.EndCap = LineCap.Round;
+                                g.DrawEllipse(qp, cx - qd / 2f, cy - qd / 2f - s * 0.01f, qd, qd);
+                                g.DrawLine(qp, cx + s * 0.06f, cy + s * 0.06f, cx + s * 0.24f, cy + s * 0.24f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Bot:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                RectangleF head = new RectangleF(cx - s * 0.34f, cy - s * 0.20f, s * 0.68f, s * 0.50f);
+                                using (GraphicsPath hp = Gfx.RoundRect(head, s * 0.14f)) g.DrawPath(thin, hp);
+                                g.DrawLine(thin, cx, cy - s * 0.36f, cx, cy - s * 0.20f);
+                                float er = Math.Max(1.1f, s * 0.07f);
+                                g.FillEllipse(br, cx - s * 0.14f - er, cy + s * 0.04f - er, er * 2f, er * 2f);
+                                g.FillEllipse(br, cx + s * 0.14f - er, cy + s * 0.04f - er, er * 2f, er * 2f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Folder:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                float l = cx - s * 0.38f, rr = cx + s * 0.38f;
+                                float t = cy - s * 0.28f, b = cy + s * 0.30f;
+                                GraphicsPath fp = new GraphicsPath();
+                                fp.AddLine(l, t + s * 0.10f, l + s * 0.06f, t);
+                                fp.AddLine(l + s * 0.06f, t, l + s * 0.30f, t);
+                                fp.AddLine(l + s * 0.30f, t, l + s * 0.38f, t + s * 0.12f);
+                                fp.AddLine(l + s * 0.38f, t + s * 0.12f, rr - s * 0.06f, t + s * 0.12f);
+                                fp.AddLine(rr - s * 0.06f, t + s * 0.12f, rr, t + s * 0.20f);
+                                fp.AddLine(rr, t + s * 0.20f, rr, b - s * 0.06f);
+                                fp.AddLine(rr, b - s * 0.06f, rr - s * 0.06f, b);
+                                fp.AddLine(rr - s * 0.06f, b, l + s * 0.06f, b);
+                                fp.AddLine(l + s * 0.06f, b, l, b - s * 0.06f);
+                                fp.CloseFigure();
+                                using (fp) g.DrawPath(thin, fp);
+                            }
+                            break;
+                        }
+                    case UiIcon.Message:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.082f)))
+                            {
+                                RectangleF box = new RectangleF(cx - s * 0.34f, cy - s * 0.30f, s * 0.68f, s * 0.48f);
+                                using (GraphicsPath bp = Gfx.RoundRect(box, s * 0.12f)) g.DrawPath(thin, bp);
+                                g.DrawLine(thin, cx - s * 0.14f, box.Bottom, cx - s * 0.22f, cy + s * 0.32f);
+                                g.DrawLine(thin, cx - s * 0.22f, cy + s * 0.32f, cx + s * 0.04f, box.Bottom);
+                            }
+                            break;
+                        }
+                    case UiIcon.FileTask:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.1f, s * 0.082f)))
+                            {
+                                RectangleF doc = new RectangleF(cx - s * 0.28f, cy - s * 0.35f, s * 0.56f, s * 0.70f);
+                                using (GraphicsPath dp = Gfx.RoundRect(doc, s * 0.08f)) g.DrawPath(thin, dp);
+                                float lx = doc.X + s * 0.12f, rx = doc.Right - s * 0.12f;
+                                g.DrawLine(thin, lx, cy - s * 0.10f, rx, cy - s * 0.10f);
+                                g.DrawLine(thin, lx, cy + s * 0.09f, lx + s * 0.20f, cy + s * 0.09f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Server:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.1f, s * 0.085f)))
+                            {
+                                RectangleF r1 = new RectangleF(cx - s * 0.36f, cy - s * 0.34f, s * 0.72f, s * 0.28f);
+                                RectangleF r2 = new RectangleF(cx - s * 0.36f, cy + s * 0.06f, s * 0.72f, s * 0.28f);
+                                using (GraphicsPath p1 = Gfx.RoundRect(r1, s * 0.07f)) g.DrawPath(thin, p1);
+                                using (GraphicsPath p2 = Gfx.RoundRect(r2, s * 0.07f)) g.DrawPath(thin, p2);
+                                float dot = Math.Max(1.4f, s * 0.10f);
+                                g.FillEllipse(br, r1.X + s * 0.10f, r1.Y + (r1.Height - dot) / 2f, dot, dot);
+                                g.FillEllipse(br, r2.X + s * 0.10f, r2.Y + (r2.Height - dot) / 2f, dot, dot);
+                            }
+                            break;
+                        }
+                }
+            }
+            g.SmoothingMode = prevSm;
+        }
+    }
+
+    class BrandAvatarBox : Control
+    {
+        public BrandAvatarBox()
+        {
+            Size = new Size(20, 20);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Gfx.ResolveParentBg(this, Palette.ShellBg));
+            UiIcons.Draw(e.Graphics, UiIcon.BrandMark, new RectangleF(0, 0, Width, Height), Palette.Primary);
+        }
+    }
+
+    // Single-HWND razor-sharp full-capsule badge (zero child Label overpaint!)
+    class CapsuleBadge : Control
+    {
+        private string _text = "";
+        private Color _fillColor = Palette.Surface;
+        private Color _textColor = Palette.InkBody;
+
+        public override string Text { get { return _text; } set { if (_text != value) { _text = value ?? ""; Invalidate(); } } }
+        public Color FillColor { get { return _fillColor; } set { if (_fillColor != value) { _fillColor = value; Invalidate(); } } }
+        public Color TextColor { get { return _textColor; } set { if (_textColor != value) { _textColor = value; Invalidate(); } } }
+
+        public CapsuleBadge()
+        {
+            Font = UiFonts.TinyBold;
+            Size = new Size(64, 20);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        public void FitWidth(int minW, int padX)
+        {
+            int tw = UiText.MeasureSize(_text, Font).Width;
+            Width = Math.Max(minW, tw + padX * 2);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.CanvasBg));
+
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath p = Gfx.RoundRect(r, r.Height / 2f))
+            using (SolidBrush b = new SolidBrush(_fillColor))
+                g.FillPath(b, p);
+            UiText.Draw(g, _text, Font, new RectangleF(0f, 0f, Width, Height), _textColor,
+                StringAlignment.Center, StringAlignment.Center, false);
+        }
+    }
+
+    class CleanLabel : Control
+    {
+        private string _text = "";
+        private UiIcon _leftIcon = UiIcon.None;
+        private Color _iconColor = Palette.Muted;
+        private int _iconSize = 12;
+        private int _iconGap = 6;
+        private StringAlignment _hAlign = StringAlignment.Near;
+        private StringAlignment _vAlign = StringAlignment.Center;
+        private bool _ellipsis = true;
+
+        public override string Text { get { return _text; } set { if (_text != value) { _text = value ?? ""; Invalidate(); } } }
+        public UiIcon LeftIcon { get { return _leftIcon; } set { if (_leftIcon != value) { _leftIcon = value; Invalidate(); } } }
+        public Color IconColor { get { return _iconColor; } set { if (_iconColor != value) { _iconColor = value; Invalidate(); } } }
+        public int IconSize { get { return _iconSize; } set { if (_iconSize != value) { _iconSize = value; Invalidate(); } } }
+        public int IconGap { get { return _iconGap; } set { if (_iconGap != value) { _iconGap = value; Invalidate(); } } }
+        public StringAlignment HAlign { get { return _hAlign; } set { if (_hAlign != value) { _hAlign = value; Invalidate(); } } }
+        public StringAlignment VAlign { get { return _vAlign; } set { if (_vAlign != value) { _vAlign = value; Invalidate(); } } }
+        public bool Ellipsis { get { return _ellipsis; } set { if (_ellipsis != value) { _ellipsis = value; Invalidate(); } } }
+
+        public CleanLabel()
+        {
+            Font = UiFonts.Small;
+            ForeColor = Palette.Ink;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Color bg = BackColor.A == 255 && BackColor != Color.Transparent
+                ? BackColor : Gfx.ResolveParentBg(this, Palette.CanvasBg);
+            g.Clear(bg);
+
+            float tx = Padding.Left;
+            if (_leftIcon != UiIcon.None)
+            {
+                float iy = (Height - _iconSize) / 2f;
+                UiIcons.Draw(g, _leftIcon, new RectangleF(tx, iy, _iconSize, _iconSize), _iconColor);
+                tx += _iconSize + _iconGap;
+            }
+            RectangleF tr = new RectangleF(tx, Padding.Top, Math.Max(4, Width - tx - Padding.Right), Math.Max(4, Height - Padding.Top - Padding.Bottom));
+            UiText.Draw(g, _text, Font, tr, ForeColor, _hAlign, _vAlign, _ellipsis);
+        }
+    }
+
+    class RoundPanel : Panel
+    {
+        public int Radius { get; set; }
+        public Color FillColor { get; set; }
+        public Color BorderColor { get; set; }
+        public float BorderWidth { get; set; }
+
+        public RoundPanel()
+        {
+            Radius = 10;
+            FillColor = Palette.CardBg;
+            BorderColor = Palette.Border;
+            BorderWidth = 1f;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.ShellBg));
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Gfx.RoundRect(r, Radius))
+            {
+                if (FillColor.A > 0)
+                {
+                    using (SolidBrush b = new SolidBrush(FillColor)) g.FillPath(b, path);
+                }
+                if (BorderColor.A > 0 && BorderWidth > 0f)
+                {
+                    using (Pen pen = new Pen(BorderColor, BorderWidth)) g.DrawPath(pen, path);
+                }
+            }
+            base.OnPaint(e);
+        }
+    }
+
+    // Flat animated button with smooth hover crossfade
+    class PillButton : Control
+    {
+        public int Radius { get; set; }
+        public Color FillColor { get; set; }
+        public Color HoverColor { get; set; }
+        public Color PressColor { get; set; }
+        public Color BorderColor { get; set; }
+        public Color TextColor { get; set; }
+        public Color HoverIconColor { get; set; }
+        public StringAlignment HAlign { get; set; }
+        public UiIcon LeftIcon { get; set; }
+        public UiIcon RightIcon { get; set; }
+        public int IconSize { get; set; }
+        public Color IconColor { get; set; }
+        public int PaddingX { get; set; }
+        public int IconGap { get; set; }
+        private bool _hover, _press;
+        private float _hoverT = 0f;
+
+        public PillButton()
+        {
+            Radius = 9;
+            FillColor = Palette.CardBg;
+            HoverColor = Palette.SurfaceHover;
+            PressColor = Palette.SurfaceActive;
+            BorderColor = Palette.Border;
+            TextColor = Palette.Ink;
+            HoverIconColor = Color.Empty;
+            HAlign = StringAlignment.Center;
+            LeftIcon = UiIcon.None;
+            RightIcon = UiIcon.None;
+            IconSize = 14;
+            IconColor = Color.Empty;
+            PaddingX = 11;
+            IconGap = 6;
+            Cursor = Cursors.Hand;
+            Font = UiFonts.Small;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public override string Text { get { return base.Text; } set { if (base.Text != value) { base.Text = value; Invalidate(); } } }
+
+        private void AnimateHover(float target)
+        {
+            float start = _hoverT;
+            if (!IsHandleCreated) { _hoverT = target; Invalidate(); return; }
+            AnimClock.Run(this, 110, delegate(float t) { _hoverT = start + (target - start) * t; Invalidate(); }, null);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; AnimateHover(1f); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _press = false; AnimateHover(0f); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left && Enabled) { _press = true; Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            bool wasPress = _press;
+            _press = false;
+            Invalidate();
+            base.OnMouseUp(e);
+            if (wasPress && Enabled && e.Button == MouseButtons.Left && ClientRectangle.Contains(e.Location))
+                OnClick(EventArgs.Empty);
+        }
+        protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color parentBg = Gfx.ResolveParentBg(this, Palette.CanvasBg);
+            g.Clear(parentBg);
+
+            Color restFill = FillColor.A == 0 ? parentBg : FillColor;
+            Color fill = !Enabled ? Palette.Surface
+                       : (_press ? PressColor : AnimClock.LerpColor(restFill, HoverColor, _hoverT));
+            Color tc = !Enabled ? Palette.Subtle : TextColor;
+            Color baseIc = IconColor.IsEmpty ? tc : IconColor;
+            Color ic = !Enabled ? Palette.Subtle : ((_hover && !HoverIconColor.IsEmpty) ? HoverIconColor : baseIc);
+
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Gfx.RoundRect(r, Radius))
+            {
+                if (fill != parentBg || Radius > 0)
+                {
+                    using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
+                }
+                if (BorderColor.A > 0)
+                {
+                    using (Pen pen = new Pen(BorderColor, 1f)) g.DrawPath(pen, path);
+                }
+            }
+
+            bool hasText = !string.IsNullOrEmpty(Text);
+            float iy = (Height - IconSize) / 2f;
+
+            if (!hasText && LeftIcon != UiIcon.None)
+            {
+                UiIcons.Draw(g, LeftIcon, new RectangleF((Width - IconSize) / 2f, iy, IconSize, IconSize), ic);
+                return;
+            }
+
+            if (HAlign == StringAlignment.Center && LeftIcon != UiIcon.None && RightIcon == UiIcon.None && hasText)
+            {
+                int tw = UiText.MeasureWidth(g, Text, Font);
+                float totalW = IconSize + IconGap + tw;
+                float sx = Math.Max(PaddingX, (Width - totalW) / 2f);
+                UiIcons.Draw(g, LeftIcon, new RectangleF(sx, iy, IconSize, IconSize), ic);
+                UiText.Draw(g, Text, Font, new RectangleF(sx + IconSize + IconGap, 0, Math.Max(8, Width - (sx + IconSize + IconGap) - PaddingX), Height),
+                    tc, StringAlignment.Near, StringAlignment.Center, true);
+                return;
+            }
+
+            float leftX = PaddingX;
+            float rightX = Width - PaddingX;
+            if (LeftIcon != UiIcon.None)
+            {
+                UiIcons.Draw(g, LeftIcon, new RectangleF(leftX, iy, IconSize, IconSize), ic);
+                leftX += IconSize + IconGap;
+            }
+            if (RightIcon != UiIcon.None)
+            {
+                int rsz = Math.Min(IconSize, 12);
+                UiIcons.Draw(g, RightIcon, new RectangleF(rightX - rsz, (Height - rsz) / 2f, rsz, rsz), ic);
+                rightX -= rsz + IconGap;
+            }
+            if (hasText)
+            {
+                UiText.Draw(g, Text, Font, new RectangleF(leftX, 0, Math.Max(8, rightX - leftX), Height),
+                    tc, HAlign, StringAlignment.Center, true);
+            }
+        }
+    }
+
+    class IconButton : PillButton
+    {
+        public IconButton(UiIcon icon, int size)
+        {
+            LeftIcon = icon;
+            IconSize = Math.Max(12, size - 14);
+            Size = new Size(size, size);
+            Radius = 8;
+            PaddingX = 0;
+            FillColor = Color.Transparent;
+            HoverColor = Palette.Surface;
+            PressColor = Palette.SurfaceHover;
+            BorderColor = Color.Transparent;
+            TextColor = Palette.Muted;
+            IconColor = Palette.Muted;
+        }
+    }
+
+    // Silky animated PillSwitch (EaseOutCubic knob slide + track color crossfade)
+    class PillSwitch : Control
+    {
+        private bool _checked;
+        private float _slideT;
+        public bool Checked
+        {
+            get { return _checked; }
+            set
+            {
+                if (_checked != value)
+                {
+                    _checked = value;
+                    float target = _checked ? 1f : 0f;
+                    if (IsHandleCreated)
+                    {
+                        float start = _slideT;
+                        AnimClock.Run(this, 160, delegate(float t) { _slideT = start + (target - start) * t; Invalidate(); }, null);
+                    }
+                    else
+                    {
+                        _slideT = target;
+                        Invalidate();
+                    }
+                    OnCheckedChanged();
+                }
+            }
+        }
+        public string LabelText { get; set; }
+        public event EventHandler CheckedChanged;
+
+        public PillSwitch()
+        {
+            LabelText = "";
+            Cursor = Cursors.Hand;
+            Font = UiFonts.Small;
+            Size = new Size(36, 22);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected void OnCheckedChanged() { EventHandler h = CheckedChanged; if (h != null) h(this, EventArgs.Empty); }
+        protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.CanvasBg));
+
+            int trackW = 34, trackH = 18;
+            int ty = (Height - trackH) / 2;
+            RectangleF tr = new RectangleF(1f, ty, trackW, trackH);
+            Color trackColor = AnimClock.LerpColor(Palette.BorderStrong, Palette.Primary, _slideT);
+            using (GraphicsPath tp = Gfx.RoundRect(tr, trackH / 2f))
+            using (SolidBrush tb = new SolidBrush(trackColor))
+                g.FillPath(tb, tp);
+
+            float knobD = 14f;
+            float kx = 3f + (trackW - knobD - 4f) * _slideT;
+            using (SolidBrush kb = new SolidBrush(Color.White))
+                g.FillEllipse(kb, kx, ty + 2f, knobD, knobD);
+
+            if (!string.IsNullOrEmpty(LabelText))
+            {
+                RectangleF lr = new RectangleF(trackW + 8, 0, Math.Max(8, Width - trackW - 8), Height);
+                UiText.Draw(g, LabelText, Font, lr, _checked ? Palette.Ink : Palette.Muted,
+                    StringAlignment.Near, StringAlignment.Center, true);
+            }
+        }
+    }
+
+    class ModernCheckBox : Control
+    {
+        private bool _checked;
+        private float _hoverT = 0f;
+        public bool Checked { get { return _checked; } set { if (_checked != value) { _checked = value; Invalidate(); OnCheckedChanged(); } } }
+        public event EventHandler CheckedChanged;
+
+        public ModernCheckBox()
+        {
+            Cursor = Cursors.Hand;
+            Font = UiFonts.SmallBold;
+            ForeColor = Palette.Ink;
+            Size = new Size(180, 22);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        private void AnimateHover(float target)
+        {
+            float start = _hoverT;
+            if (!IsHandleCreated) { _hoverT = target; Invalidate(); return; }
+            AnimClock.Run(this, 100, delegate(float t) { _hoverT = start + (target - start) * t; Invalidate(); }, null);
+        }
+
+        protected void OnCheckedChanged() { EventHandler h = CheckedChanged; if (h != null) h(this, EventArgs.Empty); }
+        protected override void OnMouseEnter(EventArgs e) { AnimateHover(1f); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { AnimateHover(0f); base.OnMouseLeave(e); }
+        protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.CanvasBg));
+
+            float boxSz = 16f, by = (Height - boxSz) / 2f;
+            RectangleF box = new RectangleF(0.5f, by, boxSz, boxSz);
+            using (GraphicsPath bp = Gfx.RoundRect(box, 5f))
+            {
+                if (_checked)
+                {
+                    Color fill = AnimClock.LerpColor(Palette.Primary, Palette.PrimaryHover, _hoverT);
+                    using (SolidBrush fb = new SolidBrush(fill)) g.FillPath(fb, bp);
+                    UiIcons.Draw(g, UiIcon.Check, new RectangleF(box.X + 2.5f, box.Y + 2.5f, box.Width - 5f, box.Height - 5f), Color.White);
+                }
+                else
+                {
+                    Color fill = AnimClock.LerpColor(Palette.CardBg, Palette.Surface, _hoverT);
+                    Color bc = AnimClock.LerpColor(Palette.BorderStrong, Palette.Muted, _hoverT);
+                    using (SolidBrush fb = new SolidBrush(fill)) g.FillPath(fb, bp);
+                    using (Pen pen = new Pen(bc, 1.1f)) g.DrawPath(pen, bp);
+                }
+            }
+
+            if (!string.IsNullOrEmpty(Text))
+            {
+                RectangleF tr = new RectangleF(boxSz + 8f, 0, Math.Max(8, Width - boxSz - 8f), Height);
+                UiText.Draw(g, Text, Font, tr, ForeColor, StringAlignment.Near, StringAlignment.Center, true);
+            }
+        }
+    }
+
+    // Flat animated SegmentedControl (gliding white indicator pill on #E8E8EC track)
+    class SegmentedControl : Control
+    {
+        private string _leftText = "对话";
+        private string _rightText = "工单";
+        private int _selectedIndex = 0;
+        private float _slideT = 0f;
+        private int _rightBadgeCount = 0;
+        private int _hoverIndex = -1;
+
+        public string LeftText { get { return _leftText; } set { _leftText = value ?? ""; Invalidate(); } }
+        public string RightText { get { return _rightText; } set { _rightText = value ?? ""; Invalidate(); } }
+        public int RightBadgeCount { get { return _rightBadgeCount; } set { if (_rightBadgeCount != value) { _rightBadgeCount = value; Invalidate(); } } }
+        public int SelectedIndex
+        {
+            get { return _selectedIndex; }
+            set
+            {
+                if (_selectedIndex != value)
+                {
+                    _selectedIndex = value;
+                    float target = _selectedIndex == 0 ? 0f : 1f;
+                    if (IsHandleCreated)
+                    {
+                        float start = _slideT;
+                        AnimClock.Run(this, 170, delegate(float t) { _slideT = start + (target - start) * t; Invalidate(); }, null);
+                    }
+                    else
+                    {
+                        _slideT = target;
+                        Invalidate();
+                    }
+                    OnSelectedIndexChanged();
+                }
+            }
+        }
+        public event EventHandler SelectedIndexChanged;
+
+        public SegmentedControl()
+        {
+            Size = new Size(214, 30);
+            Font = UiFonts.Small;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected void OnSelectedIndexChanged() { EventHandler h = SelectedIndexChanged; if (h != null) h(this, EventArgs.Empty); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int idx = e.X < Width / 2 ? 0 : 1;
+            if (_hoverIndex != idx) { _hoverIndex = idx; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) { _hoverIndex = -1; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) SelectedIndex = e.X < Width / 2 ? 0 : 1;
+            base.OnMouseDown(e);
+        }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.ShellBg));
+
+            RectangleF track = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
+            using (GraphicsPath tp = Gfx.RoundRect(track, 9f))
+            using (SolidBrush tb = new SolidBrush(Palette.ShellHover))
+                g.FillPath(tb, tp);
+
+            float pad = 2.5f;
+            float segW = (Width - 1f - pad * 2f) / 2f;
+            RectangleF pill = new RectangleF(pad + segW * _slideT, pad, segW, Height - 1f - pad * 2f);
+            using (GraphicsPath pp = Gfx.RoundRect(pill, 7f))
+            {
+                using (SolidBrush pb = new SolidBrush(Palette.CardBg))
+                    g.FillPath(pb, pp);
+                using (Pen bp = new Pen(Color.FromArgb(230, 230, 234), 1f))
+                    g.DrawPath(bp, pp);
+            }
+
+            RectangleF r0 = new RectangleF(pad, 0, segW, Height - 1f);
+            RectangleF r1 = new RectangleF(pad + segW, 0, segW, Height - 1f);
+
+            UiText.Draw(g, _leftText, _selectedIndex == 0 ? UiFonts.SmallBold : UiFonts.Small, r0,
+                AnimClock.LerpColor(_hoverIndex == 0 ? Palette.InkBody : Palette.Muted, Palette.Ink, 1f - _slideT),
+                StringAlignment.Center, StringAlignment.Center, false);
+
+            string rightDisp = _rightBadgeCount > 0 ? (_rightText + " " + _rightBadgeCount) : _rightText;
+            Color targetActive = _rightBadgeCount > 0 ? Palette.GreenText : Palette.Ink;
+            Color targetRest = _rightBadgeCount > 0 ? Palette.GreenText : (_hoverIndex == 1 ? Palette.InkBody : Palette.Muted);
+            UiText.Draw(g, rightDisp, _selectedIndex == 1 ? UiFonts.SmallBold : UiFonts.Small, r1,
+                AnimClock.LerpColor(targetRest, targetActive, _slideT),
+                StringAlignment.Center, StringAlignment.Center, false);
+        }
+    }
+
+    class RoundedTextBox : Panel
+    {
+        public TextBox InnerBox { get; private set; }
+        public int Radius { get; set; }
+        private bool _focused;
+
+        public override string Text { get { return InnerBox.Text; } set { InnerBox.Text = value ?? ""; } }
+
+        public RoundedTextBox()
+        {
+            Radius = 9;
+            Size = new Size(180, 30);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+
+            InnerBox = new TextBox();
+            InnerBox.BorderStyle = BorderStyle.None;
+            InnerBox.Font = UiFonts.Small;
+            InnerBox.BackColor = Palette.CardBg;
+            InnerBox.ForeColor = Palette.Ink;
+            InnerBox.GotFocus += delegate { _focused = true; Invalidate(); };
+            InnerBox.LostFocus += delegate { _focused = false; Invalidate(); };
+            Controls.Add(InnerBox);
+            LayoutInner();
+        }
+
+        protected override void OnResize(EventArgs e) { base.OnResize(e); LayoutInner(); }
+        private void LayoutInner()
+        {
+            if (InnerBox == null) return;
+            int ih = InnerBox.PreferredHeight;
+            InnerBox.Location = new Point(10, Math.Max(4, (Height - ih) / 2));
+            InnerBox.Width = Math.Max(20, Width - 20);
+        }
+        protected override void OnClick(EventArgs e) { base.OnClick(e); InnerBox.Focus(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.CanvasBg));
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath p = Gfx.RoundRect(r, Radius))
+            {
+                using (SolidBrush b = new SolidBrush(Palette.CardBg)) g.FillPath(b, p);
+                using (Pen pen = new Pen(_focused ? Palette.BorderFocus : Palette.Border, _focused ? 1.15f : 1f))
+                    g.DrawPath(pen, p);
+            }
+        }
+    }
+
+    // Ultra-slim flat animated progress bar
+    class SlimProgress : Control
+    {
+        private double _targetRatio = 0.0;
+        private double _displayRatio = 0.0;
+        public Color BarColor { get; set; }
+        public Color TrackColor { get; set; }
+
+        public double Ratio
+        {
+            get { return _targetRatio; }
+            set
+            {
+                double clamped = Math.Max(0.0, Math.Min(1.0, value));
+                if (Math.Abs(_targetRatio - clamped) < 0.002) return;
+                _targetRatio = clamped;
+                if (IsHandleCreated)
+                {
+                    double start = _displayRatio;
+                    AnimClock.Run(this, 240, delegate(float t) { _displayRatio = start + (clamped - start) * t; Invalidate(); }, null);
+                }
+                else
+                {
+                    _displayRatio = clamped;
+                    Invalidate();
+                }
+            }
+        }
+
+        public SlimProgress()
+        {
+            BarColor = Palette.Primary;
+            TrackColor = Palette.ShellActive;
+            Size = new Size(180, 4);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.ShellBg));
+            float rad = Math.Max(1.5f, (Height - 0.5f) / 2f);
+            RectangleF track = new RectangleF(0f, 0f, Width - 1f, Height - 0.5f);
+            using (GraphicsPath tp = Gfx.RoundRect(track, rad))
+            {
+                using (SolidBrush tb = new SolidBrush(TrackColor)) g.FillPath(tb, tp);
+                if (_displayRatio > 0.004)
+                {
+                    float fw = Math.Max((float)Height, (float)((Width - 1f) * _displayRatio));
+                    if (fw > Width - 1f) fw = Width - 1f;
+                    g.SetClip(tp);
+                    using (SolidBrush fb = new SolidBrush(BarColor))
+                    using (GraphicsPath fp = Gfx.RoundRect(new RectangleF(0f, 0f, fw, Height - 0.5f), rad))
+                        g.FillPath(fb, fp);
+                    g.ResetClip();
+                }
+            }
+        }
+    }
+
+    // ---- Animated Flat Dropdown (fade-in rounded popup + native DWM shadow) ----
+    class PopupMenuForm : Form
+    {
+        private string[] _items;
+        private int _selectedIndex;
+        private int _hoverIndex = -1;
+        private const int RowHeight = 32;
+        private const int PadY = 6;
+        private const int PadX = 6;
+        public event Action<int> ItemPicked;
+        public event Action PopupDismissed;
+        private bool _closing = false;
+        private bool _dwmRounded = false;
+
+        protected override CreateParams CreateParams
+        {
+            get { CreateParams cp = base.CreateParams; cp.ClassStyle |= Native.CS_DROPSHADOW; return cp; }
+        }
+
+        public PopupMenuForm(string[] items, int selectedIndex, int minWidth)
+        {
+            _items = items ?? new string[0];
+            _selectedIndex = selectedIndex;
+            _hoverIndex = selectedIndex;
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Palette.CardBg;
+            TopMost = true;
+            KeyPreview = true;
+            Opacity = 0.0;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+            int w = minWidth;
+            for (int i = 0; i < _items.Length; i++)
+            {
+                int iw = UiText.MeasureSize(_items[i], UiFonts.Small).Width + 46;
+                if (iw > w) w = iw;
+            }
+            ClientSize = new Size(w, Math.Max(RowHeight, _items.Length * RowHeight) + PadY * 2);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            _dwmRounded = Native.TryApplyRoundedWindow(Handle, false);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            AnimClock.Run(this, 105, delegate(float t) { if (!IsDisposed) Opacity = t; }, null);
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+        protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Dismiss(); }
+
+        private void Dismiss()
+        {
+            if (_closing) return;
+            _closing = true;
+            AnimClock.Cancel(this);
+            Action d = PopupDismissed;
+            if (d != null) d();
+            Close();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { Dismiss(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Down && _items.Length > 0) { _hoverIndex = (_hoverIndex + 1) % _items.Length; Invalidate(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up && _items.Length > 0) { _hoverIndex = (_hoverIndex - 1 + _items.Length) % _items.Length; Invalidate(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Enter && _hoverIndex >= 0 && _hoverIndex < _items.Length)
+            {
+                Action<int> p = ItemPicked; int picked = _hoverIndex; Dismiss(); if (p != null) p(picked); e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int idx = (e.Y - PadY) / RowHeight;
+            if (e.Y < PadY || idx < 0 || idx >= _items.Length) idx = -1;
+            if (_hoverIndex != idx) { _hoverIndex = idx; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { _hoverIndex = -1; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            int idx = (e.Y - PadY) / RowHeight;
+            if (e.Y >= PadY && idx >= 0 && idx < _items.Length)
+            {
+                Action<int> p = ItemPicked; Dismiss(); if (p != null) p(idx);
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Palette.CardBg);
+            if (!_dwmRounded)
+            {
+                using (GraphicsPath brd = Gfx.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8f))
+                using (Pen bp = new Pen(Palette.Border, 1f))
+                    g.DrawPath(bp, brd);
+            }
+
+            for (int i = 0; i < _items.Length; i++)
+            {
+                int ry = PadY + i * RowHeight;
+                RectangleF row = new RectangleF(PadX, ry, Width - PadX * 2, RowHeight);
+                if (i == _hoverIndex)
+                {
+                    using (GraphicsPath hp = Gfx.RoundRect(row, 7f))
+                    using (SolidBrush hb = new SolidBrush(Palette.Surface))
+                        g.FillPath(hb, hp);
+                }
+                bool sel = (i == _selectedIndex);
+                UiText.Draw(g, _items[i], sel ? UiFonts.SmallBold : UiFonts.Small,
+                    new RectangleF(row.X + 10, row.Y, row.Width - 34, row.Height),
+                    sel ? Palette.Ink : Palette.InkBody, StringAlignment.Near, StringAlignment.Center, true);
+                if (sel) UiIcons.Draw(g, UiIcon.Check, new RectangleF(row.Right - 22, row.Y + (row.Height - 13) / 2f, 13, 13), Palette.Ink);
+            }
+        }
+    }
+
+    class ModernDropdown : Control
+    {
+        private List<string> _items = new List<string>();
+        private int _selectedIndex = 0;
+        private bool _hover = false;
+        private float _hoverT = 0f;
+        private bool _open = false;
+        private PopupMenuForm _popup;
+        private DateTime _lastClosedUtc = DateTime.MinValue;
+        public int Radius { get; set; }
+        public Color FillColor { get; set; }
+        public Color BorderColor { get; set; }
+        public event EventHandler SelectedIndexChanged;
+
+        public int SelectedIndex
+        {
+            get { return _selectedIndex; }
+            set
+            {
+                int nv = Math.Max(-1, Math.Min(_items.Count - 1, value));
+                if (_selectedIndex != nv)
+                {
+                    _selectedIndex = nv; Invalidate();
+                    EventHandler h = SelectedIndexChanged; if (h != null) h(this, EventArgs.Empty);
+                }
+            }
+        }
+        public string SelectedText { get { return (_selectedIndex >= 0 && _selectedIndex < _items.Count) ? _items[_selectedIndex] : ""; } }
+
+        public ModernDropdown()
+        {
+            Radius = 8;
+            FillColor = Palette.CardBg;
+            BorderColor = Palette.Border;
+            Size = new Size(108, 28);
+            Font = UiFonts.Small;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public void SetItems(string[] items, int selectedIndex)
+        {
+            _items.Clear();
+            if (items != null) _items.AddRange(items);
+            _selectedIndex = Math.Max(0, Math.Min(_items.Count - 1, selectedIndex));
+            Invalidate();
+        }
+
+        private void AnimateHover(float target)
+        {
+            float start = _hoverT;
+            if (!IsHandleCreated) { _hoverT = target; Invalidate(); return; }
+            AnimClock.Run(this, 100, delegate(float t) { _hoverT = start + (target - start) * t; Invalidate(); }, null);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; AnimateHover(1f); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; AnimateHover(_open ? 1f : 0f); base.OnMouseLeave(e); }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left || !Enabled || _items.Count == 0) return;
+            if (_open) { if (_popup != null && !_popup.IsDisposed) _popup.Close(); return; }
+            if ((DateTime.UtcNow - _lastClosedUtc).TotalMilliseconds < 220) return;
+            OpenPopup();
+        }
+
+        public void OpenPopup()
+        {
+            if (_open || _items.Count == 0) return;
+            _open = true; AnimateHover(1f);
+            _popup = new PopupMenuForm(_items.ToArray(), _selectedIndex, Math.Max(Width, 118));
+            Point scr = PointToScreen(new Point(0, Height + 4));
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            if (scr.X + _popup.Width > wa.Right - 6) scr.X = Math.Max(wa.Left + 6, PointToScreen(new Point(Width, 0)).X - _popup.Width);
+            if (scr.Y + _popup.Height > wa.Bottom - 6) scr.Y = Math.Max(wa.Top + 6, PointToScreen(new Point(0, -_popup.Height - 4)).Y);
+            _popup.Location = scr;
+            _popup.ItemPicked += delegate(int idx) { SelectedIndex = idx; };
+            _popup.PopupDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; AnimateHover(_hover ? 1f : 0f); };
+            _popup.Show(FindForm());
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.CanvasBg));
+
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            Color fill = AnimClock.LerpColor(FillColor, Palette.Surface, _hoverT);
+            Color bc = _open ? Palette.BorderFocus : BorderColor;
+            using (GraphicsPath path = Gfx.RoundRect(r, Radius))
+            {
+                using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
+                if (bc.A > 0) using (Pen p = new Pen(bc, 1f)) g.DrawPath(p, path);
+            }
+
+            UiText.Draw(g, SelectedText, Font, new RectangleF(10, 0, Math.Max(8, Width - 28), Height),
+                Palette.Ink, StringAlignment.Near, StringAlignment.Center, true);
+            UiIcons.Draw(g, UiIcon.ChevronDown, new RectangleF(Width - 19, (Height - 11) / 2f, 11, 11), Palette.Muted);
+        }
+    }
+
+    // ---- DSH-Style Usage Pill & Fade-In Popover Card ----
+    public class UsageRow
+    {
+        public string Label;
+        public string Value;
+        public UsageRow(string label, string value) { Label = label; Value = value; }
+    }
+
+    class UsagePopoverForm : Form
+    {
+        private string _title;
+        private string _totalText;
+        private List<UsageRow> _rows;
+        private bool _closing = false;
+        private bool _dwmRounded = false;
+        public event Action PopoverDismissed;
+
+        protected override CreateParams CreateParams
+        {
+            get { CreateParams cp = base.CreateParams; cp.ClassStyle |= Native.CS_DROPSHADOW; return cp; }
+        }
+
+        public UsagePopoverForm(string title, string totalText, List<UsageRow> rows)
+        {
+            _title = title ?? "本轮用量";
+            _totalText = totalText ?? "0 tok";
+            _rows = rows ?? new List<UsageRow>();
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Palette.CardBg;
+            TopMost = true;
+            KeyPreview = true;
+            Opacity = 0.0;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+            ClientSize = new Size(296, 44 + 1 + 10 + (_rows.Count * 27) + 12);
+        }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); _dwmRounded = Native.TryApplyRoundedWindow(Handle, false); }
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            AnimClock.Run(this, 115, delegate(float t) { if (!IsDisposed) Opacity = t; }, null);
+        }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+        protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Dismiss(); }
+        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Escape) { Dismiss(); e.Handled = true; } base.OnKeyDown(e); }
+
+        private void Dismiss()
+        {
+            if (_closing) return;
+            _closing = true;
+            AnimClock.Cancel(this);
+            Action d = PopoverDismissed;
+            if (d != null) d();
+            Close();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Palette.CardBg);
+
+            if (!_dwmRounded)
+            {
+                using (GraphicsPath brd = Gfx.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8f))
+                using (Pen bp = new Pen(Palette.Border, 1f))
+                    g.DrawPath(bp, brd);
+            }
+            UiIcons.Draw(g, UiIcon.Database, new RectangleF(16, 15, 14, 14), Palette.Ink);
+            UiText.Draw(g, _title, UiFonts.SmallBold, new RectangleF(36, 0, 118, 44), Palette.Ink, StringAlignment.Near, StringAlignment.Center, true);
+            UiText.Draw(g, _totalText, UiFonts.SmallBold, new RectangleF(150, 0, Width - 166, 44), Palette.Ink, StringAlignment.Far, StringAlignment.Center, false);
+            using (Pen dp = new Pen(Palette.BorderSubtle, 1f)) g.DrawLine(dp, 16, 44, Width - 16, 44);
+
+            int y = 54;
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                UsageRow row = _rows[i];
+                UiText.Draw(g, row.Label, UiFonts.Small, new RectangleF(16, y, 116, 26), Palette.Muted, StringAlignment.Near, StringAlignment.Center, true);
+                UiText.Draw(g, row.Value, UiFonts.Small, new RectangleF(126, y, Width - 142, 26), Palette.InkBody, StringAlignment.Far, StringAlignment.Center, true);
+                y += 27;
+            }
+        }
+    }
+
+    class UsagePill : Control
+    {
+        private bool _hover;
+        private float _hoverT;
+        private bool _open;
+        private UsagePopoverForm _popover;
+        private DateTime _lastClosedUtc = DateTime.MinValue;
+        public bool PreferAbove { get; set; }
+        public Func<Tuple<string, string, List<UsageRow>>> DataProvider { get; set; }
+
+        public UsagePill()
+        {
+            PreferAbove = true;
+            Font = UiFonts.Tiny;
+            ForeColor = Palette.Muted;
+            Cursor = Cursors.Hand;
+            Size = new Size(106, 24);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public override string Text
+        {
+            get { return base.Text; }
+            set
+            {
+                if (base.Text != value)
+                {
+                    base.Text = value;
+                    Size sz = UiText.MeasureSize(value ?? "", Font);
+                    Width = Math.Max(68, sz.Width + 32);
+                    Invalidate();
+                }
+            }
+        }
+
+        private void AnimateHover(float target)
+        {
+            float start = _hoverT;
+            if (!IsHandleCreated) { _hoverT = target; Invalidate(); return; }
+            AnimClock.Run(this, 100, delegate(float t) { _hoverT = start + (target - start) * t; Invalidate(); }, null);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; AnimateHover(1f); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; AnimateHover(_open ? 1f : 0f); base.OnMouseLeave(e); }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left || DataProvider == null) return;
+            if (_open) { if (_popover != null && !_popover.IsDisposed) _popover.Close(); return; }
+            if ((DateTime.UtcNow - _lastClosedUtc).TotalMilliseconds < 220) return;
+            OpenPopover();
+        }
+
+        public void OpenPopover()
+        {
+            if (_open || DataProvider == null) return;
+            Tuple<string, string, List<UsageRow>> data = DataProvider();
+            if (data == null) return;
+            _open = true; AnimateHover(1f);
+
+            _popover = new UsagePopoverForm(data.Item1, data.Item2, data.Item3);
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            Point bl = PointToScreen(new Point(0, Height + 6));
+            Point tl = PointToScreen(new Point(0, -_popover.Height - 6));
+
+            int px = bl.X;
+            if (px + _popover.Width > wa.Right - 8) px = Math.Max(wa.Left + 8, PointToScreen(new Point(Width, 0)).X - _popover.Width);
+            int py = (PreferAbove && tl.Y >= wa.Top + 8) ? tl.Y : (bl.Y + _popover.Height <= wa.Bottom - 8 ? bl.Y : Math.Max(wa.Top + 8, wa.Bottom - _popover.Height - 8));
+
+            _popover.Location = new Point(px, py);
+            _popover.PopoverDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; AnimateHover(_hover ? 1f : 0f); };
+            _popover.Show(FindForm());
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color bg = Gfx.ResolveParentBg(this, Palette.CanvasBg);
+            g.Clear(bg);
+
+            if (_hoverT > 0.01f)
+            {
+                RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+                Color fill = AnimClock.LerpColor(bg, _open ? Palette.SurfaceHover : Palette.Surface, _hoverT);
+                using (GraphicsPath rp = Gfx.RoundRect(r, r.Height / 2f))
+                using (SolidBrush rb = new SolidBrush(fill))
+                    g.FillPath(rb, rp);
+            }
+
+            Color c = AnimClock.LerpColor(Palette.Muted, Palette.Ink, _hoverT);
+            UiIcons.Draw(g, UiIcon.Database, new RectangleF(7, (Height - 12) / 2f, 12, 12), c);
+            UiText.Draw(g, Text, Font, new RectangleF(24, 0, Math.Max(8, Width - 29), Height), c,
+                StringAlignment.Near, StringAlignment.Center, false);
+        }
+    }
+
+    // ---- Single-HWND Virtualized Tree (Variable Row Heights + 2-Line Project Date/Time + Kinetic Smooth Scroll) ----
+    public class TreeItem
+    {
+        public string Id;
+        public int Level;
+        public string Label;
+        public string SubLabel;     // Optional 2nd line (e.g. local date/time on Project rows)
+        public int CustomHeight;    // 0 = use control RowHeight
+        public string RightBadge;
+        public bool PillBadge;
+        public UiIcon Icon;
+        public Color IconColor;
+        public Color DotColor;
+        public bool HasChildren;
+        public bool Expanded;
+        public bool BoldText;
+        public object Tag;
+
+        public TreeItem()
+        {
+            Id = ""; Label = ""; SubLabel = ""; RightBadge = "";
+            Icon = UiIcon.None; IconColor = Palette.Muted; DotColor = Color.Empty;
+        }
+    }
+
+    class HierarchyTreeView : Control
+    {
+        private List<TreeItem> _items = new List<TreeItem>();
+        private int[] _rowTops = new int[0];
+        private int[] _rowHeights = new int[0];
+        private int _totalContentH = 0;
+
+        private string _selectedId = null;
+        private int _hoverIdx = -1;
+        private float _scrollY = 0f;
+        private float _targetScrollY = 0f;
+        private bool _draggingThumb = false;
+        private int _dragStartY = 0;
+        private float _dragStartScroll = 0f;
+
+        public int RowHeight { get; set; }
+        public int IndentPx { get; set; }
+        public Color BgColor { get; set; }
+        public string EmptyText { get; set; }
+
+        public event Action<TreeItem> ItemSelected;
+        public event Action<TreeItem> ExpandToggled;
+
+        public string SelectedId
+        {
+            get { return _selectedId; }
+            set { if (_selectedId != value) { _selectedId = value; EnsureSelectedVisible(); Invalidate(); } }
+        }
+
+        public HierarchyTreeView()
+        {
+            RowHeight = 29;
+            IndentPx = 12;
+            BgColor = Palette.ShellBg;
+            EmptyText = "";
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.Selectable, true);
+        }
+
+        public void SetItems(List<TreeItem> items)
+        {
+            _items = items ?? new List<TreeItem>();
+            RebuildMetrics();
+            ClampTargets();
+            _scrollY = Math.Min(_scrollY, MaxScroll());
+            Invalidate();
+        }
+
+        private void RebuildMetrics()
+        {
+            int n = _items.Count;
+            _rowTops = new int[n];
+            _rowHeights = new int[n];
+            int y = 2;
+            for (int i = 0; i < n; i++)
+            {
+                int h = _items[i].CustomHeight > 0 ? _items[i].CustomHeight : RowHeight;
+                _rowTops[i] = y;
+                _rowHeights[i] = h;
+                y += h;
+            }
+            _totalContentH = y + 6;
+        }
+
+        private int HitTestRow(int y)
+        {
+            int adj = y + (int)_scrollY;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (adj >= _rowTops[i] && adj < _rowTops[i] + _rowHeights[i]) return i;
+            }
+            return -1;
+        }
+
+        public void EnsureSelectedVisible()
+        {
+            if (string.IsNullOrEmpty(_selectedId)) return;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (_items[i].Id == _selectedId)
+                {
+                    int top = _rowTops[i];
+                    int bot = top + _rowHeights[i];
+                    if (top < _scrollY) _targetScrollY = top;
+                    else if (bot > _scrollY + Height) _targetScrollY = Math.Max(0f, bot - Height);
+                    ClampTargets();
+                    StartSmoothScroll();
+                    break;
+                }
+            }
+        }
+
+        private float MaxScroll() { return Math.Max(0f, _totalContentH - Height); }
+        private void ClampTargets()
+        {
+            float max = MaxScroll();
+            if (_targetScrollY < 0f) _targetScrollY = 0f;
+            if (_targetScrollY > max) _targetScrollY = max;
+        }
+
+        private void StartSmoothScroll()
+        {
+            if (!IsHandleCreated) { _scrollY = _targetScrollY; Invalidate(); return; }
+            AnimClock.RunContinuous(this, delegate
+            {
+                if (IsDisposed) return false;
+                float diff = _targetScrollY - _scrollY;
+                if (Math.Abs(diff) < 0.6f)
+                {
+                    _scrollY = _targetScrollY;
+                    Invalidate();
+                    return false;
+                }
+                _scrollY += diff * 0.28f;
+                Invalidate();
+                return true;
+            });
+        }
+
+        private RectangleF GetThumbRect()
+        {
+            if (_totalContentH <= Height || Height <= 16) return RectangleF.Empty;
+            float trackH = Height - 8f;
+            float thumbH = Math.Max(22f, trackH * ((float)Height / _totalContentH));
+            float maxS = MaxScroll();
+            float ratio = maxS > 0f ? (_scrollY / maxS) : 0f;
+            return new RectangleF(Width - 5f, 4f + (trackH - thumbH) * ratio, 3.5f, thumbH);
+        }
+
+        protected override void OnResize(EventArgs e) { ClampTargets(); _scrollY = Math.Min(_scrollY, MaxScroll()); base.OnResize(e); }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (MaxScroll() > 0f)
+            {
+                _targetScrollY -= (e.Delta / 120f) * RowHeight * 2.2f;
+                ClampTargets();
+                StartSmoothScroll();
+            }
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_draggingThumb)
+            {
+                float trackH = Math.Max(1f, Height - 8f);
+                float thumbH = Math.Max(22f, trackH * ((float)Height / Math.Max(1, _totalContentH)));
+                float avail = Math.Max(1f, trackH - thumbH);
+                _targetScrollY = _dragStartScroll + ((e.Y - _dragStartY) / avail) * MaxScroll();
+                ClampTargets();
+                _scrollY = _targetScrollY;
+                Invalidate();
+                return;
+            }
+            int idx = HitTestRow(e.Y);
+            if (_hoverIdx != idx) { _hoverIdx = idx; Invalidate(); }
+            Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { if (!_draggingThumb) { _hoverIdx = -1; Invalidate(); } base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            Focus();
+            RectangleF thumb = GetThumbRect();
+            if (!thumb.IsEmpty && e.X >= Width - 10 && e.Y >= thumb.Y && e.Y <= thumb.Bottom)
+            {
+                AnimClock.Cancel(this);
+                _draggingThumb = true; _dragStartY = e.Y; _dragStartScroll = _scrollY; Capture = true;
+                return;
+            }
+            int idx = HitTestRow(e.Y);
+            if (idx < 0) return;
+            TreeItem item = _items[idx];
+            float chevX = 6f + item.Level * IndentPx;
+            if (item.HasChildren && e.X >= chevX - 4 && e.X <= chevX + 18)
+            {
+                Action<TreeItem> et = ExpandToggled; if (et != null) et(item);
+                return;
+            }
+            _selectedId = item.Id; Invalidate();
+            Action<TreeItem> sel = ItemSelected; if (sel != null) sel(item);
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) { if (_draggingThumb) { _draggingThumb = false; Capture = false; } base.OnMouseUp(e); }
+
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            int idx = HitTestRow(e.Y);
+            if (idx >= 0 && _items[idx].HasChildren) { Action<TreeItem> et = ExpandToggled; if (et != null) et(_items[idx]); }
+            base.OnMouseDoubleClick(e);
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            return keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Left || keyData == Keys.Right || base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (_items.Count == 0) return;
+            int curIdx = -1;
+            for (int i = 0; i < _items.Count; i++) if (_items[i].Id == _selectedId) { curIdx = i; break; }
+
+            if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up)
+            {
+                int next = e.KeyCode == Keys.Down
+                    ? Math.Min(_items.Count - 1, curIdx < 0 ? 0 : curIdx + 1)
+                    : Math.Max(0, curIdx <= 0 ? 0 : curIdx - 1);
+                _selectedId = _items[next].Id;
+                EnsureSelectedVisible(); Invalidate();
+                Action<TreeItem> sel = ItemSelected; if (sel != null) sel(_items[next]);
+                e.Handled = true;
+            }
+            else if ((e.KeyCode == Keys.Right && curIdx >= 0 && _items[curIdx].HasChildren && !_items[curIdx].Expanded) ||
+                     (e.KeyCode == Keys.Left && curIdx >= 0 && _items[curIdx].HasChildren && _items[curIdx].Expanded))
+            {
+                Action<TreeItem> et = ExpandToggled; if (et != null) et(_items[curIdx]);
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(BgColor);
+
+            if (_items.Count == 0)
+            {
+                if (!string.IsNullOrEmpty(EmptyText))
+                    UiText.Draw(g, EmptyText, UiFonts.Small, new RectangleF(8, 18, Width - 16, 28),
+                        Palette.Subtle, StringAlignment.Center, StringAlignment.Center, true);
+                return;
+            }
+
+            RectangleF thumb = GetThumbRect();
+            float rightPad = thumb.IsEmpty ? 6f : 11f;
+            float sy = _scrollY;
+
+            for (int i = 0; i < _items.Count; i++)
+            {
+                int rh = _rowHeights[i];
+                float ry = _rowTops[i] - sy;
+                if (ry + rh < 0) continue;
+                if (ry > Height) break;
+
+                TreeItem item = _items[i];
+                bool sel = (item.Id == _selectedId);
+                bool hov = (i == _hoverIdx);
+                bool twoLine = !string.IsNullOrEmpty(item.SubLabel);
+
+                RectangleF rowRect = new RectangleF(4f, ry + 1f, Math.Max(20f, Width - rightPad - 4f), rh - 2f);
+                if (sel || hov)
+                {
+                    using (GraphicsPath rp = Gfx.RoundRect(rowRect, 8f))
+                    using (SolidBrush rb = new SolidBrush(sel ? Palette.ShellActive : Palette.ShellHover))
+                        g.FillPath(rb, rp);
+                }
+
+                float x = 8f + item.Level * IndentPx;
+                float cy1 = twoLine ? (ry + 14f) : (ry + rh / 2f);
+
+                if (item.HasChildren)
+                {
+                    UiIcons.Draw(g, item.Expanded ? UiIcon.ChevronDown : UiIcon.ChevronRight,
+                        new RectangleF(x, cy1 - 5f, 10f, 10f), Palette.Subtle);
+                    x += 13f;
+                }
+                else if (item.Level > 0)
+                {
+                    x += 10f;
+                }
+
+                if (!item.DotColor.IsEmpty)
+                {
+                    UiIcons.Draw(g, UiIcon.Dot, new RectangleF(x, cy1 - 3.5f, 7f, 7f), item.DotColor);
+                    x += 12f;
+                }
+                else if (item.Icon != UiIcon.None)
+                {
+                    UiIcons.Draw(g, item.Icon, new RectangleF(x, cy1 - 6.5f, 13f, 13f), sel ? Palette.Ink : item.IconColor);
+                    x += 18f;
+                }
+
+                float badgeW = 0f;
+                if (!string.IsNullOrEmpty(item.RightBadge))
+                {
+                    if (item.PillBadge)
+                    {
+                        int tw = UiText.MeasureWidth(g, item.RightBadge, UiFonts.Tiny);
+                        float pw = tw + 14f;
+                        badgeW = pw + 6f;
+                        RectangleF pr = new RectangleF(rowRect.Right - pw - 5f, cy1 - 8.5f, pw, 17f);
+                        using (GraphicsPath pp = Gfx.RoundRect(pr, pr.Height / 2f))
+                        using (SolidBrush pb = new SolidBrush(sel ? Palette.CardBg : Color.FromArgb(232, 232, 237)))
+                            g.FillPath(pb, pp);
+                        UiText.Draw(g, item.RightBadge, UiFonts.Tiny, pr, sel ? Palette.Ink : Palette.Muted,
+                            StringAlignment.Center, StringAlignment.Center, false);
+                    }
+                    else
+                    {
+                        badgeW = UiText.MeasureWidth(g, item.RightBadge, UiFonts.Tiny) + 6f;
+                        UiText.Draw(g, item.RightBadge, UiFonts.Tiny,
+                            new RectangleF(rowRect.Right - badgeW - 5f, twoLine ? ry + 4f : ry, badgeW, twoLine ? 20f : rh),
+                            Palette.Subtle, StringAlignment.Far, StringAlignment.Center, false);
+                    }
+                }
+
+                float textW = Math.Max(12f, rowRect.Right - x - badgeW - 8f);
+                Font tf = (sel || item.BoldText || item.Level == 0) ? UiFonts.SmallBold : UiFonts.Small;
+                Color tc = sel ? Palette.Ink : (item.Level == 0 ? Palette.Ink : (item.Level == 2 ? Palette.Muted : Palette.InkBody));
+
+                if (twoLine)
+                {
+                    UiText.Draw(g, item.Label, tf, new RectangleF(x, ry + 4f, textW, 20f),
+                        tc, StringAlignment.Near, StringAlignment.Center, true);
+                    UiText.Draw(g, item.SubLabel, UiFonts.Tiny, new RectangleF(x, ry + 23f, Math.Max(12f, rowRect.Right - x - 6f), 16f),
+                        Palette.Subtle, StringAlignment.Near, StringAlignment.Center, true);
+                }
+                else
+                {
+                    UiText.Draw(g, item.Label, tf, new RectangleF(x, ry, textW, rh),
+                        tc, StringAlignment.Near, StringAlignment.Center, true);
+                }
+            }
+
+            if (!thumb.IsEmpty)
+            {
+                using (GraphicsPath tp = Gfx.RoundRect(thumb, 2f))
+                using (SolidBrush tb = new SolidBrush(Palette.BorderStrong))
+                    g.FillPath(tb, tp);
+            }
+        }
+    }
+
+    public class BreadcrumbSegment
+    {
+        public string Label;
+        public object Tag;
+        public BreadcrumbSegment(string label, object tag) { Label = label; Tag = tag; }
+    }
+
+    class BreadcrumbBar : Control
+    {
+        private List<BreadcrumbSegment> _segments = new List<BreadcrumbSegment>();
+        private List<RectangleF> _hitRects = new List<RectangleF>();
+        private int _hoverIdx = -1;
+        public event Action<int, object> SegmentClicked;
+
+        public BreadcrumbBar()
+        {
+            Height = 28;
+            Font = UiFonts.Small;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public void SetSegments(List<BreadcrumbSegment> segments)
+        {
+            _segments = segments ?? new List<BreadcrumbSegment>();
+            _hoverIdx = -1;
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int hit = -1;
+            for (int i = 0; i < _hitRects.Count - 1; i++) if (_hitRects[i].Contains(e.Location)) { hit = i; break; }
+            if (_hoverIdx != hit) { _hoverIdx = hit; Invalidate(); }
+            Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) { if (_hoverIdx != -1) { _hoverIdx = -1; Invalidate(); } base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            for (int i = 0; i < _hitRects.Count - 1; i++)
+            {
+                if (_hitRects[i].Contains(e.Location))
+                {
+                    Action<int, object> h = SegmentClicked;
+                    if (h != null) h(i, _segments[i].Tag);
+                    break;
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.CanvasBg));
+
+            _hitRects.Clear();
+            float x = 0f;
+            for (int i = 0; i < _segments.Count; i++)
+            {
+                bool isLast = (i == _segments.Count - 1);
+                Font f = isLast ? UiFonts.SmallBold : UiFonts.Small;
+                int maxW = Math.Max(48, Math.Min(230, Width - (int)x - 10));
+                int tw = Math.Min(maxW, UiText.MeasureWidth(g, _segments[i].Label, f));
+                RectangleF r = new RectangleF(x, 2f, tw + 8f, Height - 4f);
+                _hitRects.Add(r);
+
+                if (i == _hoverIdx && !isLast)
+                {
+                    using (GraphicsPath hp = Gfx.RoundRect(r, 6f))
+                    using (SolidBrush hb = new SolidBrush(Palette.Surface))
+                        g.FillPath(hb, hp);
+                }
+                UiText.Draw(g, _segments[i].Label, f, new RectangleF(r.X + 4f, r.Y, Math.Max(8f, tw), r.Height),
+                    isLast ? Palette.Ink : (i == _hoverIdx ? Palette.Ink : Palette.Muted),
+                    StringAlignment.Near, StringAlignment.Center, true);
+
+                x = r.Right;
+                if (!isLast)
+                {
+                    UiText.Draw(g, "/", UiFonts.Tiny, new RectangleF(x, 2f, 10f, Height - 4f),
+                        Palette.Subtle, StringAlignment.Center, StringAlignment.Center, false);
+                    x += 10f;
+                }
+                if (x > Width - 16f) break;
+            }
+        }
+    }
+}

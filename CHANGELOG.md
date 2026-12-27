@@ -1,0 +1,16 @@
+# Changelog
+
+## v1.0.0 — 首个开源预发布版
+
+- **三层解耦、模型无关架构**：统一工单调度器 (`worker_bus.py` / `local_worker.py` / `local_worker_mcp.py`) + 可插拔本地推理后端 + 零显存原生轻量控制台 (`LocalAIConsole.exe`)。
+- **开箱即用本地 AI 自动识别**：新增并发探测引擎 (`backend_discovery.py`) 与「本地 AI 后端」管理弹窗，自动识别 Ollama、LM Studio、Basalt、llama.cpp、vLLM/SGLang、Jan、TabbyAPI 及自定义 OpenAI 兼容端点。
+- **零门槛多 Agent 接入**：支持 Antigravity、Codex CLI、Claude Code、Cursor、Windsurf、DeepSeek Harness、Gemini CLI 一键配置；通过 MCP `initialize.instructions` 与 `prompts` 自动注入协作规范，并内置一键复制 3 行引导提示词。
+- **派单自动唤起与单实例聚焦**：Agent 派发工单时自动拉起或聚焦已运行的控制台并定位到该工单，设置中可一键开关。
+- **全面代码审计与修复**：
+  - 修复 Windows NTFS 并发读写 `PermissionError` 竞态（增加指数退避重试）。
+  - 修复 `local_worker_mcp.py` 传入 `write_to_file` 时因运算符优先级丢失 `verify_cwd`/`context_files` 的问题。
+  - 修复健康探测不兼容 Ollama（`/api/tags`）、LM Studio、vLLM（空响应 `/health`）的问题。
+  - 修复 `write_to_file` 在非零退出或 `BLOCKED`/`NEED_INPUT` 状态下误覆盖源码的风险。
+  - 修复标准 OpenAI 接口因非标参数导致 HTTP 400/422 的兼容性问题（按需传递 `reasoning_effort`，自动回退 `stream_options`）。
+  - 彻底清除全部硬编码个人路径、模型名与硬件常量，支持便携模式与 `%LOCALAPPDATA%` 标准模式。
+- **现代扁平圆角黑白灰 UI**：纯 GDI+ 原生渲染，`0 MiB` 显存、`~30 MB` 内存，单句柄自定义滚动列表与胶囊徽章，统一外框与全应用圆角比例尺。

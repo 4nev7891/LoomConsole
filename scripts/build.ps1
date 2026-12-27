@@ -1,0 +1,56 @@
+﻿param(
+    [string]$OutDir = "",
+    [string]$ExeName = "LocalAIConsole.exe"
+)
+$ErrorActionPreference = "Stop"
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    $OutDir = Join-Path $repoRoot "dist\LocalAIConsole"
+}
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+$cscCandidates = @(
+    "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+    "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+)
+$csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $csc) {
+    throw "未找到 .NET Framework 4.x csc.exe 编译器，请确认已安装 .NET Framework 4.8。"
+}
+
+$srcMain = Join-Path $repoRoot "src\console\LocalAIConsole.cs"
+$srcUiKit = Join-Path $repoRoot "src\console\UiKit.cs"
+$srcPlugins = Get-ChildItem (Join-Path $repoRoot "src\console\plugins\*.cs") | Sort-Object Name | ForEach-Object { $_.FullName }
+$ico = Join-Path $repoRoot "src\console\console_mono.ico"
+$outExe = Join-Path $OutDir $ExeName
+
+$args = @(
+    "/nologo",
+    "/optimize+",
+    "/codepage:65001",
+    "/target:winexe",
+    "/platform:x64",
+    "/out:$outExe",
+    "/r:System.Windows.Forms.dll",
+    "/r:System.Drawing.dll",
+    "/r:System.Net.Http.dll",
+    "/r:System.Web.Extensions.dll"
+)
+if (Test-Path $ico) {
+    $args += "/win32icon:$ico"
+}
+$args += $srcMain
+$args += $srcUiKit
+$args += $srcPlugins
+
+& $csc @args
+if ($LASTEXITCODE -ne 0) {
+    throw "csc.exe 编译失败（退出码 $LASTEXITCODE）"
+}
+if (Test-Path $ico) {
+    Copy-Item $ico (Join-Path $OutDir "console_mono.ico") -Force
+}
+
+$lenKb = [Math]::Round((Get-Item $outExe).Length / 1KB, 1)
+Write-Host "Built: $outExe ($lenKb KB)"

@@ -1,0 +1,751 @@
+# -*- coding: utf-8 -*-
+"""local_worker_mcp.py v3.0 — Portable zero-friction MCP Server (JSON-RPC 2.0 over stdio).
+
+Features:
+  * Auto-guidance via MCP initialize.instructions + prompts/list + prompts/get
+  * Universal backend health probe (Ollama / LM Studio / Basalt / llama.cpp / vLLM)
+  * Safe local write-to-file + verify_cmd + auto_retry (never overwrites on error/BLOCKED)
+  * Automatic console open/focus on dispatch (non-blocking, configurable)
+  * Token savings telemetry & Git worktree isolation
+Pure Python 3.10+ standard library.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import backend_discovery as bd
+import worker_bus as wb
+
+LOCAL_WORKER_PY = os.path.join(_HERE, "local_worker.py")
+SERVER_INFO = {"name": "local-ai-console", "version": "3.0.0"}
+DEFAULT_PROTOCOL = "2025-03-26"
+TOOL_TIMEOUT_SEC = 1800
+
+MCP_INSTRUCTIONS = (
+    "You have a local AI worker connected to LocalAI Console (zero cloud token cost, live visual timeline).\n"
+    "1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` "
+    "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns).\n"
+    "2. Pre-read large files or logs via `local_digest` to save cloud input tokens.\n"
+    "3. Always pass `caller` (your agent name), `project`, `title`, and `conversation_id` so the user can watch live progress.\n"
+    "4. Record review outcomes via `record_worker_verify` (pass/retry/fail, max 2 retries)."
+)
+
+PROMPTS: List[Dict[str, Any]] = [
+    {
+        "name": "delegate_work_order",
+        "description": "向本地 AI 派发结构化工程工单并自动本地写入与测试",
+        "arguments": [
+            {"name": "goal", "description": "一句话交付目标", "required": True},
+            {"name": "target_file", "description": "输出文件路径", "required": False},
+            {"name": "verify_cmd", "description": "本地自检命令", "required": False},
+        ],
+    },
+    {
+        "name": "digest_large_files",
+        "description": "使用本地 AI 预读大文件或日志并只返回精炼摘要与行号",
+        "arguments": [
+            {"name": "files", "description": "逗号分隔的文件路径", "required": True},
+            {"name": "question", "description": "要排查或总结的问题", "required": True},
+        ],
+    },
+]
+
+_REASONING_EFFORT = ["none", "low", "medium", "high", "xhigh"]
+
+
+def _probe_health(base_url: str, api_key: str = "", engine: str = "", timeout: float = 2.0) -> Optional[dict]:
+    """Universal health check across Ollama / LM Studio / Basalt / llama.cpp / vLLM."""
+    if not base_url:
+        return None
+    pr = bd.probe_backend(base_url, api_key=api_key, engine_hint=engine, timeout=timeout)
+    if not pr.get("reachable"):
+        return None
+    return pr
+
+
+def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, str]:
+    """Ensure active local AI backend is reachable; auto-start via start_cmd when configured."""
+    base_url = str(backend_cfg.get("base_url") or "").rstrip("/")
+    api_key = wb.load_api_key(backend_cfg)
+    engine = str(backend_cfg.get("engine") or "")
+    health = _probe_health(base_url, api_key=api_key, engine=engine)
+    if health is not None and health.get("loaded", True):
+        return (True, "already_ready")
+
+    start_cmd = str(backend_cfg.get("start_cmd") or "").strip()
+    if not start_cmd:
+        # Provide helpful list of other reachable local engines if any exist
+        others = [
+            f"{b['display_name']} ({b['base_url']})"
+            for b in bd.discover_local_backends(timeout=0.5)
+            if b.get("reachable")
+        ]
+        if others:
+            return (False, f"{base_url} unreachable; detected running: {', '.join(others)}")
+        return (False, f"{base_url} unreachable and no start_cmd configured")
+
+    creationflags = 0
+    if sys.platform == "win32":
+        DETACHED_PROCESS = 0x00000008
+        CREATE_NEW_PROCESS_GROUP = 0x00000200
+        CREATE_NO_WINDOW = 0x08000000
+        creationflags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+
+    try:
+        subprocess.Popen(
+            ["cmd.exe", "/c", start_cmd] if sys.platform == "win32" else ["sh", "-c", start_cmd],
+            creationflags=creationflags,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        return (False, f"start_cmd failed: {exc}")
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        health = _probe_health(base_url, api_key=api_key, engine=engine)
+        if health is not None and health.get("loaded", True):
+            return (True, "auto_started")
+
+    return (False, f"backend not ready after {timeout}s")
+
+
+def extract_code_block(text: str) -> str:
+    if not text:
+        return ""
+    blocks: List[str] = []
+    lines = text.split("\n")
+    in_block = False
+    current: List[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```") and not in_block:
+            in_block = True
+            current = []
+        elif stripped.startswith("```") and in_block:
+            in_block = False
+            blocks.append("\n".join(current))
+        elif in_block:
+            current.append(line)
+    if blocks:
+        return max(blocks, key=len)
+    result_lines: List[str] = []
+    for line in lines:
+        if line.strip().startswith("STATUS:"):
+            break
+        result_lines.append(line)
+    return "\n".join(result_lines).rstrip()
+
+
+def summarize_token_savings(live_dir: str) -> dict:
+    jobs = wb.list_jobs(live_dir, limit=500)
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    total_jobs = len(jobs)
+    today_jobs = 0
+    saved_output_tokens = 0
+    saved_input_tokens = 0
+    cached_kv_tokens = 0
+
+    for job in jobs:
+        started = str(job.get("started_at") or "")
+        if started[:10] == today_str:
+            today_jobs += 1
+        metrics = job.get("metrics") or {}
+        if isinstance(metrics, dict):
+            saved_output_tokens += int(metrics.get("completion_tokens") or 0)
+            saved_input_tokens += int(metrics.get("prompt_tokens") or 0)
+            cached_kv_tokens += int(metrics.get("cached_tokens") or 0)
+
+    est_usd_saved = round(
+        saved_input_tokens * 3.0 / 1e6 + saved_output_tokens * 15.0 / 1e6, 4
+    )
+    return {
+        "total_jobs": total_jobs,
+        "today_jobs": today_jobs,
+        "saved_output_tokens": saved_output_tokens,
+        "saved_input_tokens": saved_input_tokens,
+        "cached_kv_tokens": cached_kv_tokens,
+        "est_usd_saved": est_usd_saved,
+    }
+
+
+TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "dispatch_local_worker",
+        "description": "Delegate bounded code/test/doc work to local AI (saves cloud output tokens) with live console visualization. Prefer write_to_file+verify_cmd+auto_retry:1 to return only a compact receipt.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Bounded work order (goal, constraints, acceptance criteria)"},
+                "caller": {"type": "string", "default": "mcp"},
+                "project": {"type": "string", "default": ""},
+                "conversation_id": {"type": "string", "default": ""},
+                "conversation_title": {"type": "string", "default": ""},
+                "title": {"type": "string", "default": ""},
+                "context_files": {"type": "array", "items": {"type": "string"}},
+                "out_file": {"type": "string"},
+                "session_id": {"type": "string"},
+                "reasoning_effort": {"type": "string", "enum": _REASONING_EFFORT, "default": "low"},
+                "temperature": {"type": "number", "default": 0.3},
+                "max_tokens": {"type": "integer", "default": 8192},
+                "stage": {"type": "string", "enum": ["execute", "plan"], "default": "execute"},
+                "backend": {"type": "string"},
+                "auto_start": {"type": "boolean", "default": True},
+                "open_console": {"type": "boolean", "default": True},
+                "write_to_file": {"type": "string"},
+                "verify_cmd": {"type": "string"},
+                "verify_cwd": {"type": "string"},
+                "auto_retry": {"type": "integer", "default": 0},
+                "return_content": {"type": "boolean"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "local_digest",
+        "description": "Read large files/logs locally and return a compact summary with line numbers (saves cloud input tokens).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "files": {"type": "array", "items": {"type": "string"}},
+                "question": {"type": "string"},
+                "caller": {"type": "string", "default": "mcp"},
+                "project": {"type": "string", "default": ""},
+                "conversation_id": {"type": "string", "default": ""},
+                "conversation_title": {"type": "string", "default": ""},
+                "title": {"type": "string", "default": ""},
+                "max_tokens": {"type": "integer", "default": 1024},
+                "reasoning_effort": {"type": "string", "enum": _REASONING_EFFORT, "default": "none"},
+                "auto_start": {"type": "boolean", "default": True},
+                "open_console": {"type": "boolean", "default": True},
+                "backend": {"type": "string"},
+            },
+            "required": ["files", "question"],
+        },
+    },
+    {
+        "name": "record_worker_verify",
+        "description": "Record pass/retry/fail verification onto the live console job timeline (max 2 retries).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "result": {"type": "string", "enum": ["pass", "retry", "fail"]},
+                "note": {"type": "string", "default": ""},
+                "backend": {"type": "string"},
+            },
+            "required": ["job_id", "result"],
+        },
+    },
+    {
+        "name": "local_worker_status",
+        "description": "Check local AI backend health, available models, recent jobs, and cumulative token savings.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "default": 10},
+                "scan_backends": {"type": "boolean", "default": False},
+                "backend": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "manage_worktree",
+        "description": "Isolate parallel agent edits in Git worktrees (create/list/diff/remove; only deletes agent/* branches).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["create", "list", "diff", "remove"]},
+                "repo_dir": {"type": "string"},
+                "worktree_path": {"type": "string"},
+                "agent_name": {"type": "string"},
+                "task_slug": {"type": "string"},
+                "base_ref": {"type": "string", "default": "HEAD"},
+                "force": {"type": "boolean", "default": False},
+                "delete_branch": {"type": "boolean", "default": False},
+            },
+            "required": ["action"],
+        },
+    },
+]
+
+
+def _run_local_worker(
+    cmd_base: List[str], task_text: str, extra_args: List[str]
+) -> Tuple[int, str, str, dict]:
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+    try:
+        tmp.write(task_text)
+        tmp.close()
+        cmd = cmd_base + extra_args + ["--task-file", tmp.name]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TOOL_TIMEOUT_SEC,
+        )
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+
+    metrics: Dict[str, Any] = {}
+    for line in (proc.stderr or "").splitlines():
+        if line.startswith("METRICS "):
+            try:
+                metrics = json.loads(line[len("METRICS "):])
+            except ValueError:
+                pass
+            break
+    return proc.returncode, proc.stdout or "", proc.stderr or "", metrics
+
+
+def _build_worker_cmd(args: Dict[str, Any], cfg: dict) -> List[str]:
+    cmd = [
+        sys.executable, "-X", "utf8", LOCAL_WORKER_PY,
+        "--caller", str(args.get("caller") or "mcp"),
+        "--title", str(args.get("title") or ""),
+        "--reasoning-effort", str(args.get("reasoning_effort") or "low"),
+        "--temperature", str(args.get("temperature", 0.3)),
+        "--max-tokens", str(int(args.get("max_tokens", 8192))),
+        "--stage", str(args.get("stage") or "execute"),
+    ]
+    if args.get("open_console", True) is False:
+        cmd.append("--no-auto-open")
+    if args.get("context_files"):
+        cmd += ["--context-files"] + [str(p) for p in args["context_files"]]
+    if args.get("out_file"):
+        cmd += ["--out-file", str(args["out_file"])]
+    if args.get("session_id"):
+        cmd += ["--session-id", str(args["session_id"])]
+
+    # Fix precedence bug: explicitly parenthesize conditional path lists
+    path_hints: List[str] = []
+    if args.get("write_to_file"):
+        path_hints.append(str(args["write_to_file"]))
+    if args.get("verify_cwd"):
+        path_hints.append(str(args["verify_cwd"]))
+    for p in (args.get("context_files") or []):
+        path_hints.append(str(p))
+
+    inferred_proj = wb.infer_project_name(str(args.get("project") or ""), path_hints)
+    if inferred_proj:
+        cmd += ["--project", inferred_proj]
+
+    conv_id = str(args.get("conversation_id") or args.get("session_id") or "").strip()
+    if conv_id:
+        cmd += ["--conversation-id", conv_id]
+    conv_title = str(args.get("conversation_title") or "").strip()
+    if conv_title:
+        cmd += ["--conversation-title", conv_title]
+    if args.get("backend"):
+        cmd += ["--backend", str(args["backend"])]
+    return cmd
+
+
+def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
+    task = str(args.get("task") or "").strip()
+    if not task:
+        raise ValueError("task is required")
+
+    cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
+    live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
+
+    if args.get("auto_start", True):
+        ready, reason = ensure_backend_ready(cfg)
+        if not ready:
+            return json.dumps({"ok": False, "error": f"backend not ready: {reason}"}, ensure_ascii=False)
+
+    write_to_file = str(args.get("write_to_file") or "").strip()
+    verify_cmd = str(args.get("verify_cmd") or "").strip()
+    verify_cwd = str(args.get("verify_cwd") or "").strip()
+    auto_retry = max(0, min(int(args.get("auto_retry", 0)), 2))
+    return_content = args.get("return_content")
+    if return_content is None:
+        return_content = not bool(write_to_file)
+
+    cmd_base = _build_worker_cmd(args, cfg)
+    retries_used = 0
+    current_task = task
+    content = ""
+    stderr_text = ""
+    metrics: dict = {}
+    job_id = ""
+    passed: Optional[bool] = None
+    verify_tail = ""
+    written_file = ""
+    lines_written = 0
+    rc = 0
+
+    for attempt in range(auto_retry + 1):
+        rc, content, stderr_text, metrics = _run_local_worker(cmd_base, current_task, [])
+        job_id = metrics.get("job_id", "")
+        worker_status = str(metrics.get("status") or ("DONE" if rc == 0 else "ERROR")).upper()
+
+        # Safety guard: NEVER overwrite target file on non-zero exit, BLOCKED, or NEED_INPUT
+        if rc != 0:
+            if not content and stderr_text:
+                return json.dumps({
+                    "ok": False,
+                    "job_id": job_id,
+                    "returncode": rc,
+                    "error": stderr_text[-1200:],
+                }, ensure_ascii=False)
+
+        safe_to_write = (
+            bool(write_to_file)
+            and rc == 0
+            and worker_status not in ("BLOCKED", "NEED_INPUT", "ERROR")
+        )
+        if safe_to_write:
+            code = extract_code_block(content)
+            if code.strip():
+                target = os.path.abspath(os.path.expanduser(write_to_file))
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "w", encoding="utf-8") as fh:
+                    fh.write(code)
+                written_file = target
+                lines_written = code.count("\n") + (1 if code else 0)
+
+        if verify_cmd and written_file:
+            cwd = verify_cwd or os.path.dirname(written_file)
+            try:
+                vproc = subprocess.run(
+                    verify_cmd,
+                    shell=True,
+                    cwd=cwd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=120,
+                )
+                if vproc.returncode == 0:
+                    passed = True
+                    verify_tail = ""
+                else:
+                    passed = False
+                    verify_tail = (vproc.stderr or vproc.stdout or "")[-1200:]
+            except subprocess.TimeoutExpired:
+                passed = False
+                verify_tail = "verify_cmd timed out (120s)"
+            except Exception as exc:
+                passed = False
+                verify_tail = f"{type(exc).__name__}: {exc}"
+
+            if not passed and attempt < auto_retry:
+                retries_used += 1
+                if job_id:
+                    try:
+                        wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}")
+                    except Exception:
+                        pass
+                current_task = task + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verify_tail
+                continue
+            break
+        break
+
+    if job_id and verify_cmd and passed is not None:
+        try:
+            wb.record_verify(live_dir, job_id, "pass" if passed else "fail", verify_tail[:200])
+        except Exception:
+            pass
+
+    saved_out = int(metrics.get("completion_tokens") or 0)
+    if not return_content and write_to_file:
+        return json.dumps({
+            "ok": rc == 0,
+            "job_id": job_id,
+            "status": metrics.get("status", "DONE" if rc == 0 else "ERROR"),
+            "written_file": written_file,
+            "lines_written": lines_written,
+            "verify_passed": passed,
+            "verify_tail": verify_tail,
+            "retries_used": retries_used,
+            "summary": (extract_code_block(content)[:200] if written_file else content[:300]),
+            "saved_output_tokens": saved_out,
+        }, ensure_ascii=False)
+
+    return json.dumps({
+        "ok": rc == 0,
+        "job_id": job_id,
+        "status": metrics.get("status", "DONE" if rc == 0 else "ERROR"),
+        "content": content,
+        "metrics": metrics,
+        "saved_output_tokens": saved_out,
+    }, ensure_ascii=False)
+
+
+def _tool_local_digest(args: Dict[str, Any]) -> str:
+    files = args.get("files") or []
+    question = str(args.get("question") or "").strip()
+    if not files:
+        raise ValueError("files is required")
+    if not question:
+        raise ValueError("question is required")
+
+    cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
+    if args.get("auto_start", True):
+        ready, reason = ensure_backend_ready(cfg)
+        if not ready:
+            return json.dumps({"ok": False, "error": f"backend not ready: {reason}"}, ensure_ascii=False)
+
+    cmd_base = [
+        sys.executable, "-X", "utf8", LOCAL_WORKER_PY,
+        "--caller", str(args.get("caller") or "mcp"),
+        "--title", str(args.get("title") or ""),
+        "--reasoning-effort", str(args.get("reasoning_effort") or "none"),
+        "--temperature", "0.1",
+        "--max-tokens", str(int(args.get("max_tokens", 1024))),
+        "--stage", "execute",
+        "--context-files",
+    ] + [str(f) for f in files]
+    if args.get("open_console", True) is False:
+        cmd_base.append("--no-auto-open")
+    if args.get("backend"):
+        cmd_base += ["--backend", str(args["backend"])]
+
+    inferred_proj = wb.infer_project_name(str(args.get("project") or ""), [str(f) for f in files])
+    if inferred_proj:
+        cmd_base += ["--project", inferred_proj]
+    if args.get("conversation_id"):
+        cmd_base += ["--conversation-id", str(args["conversation_id"])]
+    if args.get("conversation_title"):
+        cmd_base += ["--conversation-title", str(args["conversation_title"])]
+
+    t0 = time.monotonic()
+    rc, content, stderr_text, metrics = _run_local_worker(cmd_base, question, [])
+    elapsed = round(time.monotonic() - t0, 2)
+
+    if rc != 0:
+        return json.dumps({
+            "ok": False,
+            "job_id": metrics.get("job_id", ""),
+            "error": stderr_text[-1000:],
+            "elapsed_sec": elapsed,
+        }, ensure_ascii=False)
+
+    return json.dumps({
+        "ok": True,
+        "job_id": metrics.get("job_id", ""),
+        "digest": content,
+        "saved_input_tokens": int(metrics.get("prompt_tokens") or 0),
+        "elapsed_sec": elapsed,
+    }, ensure_ascii=False)
+
+
+def _tool_record_worker_verify(args: Dict[str, Any]) -> str:
+    job_id = str(args.get("job_id") or "").strip()
+    result = str(args.get("result") or "").strip()
+    if not job_id:
+        raise ValueError("job_id is required")
+    if result not in wb.VALID_VERIFY_RESULTS:
+        raise ValueError(f"result must be one of {wb.VALID_VERIFY_RESULTS}")
+    cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
+    live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
+    data = wb.record_verify(live_dir, job_id, result, str(args.get("note") or ""))
+    return json.dumps({"job_id": data.get("job_id"), "verify": data.get("verify")}, ensure_ascii=False)
+
+
+def _tool_local_worker_status(args: Dict[str, Any]) -> str:
+    cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
+    live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
+    limit = int(args.get("limit", 10))
+    base_url = str(cfg.get("base_url") or "").rstrip("/")
+    api_key = wb.load_api_key(cfg)
+    engine = str(cfg.get("engine") or "")
+    health = _probe_health(base_url, api_key=api_key, engine=engine) if base_url else None
+
+    summary_keys = ("job_id", "caller", "project", "title", "state", "status_badge", "verify", "updated_at")
+    recent = [{k: job.get(k) for k in summary_keys} for job in wb.list_jobs(live_dir, limit)]
+    out: Dict[str, Any] = {
+        "backend": {k: cfg.get(k) for k in ("id", "display_name", "engine", "base_url", "model_alias")},
+        "healthy": health is not None,
+        "models": (health or {}).get("models", []),
+        "recent_jobs": recent,
+        "savings": summarize_token_savings(live_dir),
+    }
+    if args.get("scan_backends"):
+        out["discovered_backends"] = bd.discover_local_backends(timeout=0.7)
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _tool_manage_worktree(args: Dict[str, Any]) -> str:
+    action = str(args.get("action") or "").strip()
+    import worktree_mgr as wm
+
+    if action == "create":
+        result = wm.create_worktree(
+            str(args.get("repo_dir") or "."),
+            str(args.get("agent_name") or "agent"),
+            str(args.get("task_slug") or "task"),
+            str(args.get("base_ref") or "HEAD"),
+            worktrees_root=None,
+        )
+    elif action == "list":
+        result = wm.list_worktrees(str(args.get("repo_dir") or "."))
+    elif action == "diff":
+        result = wm.diff_worktree(str(args.get("worktree_path") or ""), args.get("base_ref") or None)
+    elif action == "remove":
+        result = wm.remove_worktree(
+            str(args.get("repo_dir") or "."),
+            str(args.get("worktree_path") or ""),
+            force=bool(args.get("force", False)),
+            delete_branch=bool(args.get("delete_branch", False)),
+        )
+    else:
+        raise ValueError(f"unknown action: {action!r}")
+    return json.dumps({"action": action, "result": result}, ensure_ascii=False, default=str)
+
+
+def _get_prompt(name: str, arguments: Dict[str, Any]) -> dict:
+    if name == "delegate_work_order":
+        goal = str(arguments.get("goal") or "<目标>")
+        target = str(arguments.get("target_file") or "")
+        verify = str(arguments.get("verify_cmd") or "")
+        text = (
+            f"请调用 local_worker.dispatch_local_worker 完成以下工作单：\n"
+            f"- 目标：{goal}\n"
+            f"- 输出文件：{target or '直接返回'}\n"
+            f"- 自检命令：{verify or '按验收标准自检'}\n"
+            f"- 要求：传 caller/project/title，优先 write_to_file + verify_cmd + auto_retry=1，完成后用 record_worker_verify 登记结果。"
+        )
+        return {"description": "派发本地 AI 工单", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+    if name == "digest_large_files":
+        files = str(arguments.get("files") or "")
+        question = str(arguments.get("question") or "")
+        text = (
+            f"请先调用 local_worker.local_digest 在本地预读这些文件，避免消耗云端输入 Token：\n"
+            f"- 文件：{files}\n"
+            f"- 问题：{question}"
+        )
+        return {"description": "本地预读大文件", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+    raise ValueError(f"unknown prompt: {name!r}")
+
+
+TOOL_EXECUTORS: Dict[str, Callable[[Dict[str, Any]], str]] = {
+    "dispatch_local_worker": _tool_dispatch_local_worker,
+    "local_digest": _tool_local_digest,
+    "record_worker_verify": _tool_record_worker_verify,
+    "local_worker_status": _tool_local_worker_status,
+    "manage_worktree": _tool_manage_worktree,
+}
+
+
+def execute_tool(name: str, arguments: Optional[Dict[str, Any]] = None) -> str:
+    fn = TOOL_EXECUTORS.get(name)
+    if fn is None:
+        raise ValueError(f"unknown tool: {name!r}")
+    return fn(arguments or {})
+
+
+def _error(code: int, message: str, req_id: Any = None) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+def _result(payload: Any, req_id: Any) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": payload}
+
+
+def handle_rpc_message(msg: dict, tool_executor: Optional[Callable] = None) -> Optional[dict]:
+    if not isinstance(msg, dict):
+        return _error(-32600, "Invalid Request")
+    if "id" not in msg:
+        return None
+
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if not isinstance(params, dict):
+        params = {}
+
+    if method == "initialize":
+        return _result({
+            "protocolVersion": params.get("protocolVersion") or DEFAULT_PROTOCOL,
+            "capabilities": {"tools": {}, "prompts": {}},
+            "serverInfo": SERVER_INFO,
+            "instructions": MCP_INSTRUCTIONS,
+        }, req_id)
+
+    if method == "ping":
+        return _result({}, req_id)
+
+    if method == "tools/list":
+        return _result({"tools": TOOLS}, req_id)
+
+    if method == "prompts/list":
+        return _result({"prompts": PROMPTS}, req_id)
+
+    if method == "prompts/get":
+        try:
+            prompt_res = _get_prompt(str(params.get("name") or ""), params.get("arguments") or {})
+            return _result(prompt_res, req_id)
+        except Exception as exc:
+            return _error(-32602, str(exc), req_id)
+
+    if method == "tools/call":
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        executor = tool_executor or execute_tool
+        try:
+            text = executor(name, arguments)
+            return _result({"content": [{"type": "text", "text": text}], "isError": False}, req_id)
+        except Exception as exc:
+            err_text = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
+            return _result({"content": [{"type": "text", "text": err_text}], "isError": True}, req_id)
+
+    return _error(-32601, f"Method not found: {method}", req_id)
+
+
+def _log(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def main() -> int:
+    _log(f"[local-ai-console-mcp] v3.0 started pid={os.getpid()}")
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError as exc:
+            sys.stdout.write(json.dumps(_error(-32700, f"Parse error: {exc}"), ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            continue
+        try:
+            resp = handle_rpc_message(msg)
+        except Exception as exc:
+            _log(f"[local-ai-console-mcp] internal error: {exc}")
+            resp = _error(-32603, f"Internal error: {exc}", msg.get("id") if isinstance(msg, dict) else None)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    _log("[local-ai-console-mcp] stdin closed, exiting")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

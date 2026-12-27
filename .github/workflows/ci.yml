@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows-build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python unit & E2E tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Build native WinForms console
+        shell: pwsh
+        run: |
+          ./scripts/build.ps1 -OutDir dist/LocalAIConsole
+
+      - name: Package release zip
+        shell: pwsh
+        run: |
+          ./scripts/package_release.ps1 -Version "ci"
+
+      - name: Check zero hardcoded personal paths
+        shell: pwsh
+        run: |
+          $hits = Select-String -Path "src\console\*.cs","src\console\plugins\*.cs","src\worker\*.py" -Pattern "D:\\AI\\|icebe"
+          if ($hits) {
+            $hits | ForEach-Object { Write-Error "$($_.Filename):$($_.LineNumber): $($_.Line)" }
+            exit 1
+          }
+          Write-Host "Hygiene check passed."
