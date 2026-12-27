@@ -30,7 +30,7 @@ namespace LoomC
             WorkerMode = true;
             PlanFirst = false;
             StopOnClose = true;
-            EnterToSend = false;
+            EnterToSend = true;
             AutoOpenOnDispatch = true;
             ReasoningEffortIndex = 0;
             OnboardingDone = false;
@@ -67,7 +67,7 @@ namespace LoomC
                 p.WorkerMode = GetBool(d, "worker_mode", true);
                 p.PlanFirst = GetBool(d, "plan_first", false);
                 p.StopOnClose = GetBool(d, "stop_on_close", true);
-                p.EnterToSend = GetBool(d, "enter_to_send", false);
+                p.EnterToSend = GetBool(d, "enter_to_send", true);
                 p.AutoOpenOnDispatch = GetBool(d, "auto_open_on_dispatch", true);
                 p.OnboardingDone = GetBool(d, "onboarding_done", false);
 

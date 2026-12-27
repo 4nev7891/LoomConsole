@@ -1067,7 +1067,12 @@ namespace LoomC
             };
             _inputBox.KeyDown += async delegate(object s, KeyEventArgs e)
             {
-                if (_prefs.EnterToSend && e.KeyCode == Keys.Enter && !e.Shift && !e.Control) { e.SuppressKeyPress = true; await HandleSendOrStopAsync(); }
+                if (_prefs.EnterToSend && e.KeyCode == Keys.Enter && !e.Shift && !e.Control)
+                {
+                    // Enter 发送；Shift+Enter 换行；生成过程中按 Enter 不打断回答。
+                    e.SuppressKeyPress = true;
+                    if (!_isGenerating) await HandleSendOrStopAsync();
+                }
             };
             _composerCard.Controls.Add(_inputBox);
 
