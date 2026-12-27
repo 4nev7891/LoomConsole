@@ -17,7 +17,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace QwenBasaltConsole
+namespace LoomConsole
 {
     public class ChatMessage
     {
@@ -96,14 +96,14 @@ namespace QwenBasaltConsole
                 Controls.Add(_card);
 
                 _avatarBox = new BrandAvatarBox();
-                _avatarBox.Size = new Size(20, 20);
-                _avatarBox.Location = new Point(0, 2);
+                _avatarBox.Size = new Size(22, 22);
+                _avatarBox.Location = new Point(0, 1);
                 _card.Controls.Add(_avatarBox);
 
                 _hdrName = new CleanLabel();
                 _hdrName.Font = UiFonts.SmallBold;
                 _hdrName.ForeColor = Palette.Ink;
-                _hdrName.Text = !string.IsNullOrEmpty(msg.ModelName) ? msg.ModelName : "LocalAI";
+                _hdrName.Text = !string.IsNullOrEmpty(msg.ModelName) ? msg.ModelName : "LoomConsole";
                 _hdrName.Location = new Point(28, 1);
                 int nameW = Math.Min(220, Math.Max(48, UiText.MeasureSize(_hdrName.Text, UiFonts.SmallBold).Width + 4));
                 _hdrName.Size = new Size(nameW, 22);
@@ -200,7 +200,7 @@ namespace QwenBasaltConsole
             long uncached = Math.Max(0, (long)Msg.PromptTokens - (long)Msg.CachedTokens);
             double hit = Msg.PromptTokens > 0 ? (Msg.CachedTokens * 100.0 / Msg.PromptTokens) : 0.0;
             List<UsageRow> rows = new List<UsageRow>();
-            rows.Add(new UsageRow("模型", string.IsNullOrEmpty(Msg.ModelName) ? "LocalAI" : Msg.ModelName));
+            rows.Add(new UsageRow("模型", string.IsNullOrEmpty(Msg.ModelName) ? "LoomConsole" : Msg.ModelName));
             rows.Add(new UsageRow("缓存命中", string.Format("{0:0.00}%", hit)));
             rows.Add(new UsageRow("未缓存输入", string.Format("{0:N0} tok", uncached)));
             rows.Add(new UsageRow("缓存读取", string.Format("{0:N0} tok", Msg.CachedTokens)));
@@ -724,7 +724,7 @@ namespace QwenBasaltConsole
 
         private void BuildUi()
         {
-            Text = "LocalAI Console";
+            Text = "LoomConsole";
             Size = new Size(1180, 770);
             MinimumSize = new Size(880, 580);
             StartPosition = FormStartPosition.CenterScreen;
@@ -748,17 +748,17 @@ namespace QwenBasaltConsole
             Controls.Add(_winBar);
 
             BrandAvatarBox logo = new BrandAvatarBox();
-            logo.Size = new Size(18, 18);
-            logo.Location = new Point(14, 10);
+            logo.Size = new Size(22, 22);
+            logo.Location = new Point(13, 8);
             logo.Cursor = Cursors.Hand;
             logo.Click += async delegate { await OpenBackendManagerAsync(); };
             _winBar.Controls.Add(logo);
 
             _lblBrandTitle = new CleanLabel();
-            _lblBrandTitle.Text = "LocalAI Console";
+            _lblBrandTitle.Text = "LoomConsole";
             _lblBrandTitle.Font = UiFonts.SmallBold;
             _lblBrandTitle.ForeColor = Palette.Ink;
-            _lblBrandTitle.Location = new Point(40, 9);
+            _lblBrandTitle.Location = new Point(42, 9);
             _lblBrandTitle.Size = new Size(128, 20);
             _lblBrandTitle.Cursor = Cursors.Hand;
             _lblBrandTitle.MouseDown += DragWindowFromControl;
@@ -1157,7 +1157,9 @@ namespace QwenBasaltConsole
                 }
                 await EnsureBackendOnStartupAsync();
                 _pollTimer.Start();
-                if (!_prefs.OnboardingDone && Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_SKIP_ONBOARDING") != "1")
+                if (!_prefs.OnboardingDone
+                    && Environment.GetEnvironmentVariable("LOOM_CONSOLE_SKIP_ONBOARDING") != "1"
+                    && Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_SKIP_ONBOARDING") != "1")
                 {
                     _prefs.OnboardingDone = true;
                     ConsolePrefs.Save(_prefs);
@@ -1302,11 +1304,11 @@ namespace QwenBasaltConsole
         private void ApplyBackendChrome()
         {
             if (_backend == null) return;
-            string disp = string.IsNullOrEmpty(_backend.DisplayName) ? "LocalAI" : _backend.DisplayName;
+            string disp = string.IsNullOrEmpty(_backend.DisplayName) ? "LoomConsole" : _backend.DisplayName;
             if (_lblBrandTitle != null)
             {
-                _lblBrandTitle.Text = disp;
-                int bw = Math.Min(190, Math.Max(68, UiText.MeasureSize(disp, UiFonts.SmallBold).Width + 4));
+                _lblBrandTitle.Text = "LoomConsole";
+                int bw = Math.Max(82, UiText.MeasureSize("LoomConsole", UiFonts.SmallBold).Width + 4);
                 _lblBrandTitle.Width = bw;
                 if (_lblBrandSub != null) _lblBrandSub.Left = _lblBrandTitle.Right + 8;
             }
@@ -1332,8 +1334,8 @@ namespace QwenBasaltConsole
                 _btnPower.Invalidate();
             }
             Text = hasCtx
-                ? (disp + " · " + ContextConfig.FormatCtxShort(_ctxCfg.MaxContext))
-                : (disp + " — LocalAI Console");
+                ? ("LoomConsole · " + ContextConfig.FormatCtxShort(_ctxCfg.MaxContext))
+                : ("LoomConsole — " + disp);
             LayoutTopBar();
         }
 
@@ -2049,7 +2051,7 @@ namespace QwenBasaltConsole
             }
 
             bool createdNew = true;
-            try { _singleMutex = new Mutex(true, @"Local\LocalAIConsole_SingleInstance", out createdNew); }
+            try { _singleMutex = new Mutex(true, @"Local\LoomConsole_SingleInstance", out createdNew); }
             catch { createdNew = true; }
 
             if (!createdNew)

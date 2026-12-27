@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 # Portable path resolution
 # ---------------------------------------------------------------------------
 
-MUTEX_NAME = r"Local\LocalAIConsole_SingleInstance"
+MUTEX_NAME = r"Local\LoomConsole_SingleInstance"
 VALID_VERIFY_RESULTS = ("pass", "retry", "fail")
 
 _RETRY_DELAYS = (0.015, 0.03, 0.05, 0.08, 0.12, 0.16)
@@ -64,7 +64,7 @@ def resolve_data_dir() -> str:
     2. <app_dir>/data when <app_dir>/portable.flag exists and is writable
     3. %LOCALAPPDATA%/LocalAIConsole (Windows) or ~/.local/share/local-ai-console
     """
-    env_dir = (os.environ.get("LOCAL_AI_CONSOLE_DATA") or "").strip()
+    env_dir = (os.environ.get("LOOM_CONSOLE_DATA") or os.environ.get("LOCAL_AI_CONSOLE_DATA") or "").strip()
     if env_dir:
         return os.path.abspath(os.path.expanduser(env_dir))
 
@@ -77,10 +77,10 @@ def resolve_data_dir() -> str:
 
     if sys.platform == "win32":
         lad = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
-        return os.path.join(lad, "LocalAIConsole")
+        return os.path.join(lad, "LoomConsole")
 
     xdg = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(xdg, "local-ai-console")
+    return os.path.join(xdg, "loom-console")
 
 
 def default_backend_file(data_dir: Optional[str] = None) -> str:
@@ -100,15 +100,16 @@ def default_focus_file(data_dir: Optional[str] = None) -> str:
 
 
 def resolve_console_exe() -> str:
-    env_exe = (os.environ.get("LOCAL_AI_CONSOLE_EXE") or "").strip()
+    env_exe = (os.environ.get("LOOM_CONSOLE_EXE") or os.environ.get("LOCAL_AI_CONSOLE_EXE") or "").strip()
     if env_exe and os.path.isfile(env_exe):
         return os.path.abspath(env_exe)
 
     app_dir = resolve_app_dir()
     for rel in (
+        "LoomConsole.exe",
+        os.path.join("dist", "LoomConsole", "LoomConsole.exe"),
+        os.path.join("dist", "LoomConsole.exe"),
         "LocalAIConsole.exe",
-        os.path.join("dist", "LocalAIConsole", "LocalAIConsole.exe"),
-        os.path.join("dist", "LocalAIConsole.exe"),
     ):
         cand = os.path.join(app_dir, rel)
         if os.path.isfile(cand):
@@ -378,7 +379,7 @@ def notify_console_dispatch(
     console_exe: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Focus the running console on `job_id` or launch it detached. Never raises."""
-    env_off = (os.environ.get("LOCAL_AI_CONSOLE_NO_AUTO_OPEN") or "").strip().lower()
+    env_off = (os.environ.get("LOOM_CONSOLE_NO_AUTO_OPEN") or os.environ.get("LOCAL_AI_CONSOLE_NO_AUTO_OPEN") or "").strip().lower()
     if env_off in ("1", "true", "yes", "on"):
         return {"triggered": False, "reason": "disabled_by_env"}
 

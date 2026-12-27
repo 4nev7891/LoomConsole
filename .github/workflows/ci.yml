@@ -26,7 +26,7 @@ jobs:
       - name: Build native WinForms console
         shell: pwsh
         run: |
-          ./scripts/build.ps1 -OutDir dist/LocalAIConsole
+          ./scripts/build.ps1 -OutDir dist/LoomConsole
 
       - name: Package release zip
         shell: pwsh

@@ -10,7 +10,7 @@ using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace QwenBasaltConsole
+namespace LoomConsole
 {
     static class Native
     {
@@ -791,17 +791,49 @@ namespace QwenBasaltConsole
 
     class BrandAvatarBox : Control
     {
+        private static Image _markImg;
+        private static bool _markLoaded;
+
+        private static Image LoadEmbeddedMark()
+        {
+            if (_markLoaded) return _markImg;
+            _markLoaded = true;
+            try
+            {
+                System.IO.Stream s = typeof(BrandAvatarBox).Assembly.GetManifestResourceStream("LoomConsole.mark.png");
+                if (s != null)
+                {
+                    using (s) _markImg = Image.FromStream(s);
+                }
+            }
+            catch { _markImg = null; }
+            return _markImg;
+        }
+
         public BrandAvatarBox()
         {
-            Size = new Size(20, 20);
+            Size = new Size(22, 22);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Gfx.ResolveParentBg(this, Palette.ShellBg));
-            UiIcons.Draw(e.Graphics, UiIcon.BrandMark, new RectangleF(0, 0, Width, Height), Palette.Primary);
+            Graphics g = e.Graphics;
+            g.Clear(Gfx.ResolveParentBg(this, Palette.ShellBg));
+            Image img = LoadEmbeddedMark();
+            if (img != null)
+            {
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.DrawImage(img, new RectangleF(0f, 0f, Width, Height));
+            }
+            else
+            {
+                UiIcons.Draw(g, UiIcon.BrandMark, new RectangleF(0, 0, Width, Height), Palette.Primary);
+            }
         }
     }
 

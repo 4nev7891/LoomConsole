@@ -1,3 +1,3 @@
 @echo off
 setlocal
-start "" "%~dp0LocalAIConsole.exe" %*
+start "" "%~dp0LoomConsole.exe" %*

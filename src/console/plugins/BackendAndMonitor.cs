@@ -13,7 +13,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace QwenBasaltConsole
+namespace LoomConsole
 {
     public static class AppPaths
     {
@@ -59,7 +59,9 @@ namespace QwenBasaltConsole
         {
             get
             {
-                string envDir = Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_DATA");
+                string envDir = Environment.GetEnvironmentVariable("LOOM_CONSOLE_DATA");
+                if (string.IsNullOrEmpty(envDir) || envDir.Trim().Length == 0)
+                    envDir = Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_DATA");
                 if (!string.IsNullOrEmpty(envDir) && envDir.Trim().Length > 0)
                     return Path.GetFullPath(envDir.Trim());
 
@@ -72,7 +74,7 @@ namespace QwenBasaltConsole
 
                 string lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (string.IsNullOrEmpty(lad)) lad = AppDir;
-                return Path.Combine(lad, "LocalAIConsole");
+                return Path.Combine(lad, "LoomConsole");
             }
         }
 
@@ -95,7 +97,7 @@ namespace QwenBasaltConsole
         public static string LiveJobsDir { get { return Path.Combine(DataDir, "live", "jobs"); } }
         public static string FocusSignalPath { get { return Path.Combine(DataDir, "live", "console_focus.json"); } }
         public static string HistoryDir { get { return Path.Combine(DataDir, "history"); } }
-        public static string IconPath { get { return Path.Combine(AppDir, "console_mono.ico"); } }
+        public static string IconPath { get { return Path.Combine(AppDir, "loomconsole.ico"); } }
 
         public static void AtomicWriteText(string path, string content)
         {

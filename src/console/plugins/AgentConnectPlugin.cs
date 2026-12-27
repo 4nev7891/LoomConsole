@@ -11,7 +11,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace QwenBasaltConsole
+namespace LoomConsole
 {
     public class ConsolePrefs
     {
