@@ -13,7 +13,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace LoomConsole
+namespace Loomy
 {
     public static class AppPaths
     {
@@ -59,7 +59,9 @@ namespace LoomConsole
         {
             get
             {
-                string envDir = Environment.GetEnvironmentVariable("LOOM_CONSOLE_DATA");
+                string envDir = Environment.GetEnvironmentVariable("LOOMY_DATA");
+                if (string.IsNullOrEmpty(envDir) || envDir.Trim().Length == 0)
+                    envDir = Environment.GetEnvironmentVariable("LOOM_CONSOLE_DATA");
                 if (string.IsNullOrEmpty(envDir) || envDir.Trim().Length == 0)
                     envDir = Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_DATA");
                 if (!string.IsNullOrEmpty(envDir) && envDir.Trim().Length > 0)
@@ -74,7 +76,7 @@ namespace LoomConsole
 
                 string lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (string.IsNullOrEmpty(lad)) lad = AppDir;
-                return Path.Combine(lad, "LoomConsole");
+                return Path.Combine(lad, "Loomy");
             }
         }
 
@@ -97,7 +99,7 @@ namespace LoomConsole
         public static string LiveJobsDir { get { return Path.Combine(DataDir, "live", "jobs"); } }
         public static string FocusSignalPath { get { return Path.Combine(DataDir, "live", "console_focus.json"); } }
         public static string HistoryDir { get { return Path.Combine(DataDir, "history"); } }
-        public static string IconPath { get { return Path.Combine(AppDir, "loomconsole.ico"); } }
+        public static string IconPath { get { return Path.Combine(AppDir, "loomy.ico"); } }
 
         public static void AtomicWriteText(string path, string content)
         {

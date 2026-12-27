@@ -35,12 +35,12 @@ import backend_discovery as bd
 import worker_bus as wb
 
 LOCAL_WORKER_PY = os.path.join(_HERE, "local_worker.py")
-SERVER_INFO = {"name": "loom-console", "version": "3.0.0"}
+SERVER_INFO = {"name": "loomy", "version": "3.0.0"}
 DEFAULT_PROTOCOL = "2025-03-26"
 TOOL_TIMEOUT_SEC = 1800
 
 MCP_INSTRUCTIONS = (
-    "You have a local AI worker connected to LoomConsole (zero cloud token cost, live visual timeline).\n"
+    "You have a local AI worker connected to Loomy (zero cloud token cost, live visual timeline).\n"
     "1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` "
     "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns).\n"
     "2. Pre-read large files or logs via `local_digest` to save cloud input tokens.\n"
@@ -724,7 +724,7 @@ def _log(text: str) -> None:
 
 
 def main() -> int:
-    _log(f"[loom-console-mcp] v3.0 started pid={os.getpid()}")
+    _log(f"[loomy-mcp] v3.0 started pid={os.getpid()}")
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
@@ -738,12 +738,12 @@ def main() -> int:
         try:
             resp = handle_rpc_message(msg)
         except Exception as exc:
-            _log(f"[loom-console-mcp] internal error: {exc}")
+            _log(f"[loomy-mcp] internal error: {exc}")
             resp = _error(-32603, f"Internal error: {exc}", msg.get("id") if isinstance(msg, dict) else None)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
-    _log("[loom-console-mcp] stdin closed, exiting")
+    _log("[loomy-mcp] stdin closed, exiting")
     return 0
 
 

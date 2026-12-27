@@ -1,12 +1,12 @@
 ﻿param(
     [string]$OutDir = "",
-    [string]$ExeName = "LoomConsole.exe"
+    [string]$ExeName = "Loomy.exe"
 )
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
-    $OutDir = Join-Path $repoRoot "dist\LoomConsole"
+    $OutDir = Join-Path $repoRoot "dist\Loomy"
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
@@ -19,11 +19,11 @@ if (-not $csc) {
     throw "未找到 .NET Framework 4.x csc.exe 编译器，请确认已安装 .NET Framework 4.8。"
 }
 
-$srcMain = Join-Path $repoRoot "src\console\LoomConsole.cs"
+$srcMain = Join-Path $repoRoot "src\console\Loomy.cs"
 $srcUiKit = Join-Path $repoRoot "src\console\UiKit.cs"
 $srcPlugins = Get-ChildItem (Join-Path $repoRoot "src\console\plugins\*.cs") | Sort-Object Name | ForEach-Object { $_.FullName }
-$ico = Join-Path $repoRoot "src\console\loomconsole.ico"
-$mark = Join-Path $repoRoot "src\console\loomconsole_mark.png"
+$ico = Join-Path $repoRoot "src\console\loomy.ico"
+$mark = Join-Path $repoRoot "src\console\loomy_mark.png"
 $outExe = Join-Path $OutDir $ExeName
 
 $args = @(
@@ -38,23 +38,15 @@ $args = @(
     "/r:System.Net.Http.dll",
     "/r:System.Web.Extensions.dll"
 )
-if (Test-Path $ico) {
-    $args += "/win32icon:$ico"
-}
-if (Test-Path $mark) {
-    $args += "/resource:$mark,LoomConsole.mark.png"
-}
+if (Test-Path $ico) { $args += "/win32icon:$ico" }
+if (Test-Path $mark) { $args += "/resource:$mark,Loomy.mark.png" }
 $args += $srcMain
 $args += $srcUiKit
 $args += $srcPlugins
 
 & $csc @args
-if ($LASTEXITCODE -ne 0) {
-    throw "csc.exe 编译失败（退出码 $LASTEXITCODE）"
-}
-if (Test-Path $ico) {
-    Copy-Item $ico (Join-Path $OutDir "loomconsole.ico") -Force
-}
+if ($LASTEXITCODE -ne 0) { throw "csc.exe 编译失败（退出码 $LASTEXITCODE）" }
+if (Test-Path $ico) { Copy-Item $ico (Join-Path $OutDir "loomy.ico") -Force }
 
 $lenKb = [Math]::Round((Get-Item $outExe).Length / 1KB, 1)
 Write-Host "Built: $outExe ($lenKb KB)"

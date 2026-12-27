@@ -17,7 +17,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace LoomConsole
+namespace Loomy
 {
     public class ChatMessage
     {
@@ -103,7 +103,7 @@ namespace LoomConsole
                 _hdrName = new CleanLabel();
                 _hdrName.Font = UiFonts.SmallBold;
                 _hdrName.ForeColor = Palette.Ink;
-                _hdrName.Text = !string.IsNullOrEmpty(msg.ModelName) ? msg.ModelName : "LoomConsole";
+                _hdrName.Text = !string.IsNullOrEmpty(msg.ModelName) ? msg.ModelName : "Loomy";
                 _hdrName.Location = new Point(28, 1);
                 int nameW = Math.Min(220, Math.Max(48, UiText.MeasureSize(_hdrName.Text, UiFonts.SmallBold).Width + 4));
                 _hdrName.Size = new Size(nameW, 22);
@@ -200,7 +200,7 @@ namespace LoomConsole
             long uncached = Math.Max(0, (long)Msg.PromptTokens - (long)Msg.CachedTokens);
             double hit = Msg.PromptTokens > 0 ? (Msg.CachedTokens * 100.0 / Msg.PromptTokens) : 0.0;
             List<UsageRow> rows = new List<UsageRow>();
-            rows.Add(new UsageRow("模型", string.IsNullOrEmpty(Msg.ModelName) ? "LoomConsole" : Msg.ModelName));
+            rows.Add(new UsageRow("模型", string.IsNullOrEmpty(Msg.ModelName) ? "Loomy" : Msg.ModelName));
             rows.Add(new UsageRow("缓存命中", string.Format("{0:0.00}%", hit)));
             rows.Add(new UsageRow("未缓存输入", string.Format("{0:N0} tok", uncached)));
             rows.Add(new UsageRow("缓存读取", string.Format("{0:N0} tok", Msg.CachedTokens)));
@@ -724,7 +724,7 @@ namespace LoomConsole
 
         private void BuildUi()
         {
-            Text = "LoomConsole";
+            Text = "Loomy";
             Size = new Size(1180, 770);
             MinimumSize = new Size(880, 580);
             StartPosition = FormStartPosition.CenterScreen;
@@ -755,11 +755,11 @@ namespace LoomConsole
             _winBar.Controls.Add(logo);
 
             _lblBrandTitle = new CleanLabel();
-            _lblBrandTitle.Text = "LoomConsole";
+            _lblBrandTitle.Text = "Loomy";
             _lblBrandTitle.Font = UiFonts.SmallBold;
             _lblBrandTitle.ForeColor = Palette.Ink;
             _lblBrandTitle.Location = new Point(42, 9);
-            _lblBrandTitle.Size = new Size(128, 20);
+            _lblBrandTitle.Size = new Size(56, 20);
             _lblBrandTitle.Cursor = Cursors.Hand;
             _lblBrandTitle.MouseDown += DragWindowFromControl;
             _lblBrandTitle.DoubleClick += async delegate { await OpenBackendManagerAsync(); };
@@ -1158,6 +1158,7 @@ namespace LoomConsole
                 await EnsureBackendOnStartupAsync();
                 _pollTimer.Start();
                 if (!_prefs.OnboardingDone
+                    && Environment.GetEnvironmentVariable("LOOMY_SKIP_ONBOARDING") != "1"
                     && Environment.GetEnvironmentVariable("LOOM_CONSOLE_SKIP_ONBOARDING") != "1"
                     && Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_SKIP_ONBOARDING") != "1")
                 {
@@ -1304,11 +1305,11 @@ namespace LoomConsole
         private void ApplyBackendChrome()
         {
             if (_backend == null) return;
-            string disp = string.IsNullOrEmpty(_backend.DisplayName) ? "LoomConsole" : _backend.DisplayName;
+            string disp = string.IsNullOrEmpty(_backend.DisplayName) ? "Loomy" : _backend.DisplayName;
             if (_lblBrandTitle != null)
             {
-                _lblBrandTitle.Text = "LoomConsole";
-                int bw = Math.Max(82, UiText.MeasureSize("LoomConsole", UiFonts.SmallBold).Width + 4);
+                _lblBrandTitle.Text = "Loomy";
+                int bw = Math.Max(52, UiText.MeasureSize("Loomy", UiFonts.SmallBold).Width + 4);
                 _lblBrandTitle.Width = bw;
                 if (_lblBrandSub != null) _lblBrandSub.Left = _lblBrandTitle.Right + 8;
             }
@@ -1334,8 +1335,8 @@ namespace LoomConsole
                 _btnPower.Invalidate();
             }
             Text = hasCtx
-                ? ("LoomConsole · " + ContextConfig.FormatCtxShort(_ctxCfg.MaxContext))
-                : ("LoomConsole — " + disp);
+                ? ("Loomy · " + ContextConfig.FormatCtxShort(_ctxCfg.MaxContext))
+                : ("Loomy — " + disp);
             LayoutTopBar();
         }
 
@@ -2051,7 +2052,7 @@ namespace LoomConsole
             }
 
             bool createdNew = true;
-            try { _singleMutex = new Mutex(true, @"Local\LoomConsole_SingleInstance", out createdNew); }
+            try { _singleMutex = new Mutex(true, @"Local\Loomy_SingleInstance", out createdNew); }
             catch { createdNew = true; }
 
             if (!createdNew)

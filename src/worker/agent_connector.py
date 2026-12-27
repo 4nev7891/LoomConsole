@@ -42,13 +42,13 @@ DEFAULT_PREFS = {
 SERVER_KEYS = ("local_worker", "local-worker")
 
 AGENT_GUIDE_PROMPT = (
-    "你已接入 LoomConsole 本地 AI 控制台 MCP（local_worker）。\n"
+    "你已接入 Loomy 本地 AI 控制台 MCP（local_worker）。\n"
     "遇到独立的代码编写、单元测试、文档整理或大文件/日志排查时，请优先派发给 local_worker（写代码用 dispatch_local_worker 并尽量配合 write_to_file + verify_cmd + auto_retry=1，读大文件用 local_digest），并传入 caller / project / title 以便我在控制台实时查看流程与验收结果。\n"
     "你负责方案思考、任务拆解与最终复核，重活交给本地 AI，帮我节省云端 Token。"
 )
 
 _BUILTIN = [
-    ("antigravity", "Google Antigravity", "json", r".gemini\antigravity\mcp_config.json", r".gemini\antigravity"),
+    ("antigravity", "Google Antigravity", "json", r".gemini\config\mcp_config.json", r".gemini\config"),
     ("codex", "OpenAI Codex CLI", "toml", r".codex\config.toml", r".codex"),
     ("claude-code", "Claude Code", "json", r".claude.json", r".claude"),
     ("cursor", "Cursor IDE", "json", r".cursor\mcp.json", r".cursor"),
@@ -99,12 +99,20 @@ def get_builtin_agents(user_home: Optional[str] = None) -> List[dict]:
     home = _home(user_home)
     out = []
     for aid, name, fmt, cfg, det in _BUILTIN:
+        cfg_path = _p(str(home), cfg)
+        det_path = _p(str(home), det)
+        # Fallback to legacy Antigravity path when ~/.gemini/config is absent
+        if aid == "antigravity" and not Path(det_path).exists():
+            legacy_det = _p(str(home), r".gemini\antigravity")
+            if Path(legacy_det).exists():
+                det_path = legacy_det
+                cfg_path = _p(str(home), r".gemini\antigravity\mcp_config.json")
         out.append({
             "id": aid,
             "name": name,
             "format": fmt,
-            "config_path": _p(str(home), cfg),
-            "detect_dir": _p(str(home), det),
+            "config_path": cfg_path,
+            "detect_dir": det_path,
             "installed": False,
             "connected": False,
             "is_custom": False,
@@ -184,8 +192,11 @@ def remove_custom_agent(agent_id: str, prefs_path: Optional[str] = None) -> bool
 def _read_json(path: Path) -> dict:
     if not path.exists():
         return {}
+    raw = path.read_text(encoding="utf-8-sig")
+    if not raw.strip():
+        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(raw)
     except ValueError as exc:
         raise ValueError(f"invalid JSON in {path}") from exc
     return data if isinstance(data, dict) else {}
@@ -382,7 +393,7 @@ def _emit(payload: object) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="agent_connector", description="LoomConsole MCP connector")
+    parser = argparse.ArgumentParser(prog="agent_connector", description="Loomy MCP connector")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scan")
     sub.add_parser("prompt")

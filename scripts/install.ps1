@@ -4,14 +4,12 @@
 )
 $ErrorActionPreference = "Stop"
 $appDir = $PSScriptRoot
-$exePath = Join-Path $appDir "LoomConsole.exe"
+$exePath = Join-Path $appDir "Loomy.exe"
 $workerScript = Join-Path $appDir "worker\backend_discovery.py"
 
-Write-Host "=== LoomConsole 安装与初始化 ===" -ForegroundColor Cyan
+Write-Host "=== Loomy 安装与初始化 ===" -ForegroundColor Cyan
 
-$pyFound = $false
-$pyExe = $null
-$pyArgs = @()
+$pyFound = $false; $pyExe = $null; $pyArgs = @()
 if (Get-Command py -ErrorAction SilentlyContinue) {
     try {
         $ver = & py -3 --version 2>&1
@@ -31,23 +29,20 @@ if (-not $pyFound) {
 
 if ($pyFound -and (Test-Path $workerScript)) {
     Write-Host "正在扫描本机 AI 推理引擎..."
-    try {
-        & $pyExe @pyArgs $workerScript bootstrap | Out-Host
-    } catch {
-        Write-Host "[提示] 自动扫描跳过：$($_.Exception.Message)" -ForegroundColor Yellow
-    }
+    try { & $pyExe @pyArgs $workerScript bootstrap | Out-Host }
+    catch { Write-Host "[提示] 自动扫描跳过：$($_.Exception.Message)" -ForegroundColor Yellow }
 }
 
 if (-not $NoShortcut -and (Test-Path $exePath)) {
     try {
         $desktop = [Environment]::GetFolderPath("Desktop")
-        $lnkPath = Join-Path $desktop "LoomConsole.lnk"
+        $lnkPath = Join-Path $desktop "Loomy.lnk"
         $wsh = New-Object -ComObject WScript.Shell
         $sc = $wsh.CreateShortcut($lnkPath)
         $sc.TargetPath = $exePath
         $sc.WorkingDirectory = $appDir
-        $sc.Description = "LoomConsole — 轻量零显存本地 AI 编排控制台"
-        $icoPath = Join-Path $appDir "loomconsole.ico"
+        $sc.Description = "Loomy — 轻量零显存本地 AI 编排控制台"
+        $icoPath = Join-Path $appDir "loomy.ico"
         if (Test-Path $icoPath) { $sc.IconLocation = $icoPath }
         $sc.Save()
         Write-Host "[OK] 已创建桌面快捷方式：$lnkPath"
@@ -57,7 +52,7 @@ if (-not $NoShortcut -and (Test-Path $exePath)) {
 }
 
 if (-not $NoLaunch -and (Test-Path $exePath)) {
-    Write-Host "正在启动 LoomConsole..."
+    Write-Host "正在启动 Loomy..."
     Start-Process -FilePath $exePath -WorkingDirectory $appDir
 }
 Write-Host "=== 初始化完成 ===" -ForegroundColor Green

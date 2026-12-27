@@ -63,6 +63,16 @@ class AgentConnectorTest(unittest.TestCase):
         self.assertIn("-X", args)
         self.assertIn("utf8", args)
 
+    def test_empty_json_file_handled_gracefully(self):
+        with tempfile.TemporaryDirectory() as td:
+            jpath = os.path.join(td, "empty_mcp.json")
+            with open(jpath, "w", encoding="utf-8") as fh:
+                fh.write("")
+            res = ac.install_agent(jpath, "json", mcp_script=r"C:\app\worker\local_worker_mcp.py", py_cmd="py", py_args=["-3", "-X", "utf8"])
+            self.assertTrue(res["ok"])
+            with open(jpath, "r", encoding="utf-8") as fh:
+                self.assertIn("local_worker", json.load(fh)["mcpServers"])
+
     def test_prompt_and_mask_home(self):
         self.assertIn("local_worker", ac.AGENT_GUIDE_PROMPT)
         home = os.path.expanduser("~")

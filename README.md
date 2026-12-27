@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="assets/loomconsole_icon.png" width="84" alt="LoomConsole Logo" />
-  <h1>LoomConsole</h1>
+  <img src="assets/loomy_icon.png" width="84" alt="Loomy Logo" />
+  <h1>Loomy</h1>
   <p>轻量、零显存、模型无关的 <strong>本地 AI 编排控制台</strong> —— 自动识别本机推理引擎，一键接入多 Agent 平台（MCP），派单时自动打开并实时可视化工作流程，把重活交给本地 AI，实实在在节省云端 Token。</p>
 </div>
 
@@ -8,7 +8,7 @@
 
 ## 为什么做它？
 
-用云端大模型（Claude / GPT / Gemini 等）协作写代码时，大量的**重复编码、单元测试、文档整理、日志排查**其实不需要消耗昂贵的云端 Token。**LoomConsole** 让你的电脑变成一个**随时待命、全程透明的本地 AI 执行工位**：
+用云端大模型（Claude / GPT / Gemini 等）协作写代码时，大量的**重复编码、单元测试、文档整理、日志排查**其实不需要消耗昂贵的云端 Token。**Loomy** 让你的电脑变成一个**随时待命、全程透明的本地 AI 执行工位**：
 
 - **零显存占用**：纯原生 Windows GDI+（`.NET Framework 4.x`），`~235 KB` 体积、`~29 MB` 内存、`0 MiB` 显存，把每一 MB 显存都留给模型。
 - **安装即识别本地 AI**：启动时自动并发探测 Ollama、LM Studio、Basalt、llama.cpp、vLLM/SGLang、Jan、TabbyAPI，也可手动添加任意 OpenAI 兼容端点。
@@ -46,15 +46,15 @@ Antigravity / Codex / Claude Code / Cursor / Windsurf / DSH / Gemini CLI / 人�
   └──────────────────────────┬───────────────────────────────┘
                              ▲ （实时监听 live/jobs/，纯只读）
   ┌──────────────────────────┴───────────────────────────────┐
-  │ 第 3 层：原生轻量控制台（LoomConsole.exe，0 MiB 显存）      │
+  │ 第 3 层：原生轻量控制台（Loomy.exe，0 MiB 显存）            │
   │ · 既能直接对话，又实时展示所有 Agent 的工单与验收时间线      │
   └──────────────────────────────────────────────────────────┘
 ```
 
 ## 30 秒快速开始（普通用户）
 
-1. 从 [Releases](../../releases) 下载最新 `LoomConsole-v1.0.0-win64.zip` 并解压到任意英文/中文目录。
-2. 双击 **`install.cmd`**（自动检测 Python 环境、扫描本机 AI 引擎、创建桌面快捷方式并启动 LoomConsole）。
+1. 从 [Releases](../../releases) 下载最新 `Loomy-v1.0.0-win64.zip` 并解压到任意英文/中文目录。
+2. 双击 **`install.cmd`**（自动检测 Python 环境、扫描本机 AI 引擎、创建桌面快捷方式并启动 Loomy）。
 3. 首次打开会弹出 **Agent 接入向导**，勾选你正在使用的 Agent 平台并点击「应用」（重启对应 Agent 后生效）。
 4. 对你的 Agent 说一句简单的话即可开始使用：
    - 详见 [docs/AGENT_PROMPT.md](docs/AGENT_PROMPT.md)（也可以在控制台「Agent 平台接入」弹窗里点击 **「复制提示词」**）。
@@ -88,7 +88,7 @@ Antigravity / Codex / Claude Code / Cursor / Windsurf / DSH / Gemini CLI / 人�
 ## 数据存放与隐私说明
 
 - **便携模式**：解压版自带 `portable.flag`，所有配置、聊天历史、工单记录均保存在同目录 `data/` 下，不写系统注册表。
-- **标准模式**：删除 `portable.flag` 后，数据保存在 `%LOCALAPPDATA%\LoomConsole`。
+- **标准模式**：删除 `portable.flag` 后，数据保存在 `%LOCALAPPDATA%\Loomy`。
 - **零遥测、零云端上传**：所有通信仅发生在你配置的本地/自定义端点，修改 Agent 配置文件前均自动备份 `.bak`。
 
 ## 从源码构建与测试
