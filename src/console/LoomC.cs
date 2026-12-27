@@ -653,7 +653,12 @@ namespace LoomC
                         if (IsDisposed || !IsHandleCreated) return;
                         try { BeginInvoke((MethodInvoker)delegate { if (_focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Start(); } }); } catch { }
                     };
-                    _focusWatcher.Created += trig; _focusWatcher.Changed += trig;
+                    RenamedEventHandler rtrig = delegate
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        try { BeginInvoke((MethodInvoker)delegate { if (_focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Start(); } }); } catch { }
+                    };
+                    _focusWatcher.Created += trig; _focusWatcher.Changed += trig; _focusWatcher.Renamed += rtrig;
                     _focusWatcher.EnableRaisingEvents = true;
                 }
             }
@@ -671,7 +676,11 @@ namespace LoomC
                 string jobId = (d != null && d.ContainsKey("job_id") && d["job_id"] != null) ? d["job_id"].ToString() : "";
 
                 if (WindowState == FormWindowState.Minimized) Native.ShowWindow(Handle, Native.SW_RESTORE);
+                bool prevTop = TopMost;
+                TopMost = true;
+                Activate();
                 Native.SetForegroundWindow(Handle);
+                TopMost = prevTop;
 
                 if (string.Equals(tab, "jobs", StringComparison.OrdinalIgnoreCase))
                 {
@@ -699,7 +708,7 @@ namespace LoomC
             _jobsDebounceTimer.Interval = 200;
             _jobsDebounceTimer.Tick += delegate { _jobsDebounceTimer.Stop(); RefreshAgentJobs(false); };
             _jobsActiveFallbackTimer = new System.Windows.Forms.Timer();
-            _jobsActiveFallbackTimer.Interval = 5000;
+            _jobsActiveFallbackTimer.Interval = 1000;
             _jobsActiveFallbackTimer.Tick += delegate { RefreshAgentJobs(false); };
             try
             {
@@ -1146,10 +1155,16 @@ namespace LoomC
                 LayoutTopBar();
                 LayoutComposer();
                 RefreshAgentJobs(true);
-                if (string.Equals(_startupTab, "jobs", StringComparison.OrdinalIgnoreCase))
+                bool launchedForJobs = string.Equals(_startupTab, "jobs", StringComparison.OrdinalIgnoreCase);
+                if (launchedForJobs)
                 {
                     SwitchSidebarTab(true);
                     if (!string.IsNullOrEmpty(_startupJobId)) SelectWorkspaceNode("job:" + _startupJobId, true);
+                    bool prevTop = TopMost;
+                    TopMost = true;
+                    Activate();
+                    Native.SetForegroundWindow(Handle);
+                    TopMost = prevTop;
                 }
                 else
                 {
@@ -1157,7 +1172,8 @@ namespace LoomC
                 }
                 await EnsureBackendOnStartupAsync();
                 _pollTimer.Start();
-                if (!_prefs.OnboardingDone
+                if (!launchedForJobs
+                    && !_prefs.OnboardingDone
                     && Environment.GetEnvironmentVariable("LOOMC_SKIP_ONBOARDING") != "1"
                     && Environment.GetEnvironmentVariable("LOOM_CONSOLE_SKIP_ONBOARDING") != "1"
                     && Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_SKIP_ONBOARDING") != "1")

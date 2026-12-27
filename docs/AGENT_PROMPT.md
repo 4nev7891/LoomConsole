@@ -1,6 +1,6 @@
 # Agent 极简引导提示词
 
-接入 `local_worker` MCP 后，绝大多数支持 MCP `instructions` 的平台（如 Antigravity、Claude Code、Codex、Cursor、Windsurf、DSH）会自动读取协作规范。
+接入 `loomc` MCP 后，Antigravity / Codex / Claude Code / Gemini CLI 会**自动写入轻量路由规则**，其他平台也会直接读取 `# loomc` MCP `instructions`。平时只需一句话：**「调用 LoomC 帮我……」**。
 
 如果想让 Agent **更稳定、更省云端 Token**，也可以直接复制下面 3 行发给它（或放进项目根目录的 `AGENTS.md` / `CLAUDE.md` / `.cursorrules`）：
 
@@ -9,9 +9,9 @@
 ## 一、3 行极简通用提示词（推荐）
 
 ```text
-你已接入 LoomC 本地 AI 控制台 MCP（local_worker）。
-遇到独立的代码编写、单元测试、文档整理或大文件/日志排查时，请优先派发给 local_worker（写代码用 dispatch_local_worker 并尽量配合 write_to_file + verify_cmd + auto_retry=1，读大文件用 local_digest），并传入 caller / project / title 以便我在控制台实时查看流程与验收结果。
-你负责方案思考、任务拆解与最终复核，重活交给本地 AI，帮我节省云端 Token。
+你已接入 LoomC（简称 loomc）本地 AI 控制台 MCP（loomc）。
+当用户提到调用 LoomC / loomc / 本地 AI，或遇到独立的代码编写、单元测试、文档整理、大文件/日志排查时，请优先通过 loomc MCP 派发：写代码用 dispatch_local_worker（配合 write_to_file + verify_cmd + auto_retry=1，较大文件建议 max_tokens=8192 或 reasoning_effort="none"），读大文件用 local_digest，复核后用 record_worker_verify 回写结果。
+请保持 open_console=true 并传入 caller / project / title / conversation_id，这样 LoomC 会自动打开并实时展示本地 AI 的工作进程与验收时间线；你负责方案思考、任务拆解与最终复核，帮用户节省云端 Token。
 ```
 
 ---

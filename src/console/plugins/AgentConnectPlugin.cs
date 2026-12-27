@@ -654,7 +654,7 @@ namespace LoomC
             ReloadAgents();
             _lblStatus.ForeColor = Palette.Ink;
             _lblStatus.Text = okCnt > 0
-                ? string.Format("已接入 {0} 个平台，重启对应 Agent 后生效", okCnt)
+                ? string.Format("已接入 {0} 个平台（含一键调用规则），重启对应 Agent 后直接说「调用 LoomC」即可", okCnt)
                 : "状态已同步";
         }
 

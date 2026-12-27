@@ -55,9 +55,9 @@ Antigravity / Codex / Claude Code / Cursor / Windsurf / DSH / Gemini CLI / 人�
 
 1. 从 [Releases](../../releases) 下载最新 `LoomC-v1.0.0-win64.zip` 并解压到任意英文/中文目录。
 2. 双击 **`install.cmd`**（自动检测 Python 环境、扫描本机 AI 引擎、创建桌面快捷方式并启动 LoomC）。
-3. 首次打开会弹出 **Agent 接入向导**，勾选你正在使用的 Agent 平台并点击「应用」（重启对应 Agent 后生效）。
-4. 对你的 Agent 说一句简单的话即可开始使用：
-   - 详见 [docs/AGENT_PROMPT.md](docs/AGENT_PROMPT.md)（也可以在控制台「Agent 平台接入」弹窗里点击 **「复制提示词」**）。
+3. 首次打开会弹出 **Agent 接入向导**，勾选你正在使用的 Agent 平台并点击「应用」（会自动注册 `loomc` MCP 并为支持的平台写入轻量路由规则，重启对应 Agent 后生效）。
+4. 之后只需一句大白话：**「调用 LoomC 帮我写 xxx」** 或 **「调用 LoomC 预读 xxx」** 即可自动派单并弹出可视化窗口。
+   - 更多说明见 [docs/AGENT_PROMPT.md](docs/AGENT_PROMPT.md)（也可在控制台「Agent 平台接入」弹窗里点击 **「复制提示词」**）。
 
 > **提示**：即使电脑没有安装 Python，控制台的**直接对话**功能仍可独立运行；安装 [Python 3.10+](https://www.python.org/downloads/) 后即可解锁自动发现与 MCP 多 Agent 协作。
 

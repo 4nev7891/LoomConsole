@@ -433,11 +433,14 @@ def notify_console_dispatch(
             DETACHED_PROCESS = 0x00000008
             CREATE_NEW_PROCESS_GROUP = 0x00000200
             creationflags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        child_env = dict(os.environ)
+        child_env["LOOMC_DATA"] = os.path.abspath(target_data)
         subprocess.Popen(
             [exe, "--tab=jobs", f"--job={job_id}"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=child_env,
             creationflags=creationflags,
             close_fds=True,
         )

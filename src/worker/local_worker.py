@@ -247,6 +247,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     reasoning_parts: List[str] = []
     usage: Dict[str, Any] = {}
     timings: Dict[str, Any] = {}
+    finish_reason: Optional[str] = None
     cancelled = False
 
     include_stream_opts = use_stream
@@ -265,7 +266,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             with opener.open(req, timeout=args.timeout) as resp:
                 if not use_stream:
                     data = json.loads(resp.read().decode("utf-8"))
-                    msg = (data.get("choices") or [{}])[0].get("message") or {}
+                    choices = data.get("choices") or [{}]
+                    msg = choices[0].get("message") or {}
+                    if choices and isinstance(choices[0], dict) and choices[0].get("finish_reason"):
+                        finish_reason = str(choices[0]["finish_reason"])
                     c = msg.get("content") or ""
                     if isinstance(c, list):
                         c = "".join(p.get("text", "") for p in c if isinstance(p, dict))
@@ -296,6 +300,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                             timings = chunk["timings"]
                         choices = chunk.get("choices") or []
                         if choices:
+                            fr = (choices[0] or {}).get("finish_reason")
+                            if fr:
+                                finish_reason = str(fr)
                             delta = (choices[0] or {}).get("delta") or {}
                             r_part = delta.get("reasoning_content") or delta.get("reasoning")
                             c_part = delta.get("content")
@@ -359,6 +366,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "stage": args.stage,
         "reasoning_effort": args.reasoning_effort,
         "status": status,
+        "finish_reason": finish_reason,
         "receipt": receipt,
         "timings": timings,
     }

@@ -91,6 +91,21 @@ class WorkerBusTest(unittest.TestCase):
             self.assertEqual(data["job_id"], "J-3")
             self.assertEqual(data["tab"], "jobs")
 
+    def test_notify_console_dispatch_passes_loomc_data_env(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_exe = os.path.join(td, "LoomC.exe")
+            with open(fake_exe, "wb") as fh:
+                fh.write(b"MZ")
+            with mock.patch.dict(os.environ, {"LOCAL_AI_CONSOLE_NO_AUTO_OPEN": ""}):
+                with mock.patch("worker_bus._is_console_running_windows", return_value=False):
+                    with mock.patch("worker_bus.subprocess.Popen") as popen_mock:
+                        res = wb.notify_console_dispatch("J-9", data_dir=td, console_exe=fake_exe)
+            self.assertTrue(res["triggered"])
+            self.assertEqual(res["mode"], "launched")
+            popen_mock.assert_called_once()
+            kwargs = popen_mock.call_args.kwargs
+            self.assertEqual(kwargs["env"]["LOOMC_DATA"], os.path.abspath(td))
+
     def test_job_recorder_and_verify(self):
         with tempfile.TemporaryDirectory() as td:
             rec = wb.JobRecorder(live_dir=td, caller="codex", project="demo", title="单元测试")

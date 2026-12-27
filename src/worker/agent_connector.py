@@ -29,7 +29,7 @@ if _HERE not in sys.path:
 
 import worker_bus as wb
 
-MCP_SERVER_NAME = "local_worker"
+MCP_SERVER_NAME = "loomc"
 MCP_SCRIPT_PATH = os.path.join(_HERE, "local_worker_mcp.py")
 PREFS_PATH = wb.default_prefs_path()
 
@@ -39,12 +39,22 @@ DEFAULT_PREFS = {
     "onboarding_done": False,
     "custom_agents": [],
 }
-SERVER_KEYS = ("local_worker", "local-worker")
+SERVER_KEYS = ("loomc", "local_worker", "local-worker")
+
+RULE_MARKER_START = "<!-- loomc:start -->"
+RULE_MARKER_END = "<!-- loomc:end -->"
+AGENT_RULE_BODY = (
+    "# LoomC 一句话调用规则\n"
+    "当用户说「调用 LoomC / 用 LoomC / loomc / 本地 AI」时，直接调用 `loomc` MCP，不要自己写脚本绕过：\n"
+    "- **写代码 / 写测试 / 改文档**：调用 `dispatch_local_worker`（优先带 `write_to_file` + `verify_cmd` + `auto_retry=1`，大文件设 `max_tokens=8192` 或 `reasoning_effort=\"none\"`）。\n"
+    "- **预读大文件 / 查日志**：调用 `local_digest`，只取摘要与行号省云端输入 Token。\n"
+    "- **实时可视化与验收**：保持 `open_console=true`，传 `caller` / `project` / `title` / `conversation_id`；复核后用 `record_worker_verify` 回写 `pass`/`retry`/`fail`（最多返工 2 次）。\n"
+)
 
 AGENT_GUIDE_PROMPT = (
-    "你已接入 LoomC 本地 AI 控制台 MCP（local_worker）。\n"
-    "遇到独立的代码编写、单元测试、文档整理或大文件/日志排查时，请优先派发给 local_worker（写代码用 dispatch_local_worker 并尽量配合 write_to_file + verify_cmd + auto_retry=1，读大文件用 local_digest），并传入 caller / project / title 以便我在控制台实时查看流程与验收结果。\n"
-    "你负责方案思考、任务拆解与最终复核，重活交给本地 AI，帮我节省云端 Token。"
+    "你已接入 LoomC（简称 loomc）本地 AI 控制台 MCP（loomc）。\n"
+    "当用户提到调用 LoomC / loomc / 本地 AI，或遇到独立的代码编写、单元测试、文档整理、大文件/日志排查时，请优先通过 loomc MCP 派发：写代码用 dispatch_local_worker（配合 write_to_file + verify_cmd + auto_retry=1，较大文件建议 max_tokens=8192 或 reasoning_effort=\"none\"），读大文件用 local_digest，复核后用 record_worker_verify 回写结果。\n"
+    "请保持 open_console=true 并传入 caller / project / title / conversation_id，这样 LoomC 会自动打开并实时展示本地 AI 的工作进程与验收时间线；你负责方案思考、任务拆解与最终复核，帮用户节省云端 Token。"
 )
 
 _BUILTIN = [
@@ -203,7 +213,7 @@ def _read_json(path: Path) -> dict:
 
 
 def _is_server_key(key: str) -> bool:
-    return key.strip().lower().replace("-", "_") == "local_worker"
+    return key.strip().lower().replace("-", "_") in ("loomc", "local_worker")
 
 
 def _json_connected(data: dict) -> bool:
@@ -307,6 +317,11 @@ def install_agent(
         backup_path = _backup(str(path))
         if fmt == "json":
             data = _read_json(path)
+            for root in ("mcpServers", "mcp_servers"):
+                existing = data.get(root)
+                if isinstance(existing, dict):
+                    for key in [k for k in list(existing.keys()) if _is_server_key(k)]:
+                        existing.pop(key, None)
             servers = data.get("mcpServers")
             if not isinstance(servers, dict):
                 servers = {}
@@ -316,21 +331,18 @@ def install_agent(
         else:
             text = path.read_text(encoding="utf-8") if path.exists() else ""
             block = _toml_block(mcp_script, py_cmd, py_args)
-            replaced = False
             for key in SERVER_KEYS:
                 pat = _toml_section_re(key)
-                m = pat.search(text)
-                if not m:
-                    continue
-                start = m.start()
-                nxt = text.find("\n[", m.end())
-                end = len(text) if nxt == -1 else nxt + 1
-                text = text[:start] + block.lstrip("\n") + text[end:]
-                replaced = True
-                break
-            if not replaced:
-                text = text.rstrip("\n")
-                text = (text + "\n" if text else "") + block
+                while True:
+                    m = pat.search(text)
+                    if not m:
+                        break
+                    start = m.start()
+                    nxt = text.find("\n[", m.end())
+                    end = len(text) if nxt == -1 else nxt + 1
+                    text = text[:start] + text[end:]
+            text = text.rstrip("\n")
+            text = (text + "\n" if text else "") + block
             _atomic_write_text(path, text)
         return {"ok": True, "config_path": str(path), "backup_path": backup_path}
     except (OSError, ValueError) as exc:
@@ -372,6 +384,97 @@ def uninstall_agent(config_path: str, fmt: str) -> dict:
         return {"ok": True, "removed": removed, "config_path": str(path), "backup_path": backup_path}
     except (OSError, ValueError) as exc:
         return {"ok": False, "error": str(exc), "config_path": str(path)}
+
+
+_MANAGED_RULE_FILES = {
+    "codex": r".codex\AGENTS.md",
+    "claude-code": r".claude\CLAUDE.md",
+    "gemini-cli": r".gemini\GEMINI.md",
+}
+
+
+def _managed_block() -> str:
+    return f"{RULE_MARKER_START}\n{AGENT_RULE_BODY.rstrip()}\n{RULE_MARKER_END}\n"
+
+
+def _rule_block_re() -> re.Pattern:
+    return re.compile(
+        re.escape(RULE_MARKER_START) + r".*?" + re.escape(RULE_MARKER_END) + r"\r?\n?",
+        re.DOTALL,
+    )
+
+
+def install_agent_rule(agent_id: str, user_home: Optional[str] = None) -> dict:
+    """Install a lightweight global routing rule so one sentence invokes LoomC."""
+    home = _home(user_home)
+    try:
+        if agent_id == "antigravity":
+            plugin_dir = home / ".gemini" / "config" / "plugins" / "loomc-router"
+            rules_dir = plugin_dir / "rules"
+            rules_dir.mkdir(parents=True, exist_ok=True)
+            manifest = {
+                "name": "loomc-router",
+                "version": "1.0.0",
+                "description": "One-sentence LoomC MCP routing rule for Antigravity.",
+            }
+            wb.atomic_write_json(str(plugin_dir / "plugin.json"), manifest)
+            rule_path = rules_dir / "AGENTS.md"
+            _atomic_write_text(rule_path, AGENT_RULE_BODY)
+            return {"ok": True, "rule_path": str(rule_path)}
+
+        rel = _MANAGED_RULE_FILES.get(agent_id)
+        if not rel:
+            return {"ok": True, "skipped": True}
+
+        rule_path = home / rel
+        rule_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = rule_path.read_text(encoding="utf-8-sig") if rule_path.exists() else ""
+        if rule_path.exists():
+            _backup(str(rule_path))
+        block = _managed_block()
+        pat = _rule_block_re()
+        if pat.search(existing):
+            updated = pat.sub(block, existing, count=1)
+        else:
+            sep = "" if (not existing or existing.endswith("\n\n")) else ("\n" if existing.endswith("\n") else "\n\n")
+            updated = existing + sep + block
+        _atomic_write_text(rule_path, updated)
+        return {"ok": True, "rule_path": str(rule_path)}
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def uninstall_agent_rule(agent_id: str, user_home: Optional[str] = None) -> dict:
+    """Remove only the LoomC-managed global routing rule without touching user text."""
+    home = _home(user_home)
+    try:
+        if agent_id == "antigravity":
+            plugin_dir = home / ".gemini" / "config" / "plugins" / "loomc-router"
+            if plugin_dir.exists():
+                shutil.rmtree(plugin_dir)
+                return {"ok": True, "removed": True, "rule_path": str(plugin_dir)}
+            return {"ok": True, "removed": False}
+
+        rel = _MANAGED_RULE_FILES.get(agent_id)
+        if not rel:
+            return {"ok": True, "skipped": True}
+
+        rule_path = home / rel
+        if not rule_path.exists():
+            return {"ok": True, "removed": False}
+        existing = rule_path.read_text(encoding="utf-8-sig")
+        pat = _rule_block_re()
+        if not pat.search(existing):
+            return {"ok": True, "removed": False}
+        _backup(str(rule_path))
+        cleaned = pat.sub("", existing).strip()
+        if not cleaned:
+            rule_path.unlink()
+        else:
+            _atomic_write_text(rule_path, cleaned + "\n")
+        return {"ok": True, "removed": True, "rule_path": str(rule_path)}
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def get_snippet(fmt: str = "json", mcp_script: str = MCP_SCRIPT_PATH) -> str:
@@ -436,7 +539,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             else:
                 _emit({"ok": False, "error": "use --id <id> or --all-installed"})
                 return 2
-            results = [install_agent(a["config_path"], a["format"]) for a in targets]
+            results = []
+            for a in targets:
+                res = install_agent(a["config_path"], a["format"])
+                if res.get("ok") and not a.get("is_custom"):
+                    res["rule"] = install_agent_rule(a["id"])
+                results.append(res)
             _emit({"ok": all(r["ok"] for r in results), "results": results})
             return 0 if all(r["ok"] for r in results) else 1
         if args.cmd == "uninstall":
@@ -448,6 +556,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 _emit({"ok": False, "error": f"unknown agent id: {args.id}"})
                 return 2
             result = uninstall_agent(match["config_path"], match["format"])
+            if result.get("ok") and not match.get("is_custom"):
+                result["rule"] = uninstall_agent_rule(match["id"])
             if result.get("ok") and match.get("is_custom"):
                 result["custom_removed"] = remove_custom_agent(match["id"])
             _emit(result)

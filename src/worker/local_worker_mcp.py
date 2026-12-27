@@ -40,11 +40,14 @@ DEFAULT_PROTOCOL = "2025-03-26"
 TOOL_TIMEOUT_SEC = 1800
 
 MCP_INSTRUCTIONS = (
-    "You have a local AI worker connected to LoomC (zero cloud token cost, live visual timeline).\n"
+    "You have a local AI worker connected to LoomC (also called `loomc`, zero cloud token cost, live visual timeline).\n"
+    "When the user asks to call/use `LoomC` / `loomc` / local AI, ALWAYS use these `loomc` MCP tools instead of writing custom scripts.\n"
     "1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` "
-    "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns).\n"
+    "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns). "
+    "For larger code/test files, prefer `max_tokens: 8192` or `reasoning_effort: \"none\"` to avoid hitting the thinking budget.\n"
     "2. Pre-read large files or logs via `local_digest` to save cloud input tokens.\n"
-    "3. Always pass `caller` (your agent name), `project`, `title`, and `conversation_id` so the user can watch live progress.\n"
+    "3. Keep `open_console: true` (default) and ALWAYS pass `caller` (your agent name), `project`, `title`, and `conversation_id` "
+    "so LoomC opens automatically and streams live progress to the user.\n"
     "4. Record review outcomes via `record_worker_verify` (pass/retry/fail, max 2 retries)."
 )
 
@@ -129,17 +132,20 @@ def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, st
     return (False, f"backend not ready after {timeout}s")
 
 
-def extract_code_block(text: str) -> str:
+def extract_code_block_checked(text: str) -> Tuple[str, bool]:
+    """Extract the longest fenced code block; return (code, unclosed_fence)."""
     if not text:
-        return ""
+        return "", False
     blocks: List[str] = []
     lines = text.split("\n")
     in_block = False
+    saw_fence = False
     current: List[str] = []
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("```") and not in_block:
             in_block = True
+            saw_fence = True
             current = []
         elif stripped.startswith("```") and in_block:
             in_block = False
@@ -147,13 +153,20 @@ def extract_code_block(text: str) -> str:
         elif in_block:
             current.append(line)
     if blocks:
-        return max(blocks, key=len)
+        return max(blocks, key=len), False
+    if saw_fence and in_block:
+        return "\n".join(current).rstrip(), True
     result_lines: List[str] = []
     for line in lines:
         if line.strip().startswith("STATUS:"):
             break
         result_lines.append(line)
-    return "\n".join(result_lines).rstrip()
+    return "\n".join(result_lines).rstrip(), False
+
+
+def extract_code_block(text: str) -> str:
+    code, _ = extract_code_block_checked(text)
+    return code
 
 
 def summarize_token_savings(live_dir: str) -> dict:
@@ -191,7 +204,7 @@ def summarize_token_savings(live_dir: str) -> dict:
 TOOLS: List[Dict[str, Any]] = [
     {
         "name": "dispatch_local_worker",
-        "description": "Delegate bounded code/test/doc work to local AI (saves cloud output tokens) with live console visualization. Prefer write_to_file+verify_cmd+auto_retry:1 to return only a compact receipt.",
+        "description": "Dispatch bounded code/test/doc work to LoomC (loomc) local AI (saves cloud output tokens) and automatically open the live LoomC console timeline. Prefer write_to_file+verify_cmd+auto_retry:1 to return only a compact receipt.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -222,7 +235,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "local_digest",
-        "description": "Read large files/logs locally and return a compact summary with line numbers (saves cloud input tokens).",
+        "description": "Use LoomC (loomc) local AI to pre-read large files/logs and return a compact summary with line numbers (saves cloud input tokens) while showing progress in the LoomC console.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -244,7 +257,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "record_worker_verify",
-        "description": "Record pass/retry/fail verification onto the live console job timeline (max 2 retries).",
+        "description": "Record pass/retry/fail verification onto the live LoomC (loomc) console job timeline (max 2 retries).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -258,7 +271,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "local_worker_status",
-        "description": "Check local AI backend health, available models, recent jobs, and cumulative token savings.",
+        "description": "Check LoomC (loomc) local AI backend health, available models, recent jobs, and cumulative token savings.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -270,7 +283,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "manage_worktree",
-        "description": "Isolate parallel agent edits in Git worktrees (create/list/diff/remove; only deletes agent/* branches).",
+        "description": "Isolate parallel agent edits in Git worktrees for LoomC (loomc) workflows (create/list/diff/remove; only deletes agent/* branches).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -373,6 +386,12 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
     live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
 
+    if args.get("open_console", True) is not False:
+        try:
+            wb.notify_console_dispatch("", data_dir=wb.resolve_data_dir())
+        except Exception:
+            pass
+
     if args.get("auto_start", True):
         ready, reason = ensure_backend_ready(cfg)
         if not ready:
@@ -414,13 +433,30 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                     "error": stderr_text[-1200:],
                 }, ensure_ascii=False)
 
+        code, unclosed_fence = extract_code_block_checked(content)
+        truncated = unclosed_fence or (str(metrics.get("finish_reason") or "").lower() == "length")
+
+        if write_to_file and rc == 0 and truncated:
+            passed = False
+            verify_tail = "Output truncated before closing code fence (hit max_tokens); keep output concise or raise max_tokens"
+            if attempt < auto_retry:
+                retries_used += 1
+                if job_id:
+                    try:
+                        wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: truncated output")
+                    except Exception:
+                        pass
+                current_task = task + "\n\n--- OUTPUT TRUNCATED ---\n" + verify_tail
+                continue
+            break
+
         safe_to_write = (
             bool(write_to_file)
             and rc == 0
+            and not truncated
             and worker_status not in ("BLOCKED", "NEED_INPUT", "ERROR")
         )
         if safe_to_write:
-            code = extract_code_block(content)
             if code.strip():
                 target = os.path.abspath(os.path.expanduser(write_to_file))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -507,6 +543,11 @@ def _tool_local_digest(args: Dict[str, Any]) -> str:
         raise ValueError("question is required")
 
     cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
+    if args.get("open_console", True) is not False:
+        try:
+            wb.notify_console_dispatch("", data_dir=wb.resolve_data_dir())
+        except Exception:
+            pass
     if args.get("auto_start", True):
         ready, reason = ensure_backend_ready(cfg)
         if not ready:
@@ -626,7 +667,7 @@ def _get_prompt(name: str, arguments: Dict[str, Any]) -> dict:
         target = str(arguments.get("target_file") or "")
         verify = str(arguments.get("verify_cmd") or "")
         text = (
-            f"请调用 local_worker.dispatch_local_worker 完成以下工作单：\n"
+            f"请调用 loomc.dispatch_local_worker 完成以下工作单：\n"
             f"- 目标：{goal}\n"
             f"- 输出文件：{target or '直接返回'}\n"
             f"- 自检命令：{verify or '按验收标准自检'}\n"
@@ -637,7 +678,7 @@ def _get_prompt(name: str, arguments: Dict[str, Any]) -> dict:
         files = str(arguments.get("files") or "")
         question = str(arguments.get("question") or "")
         text = (
-            f"请先调用 local_worker.local_digest 在本地预读这些文件，避免消耗云端输入 Token：\n"
+            f"请先调用 loomc.local_digest 在本地预读这些文件，避免消耗云端输入 Token：\n"
             f"- 文件：{files}\n"
             f"- 问题：{question}"
         )

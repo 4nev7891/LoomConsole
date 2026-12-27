@@ -111,6 +111,38 @@ class LocalWorkerMcpTest(unittest.TestCase):
             self.assertTrue(parsed["verify_passed"])
             self.assertEqual(parsed["retries_used"], 1)
 
+    def test_all_tool_descriptions_mention_loomc(self):
+        self.assertIn("loomc", mcp.MCP_INSTRUCTIONS.lower())
+        for tool in mcp.TOOLS:
+            self.assertIn("loomc", tool["description"].lower(), f"missing loomc in {tool['name']}")
+
+    def test_extract_code_block_unclosed_fence_and_truncation_guard(self):
+        code, unclosed = mcp.extract_code_block_checked("```python\nx = 1\n")
+        self.assertEqual(code, "x = 1")
+        self.assertTrue(unclosed)
+        self.assertEqual(mcp.extract_code_block("```python\nx = 1\n"), "x = 1")
+
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "keep.py")
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write("SAFE = True\n")
+
+            with mock.patch("local_worker_mcp.ensure_backend_ready", return_value=(True, "ok")):
+                with mock.patch(
+                    "local_worker_mcp._run_local_worker",
+                    return_value=(0, "```python\nBROKEN = 1\n", "", {"job_id": "J-trunc", "status": None, "finish_reason": "length"}),
+                ):
+                    raw = mcp._tool_dispatch_local_worker({
+                        "task": "write module",
+                        "write_to_file": target,
+                        "open_console": False,
+                    })
+            parsed = json.loads(raw)
+            self.assertFalse(parsed["verify_passed"])
+            self.assertEqual(parsed["written_file"], "")
+            with open(target, "r", encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "SAFE = True\n")
+
 
 if __name__ == "__main__":
     unittest.main()
