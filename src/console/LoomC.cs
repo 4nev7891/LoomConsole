@@ -303,6 +303,12 @@ namespace LoomC
             base.Dispose(disposing);
         }
 
+        private const int MaxThinkHeight = 220;
+        private const int MaxToolsHeight = 200;
+
+        public RichTextBox ThinkBox { get { return _thinkBox; } }
+        public RichTextBox ToolsBox { get { return _toolsBox; } }
+
         public void SetUsageVisible(bool visible) { _showUsage = visible; if (Msg.Role == "assistant") { RefreshFooter(); LayoutFooterControls(); } }
 
         private Tuple<string, string, List<UsageRow>> BuildUsageData()
@@ -570,7 +576,11 @@ namespace LoomC
                         _thinkCard.Location = new Point(contentX, y);
                         _thinkCard.Width = contentW;
                         _thinkBox.Location = new Point(10, 7);
-                        int th = MeasureRichHeight(_thinkBox, contentW - 20);
+                        int rawTh = MeasureRichHeight(_thinkBox, contentW - 20);
+                        bool needThinkScroll = rawTh > MaxThinkHeight;
+                        RichTextBoxScrollBars wantSb = needThinkScroll ? RichTextBoxScrollBars.Vertical : RichTextBoxScrollBars.None;
+                        if (_thinkBox.ScrollBars != wantSb) _thinkBox.ScrollBars = wantSb;
+                        int th = needThinkScroll ? MaxThinkHeight : rawTh;
                         _thinkBox.Size = new Size(contentW - 20, th);
                         _thinkCard.Height = th + 14;
                         y += _thinkCard.Height + 8;
@@ -585,7 +595,11 @@ namespace LoomC
                         _toolsCard.Location = new Point(contentX, y);
                         _toolsCard.Width = contentW;
                         _toolsBox.Location = new Point(10, 7);
-                        int tth = MeasureRichHeight(_toolsBox, contentW - 20);
+                        int rawTth = MeasureRichHeight(_toolsBox, contentW - 20);
+                        bool needToolScroll = rawTth > MaxToolsHeight;
+                        RichTextBoxScrollBars wantTsb = needToolScroll ? RichTextBoxScrollBars.Vertical : RichTextBoxScrollBars.None;
+                        if (_toolsBox.ScrollBars != wantTsb) _toolsBox.ScrollBars = wantTsb;
+                        int tth = needToolScroll ? MaxToolsHeight : rawTth;
                         _toolsBox.Size = new Size(contentW - 20, tth);
                         _toolsCard.Height = tth + 14;
                         y += _toolsCard.Height + 8;
@@ -602,7 +616,7 @@ namespace LoomC
         }
     }
 
-    class MainForm : Form
+    class MainForm : Form, IMessageFilter
     {
         private BackendProfile _backend;
         private string _liveJobsDir;
@@ -758,6 +772,73 @@ namespace LoomC
             _pollTimer.Tick += async delegate { await PollStatusAsync(); };
             SetupJobsWatcher();
             SetupFocusWatcher();
+            Application.AddMessageFilter(this);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { Application.RemoveMessageFilter(this); } catch { }
+            }
+            base.Dispose(disposing);
+        }
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            const int WM_MOUSEWHEEL = 0x020A;
+            if (m.Msg != WM_MOUSEWHEEL || IsDisposed || !Visible) return false;
+            if (Form.ActiveForm != this) return false;
+
+            Point pt = Cursor.Position;
+            if (!Bounds.Contains(pt)) return false;
+
+            int delta = (short)((long)m.WParam >> 16);
+            if (delta == 0) return false;
+
+            // Let multiline input box scroll itself when it actually has a vertical scrollbar
+            if (_inputBox != null && _inputBox.Visible && _inputBox.ScrollBars == ScrollBars.Vertical)
+            {
+                if (_inputBox.RectangleToScreen(_inputBox.ClientRectangle).Contains(pt)) return false;
+            }
+
+            // Inside main workspace sheet (including margins and edges!)
+            if (_sheetHost != null && _sheetHost.RectangleToScreen(_sheetHost.ClientRectangle).Contains(pt))
+            {
+                if (_viewingJobsTab && _agentWorkspace != null && _agentWorkspace.Visible)
+                {
+                    // If hovering directly over an internal scrollable box in job detail, let it scroll
+                    Control under = Control.FromHandle(m.HWnd);
+                    RichTextBox rtb = under as RichTextBox;
+                    if (rtb != null && rtb.ScrollBars != RichTextBoxScrollBars.None) return false;
+                    _agentWorkspace.HandleWheelFallback(pt, delta);
+                    return true;
+                }
+
+                if (!_viewingJobsTab && _chatFlow != null && _chatFlow.Visible)
+                {
+                    // Allow expanded ThinkBox / ToolsBox with vertical scrollbar to scroll internally
+                    foreach (Control c in _chatFlow.Controls)
+                    {
+                        MessageView mv = c as MessageView;
+                        if (mv == null) continue;
+                        if (mv.ThinkBox != null && mv.ThinkBox.Visible && mv.ThinkBox.ScrollBars == RichTextBoxScrollBars.Vertical &&
+                            mv.ThinkBox.RectangleToScreen(mv.ThinkBox.ClientRectangle).Contains(pt))
+                            return false;
+                        if (mv.ToolsBox != null && mv.ToolsBox.Visible && mv.ToolsBox.ScrollBars == RichTextBoxScrollBars.Vertical &&
+                            mv.ToolsBox.RectangleToScreen(mv.ToolsBox.ClientRectangle).Contains(pt))
+                            return false;
+                    }
+
+                    // Otherwise smoothly scroll _chatFlow regardless of which child/margin/edge is hovered
+                    int curY = -_chatFlow.AutoScrollPosition.Y;
+                    int step = (int)((delta / 120.0) * 72);
+                    int nextY = Math.Max(0, curY - step);
+                    _chatFlow.AutoScrollPosition = new Point(0, nextY);
+                    return true;
+                }
+            }
+            return false;
         }
 
         // ---- Unified Seamless Outer Shell (WM_NCCALCSIZE + WM_NCHITTEST + Win11 DWM) ----

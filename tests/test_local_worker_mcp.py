@@ -116,6 +116,20 @@ class LocalWorkerMcpTest(unittest.TestCase):
         for tool in mcp.TOOLS:
             self.assertIn("loomc", tool["description"].lower(), f"missing loomc in {tool['name']}")
 
+    def test_loomc_guide_and_dynamic_participation_level(self):
+        with tempfile.TemporaryDirectory() as td:
+            prefs = os.path.join(td, "console_prefs.json")
+            with open(prefs, "w", encoding="utf-8") as fh:
+                json.dump({"participation_level": "heavy"}, fh)
+            with mock.patch.dict(os.environ, {"LOOMC_DATA": td}):
+                resp = mcp.handle_rpc_message({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}})
+                self.assertIn("heavy", resp["result"]["instructions"])
+                raw = mcp._tool_loomc_guide({})
+                guide = json.loads(raw)
+                self.assertEqual(guide["participation_level"], "heavy")
+                self.assertTrue(len(guide["delegate_to_loomc"]) >= 2)
+                self.assertIn("write_code_or_tests", guide["quick_recipes"])
+
     def test_extract_code_block_unclosed_fence_and_truncation_guard(self):
         code, unclosed = mcp.extract_code_block_checked("```python\nx = 1\n")
         self.assertEqual(code, "x = 1")

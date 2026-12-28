@@ -1,12 +1,113 @@
 // Monochrome Settings Modal for LoomC (LoomConsole) (.NET Framework 4.x / C# 5.0).
 // Centralizes toggles, dispatch auto-open, backend management, and Agent MCP onboarding.
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace LoomC
 {
+    class ParticipationPicker : Control
+    {
+        private static readonly string[] Labels = new string[] { "轻量", "均衡", "深度" };
+        private static readonly string[] Values = new string[] { "light", "balanced", "heavy" };
+        private int _selected = 1;
+        private int _hover = -1;
+        public event Action<string> ValueChanged;
+
+        public string SelectedValue
+        {
+            get { return Values[_selected]; }
+            set
+            {
+                string v = (value ?? "balanced").Trim().ToLowerInvariant();
+                int idx = 1;
+                for (int i = 0; i < Values.Length; i++) if (Values[i] == v) { idx = i; break; }
+                if (_selected != idx) { _selected = idx; Invalidate(); }
+            }
+        }
+
+        public ParticipationPicker()
+        {
+            Size = new Size(138, 26);
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        private int HitIndex(int x)
+        {
+            int segW = Math.Max(1, Width / 3);
+            int idx = x / segW;
+            if (idx < 0) idx = 0;
+            if (idx > 2) idx = 2;
+            return idx;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int h = HitIndex(e.X);
+            if (_hover != h) { _hover = h; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) { if (_hover != -1) { _hover = -1; Invalidate(); } base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                int idx = HitIndex(e.X);
+                if (idx != _selected)
+                {
+                    _selected = idx;
+                    Invalidate();
+                    Action<string> cb = ValueChanged;
+                    if (cb != null) cb(Values[_selected]);
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Palette.FlatSurface);
+
+            RectangleF outer = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath op = Gfx.RoundRect(outer, 8f))
+            using (SolidBrush ob = new SolidBrush(Palette.Surface))
+            using (Pen pen = new Pen(Palette.Border, 1f))
+            {
+                g.FillPath(ob, op);
+                g.DrawPath(pen, op);
+            }
+
+            float segW = (Width - 4f) / 3f;
+            for (int i = 0; i < 3; i++)
+            {
+                RectangleF sr = new RectangleF(2f + i * segW, 2f, segW, Height - 4f);
+                bool sel = (i == _selected);
+                if (sel)
+                {
+                    using (GraphicsPath sp = Gfx.RoundRect(sr, 6f))
+                    using (SolidBrush sb = new SolidBrush(Palette.Primary))
+                        g.FillPath(sb, sp);
+                }
+                else if (i == _hover)
+                {
+                    using (GraphicsPath sp = Gfx.RoundRect(sr, 6f))
+                    using (SolidBrush sb = new SolidBrush(Palette.SurfaceHover))
+                        g.FillPath(sb, sp);
+                }
+                UiText.Draw(g, Labels[i], sel ? UiFonts.TinyBold : UiFonts.Tiny, sr,
+                    sel ? Color.White : Palette.Muted, StringAlignment.Center, StringAlignment.Center, false);
+            }
+        }
+    }
     class SettingsLinkRow : Control
     {
         public string Title { get; set; }
@@ -99,24 +200,25 @@ namespace LoomC
             AddSectionLabel("对话与协作", 22, y);
             y += 20;
 
-            RoundPanel sec1 = MakeSectionCard(22, y, 416, 176);
+            RoundPanel sec1 = MakeSectionCard(22, y, 416, 222);
             Controls.Add(sec1);
-            AddSwitchRow(sec1, 3, "工单协议", "", _prefs.WorkerMode, true, delegate(bool v)
+            AddParticipationRow(sec1, 3, true);
+            AddSwitchRow(sec1, 49, "工单协议", "", _prefs.WorkerMode, true, delegate(bool v)
             {
                 _prefs.WorkerMode = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 45, "先复述计划", "", _prefs.PlanFirst, true, delegate(bool v)
+            AddSwitchRow(sec1, 91, "先复述计划", "", _prefs.PlanFirst, true, delegate(bool v)
             {
                 _prefs.PlanFirst = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 87, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
+            AddSwitchRow(sec1, 133, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
             {
                 _prefs.AutoOpenOnDispatch = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 129, "Enter 直接发送", "Shift+Enter 换行", _prefs.EnterToSend, false, delegate(bool v)
+            AddSwitchRow(sec1, 175, "Enter 直接发送", "Shift+Enter 换行", _prefs.EnterToSend, false, delegate(bool v)
             {
                 _prefs.EnterToSend = v;
                 SaveAndNotify();
@@ -282,6 +384,65 @@ namespace LoomC
                 line.Size = new Size(parent.Width - 32, 1);
                 parent.Controls.Add(line);
             }
+        }
+
+        private void AddParticipationRow(RoundPanel parent, int topY, bool divider)
+        {
+            CleanLabel t = new CleanLabel();
+            t.Text = "LoomC 参与度";
+            t.Font = UiFonts.SmallBold;
+            t.ForeColor = Palette.Ink;
+            t.Location = new Point(16, topY + 6);
+            t.Size = new Size(220, 17);
+            parent.Controls.Add(t);
+
+            CleanLabel s = new CleanLabel();
+            s.Text = "调节所有 Agent 派单给本地 AI 的积极度";
+            s.Font = UiFonts.Tiny;
+            s.ForeColor = Palette.Muted;
+            s.Location = new Point(16, topY + 23);
+            s.Size = new Size(240, 15);
+            parent.Controls.Add(s);
+
+            ParticipationPicker picker = new ParticipationPicker();
+            picker.Location = new Point(parent.Width - picker.Width - 16, topY + 9);
+            picker.SelectedValue = _prefs.ParticipationLevel;
+            picker.ValueChanged += delegate(string val)
+            {
+                _prefs.ParticipationLevel = val;
+                SaveAndNotify();
+                SyncAgentRulesBackground();
+            };
+            parent.Controls.Add(picker);
+
+            if (divider)
+            {
+                Panel line = new Panel();
+                line.BackColor = Palette.BorderSubtle;
+                line.Location = new Point(16, topY + 45);
+                line.Size = new Size(parent.Width - 32, 1);
+                parent.Controls.Add(line);
+            }
+        }
+
+        private static void SyncAgentRulesBackground()
+        {
+            Task.Run(delegate
+            {
+                try
+                {
+                    string pyExe, pyPrefix;
+                    AppPaths.ResolvePythonCommand(out pyExe, out pyPrefix);
+                    string script = Path.Combine(AppPaths.WorkerDir, "agent_connector.py");
+                    if (!File.Exists(script)) return;
+                    ProcessStartInfo psi = new ProcessStartInfo(pyExe, pyPrefix + " \"" + script + "\" sync-rules");
+                    psi.CreateNoWindow = true;
+                    psi.UseShellExecute = false;
+                    psi.WindowStyle = ProcessWindowStyle.Hidden;
+                    using (Process p = Process.Start(psi)) { if (p != null) p.WaitForExit(8000); }
+                }
+                catch { }
+            });
         }
 
         private void SaveAndNotify()

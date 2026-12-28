@@ -32,10 +32,66 @@ namespace LoomC
 
         static AgentToolRegistry()
         {
-            _httpClient = new HttpClient();
-            _httpClient.Timeout = TimeSpan.FromSeconds(10);
+            var handler = new HttpClientHandler();
+            try { handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate; } catch { }
+            _httpClient = new HttpClient(handler);
+            _httpClient.Timeout = TimeSpan.FromSeconds(12);
             _httpClient.DefaultRequestHeaders.Add("User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+            _httpClient.DefaultRequestHeaders.Add("Accept-Charset", "utf-8, gbk;q=0.8, *;q=0.5");
+        }
+
+        private static string DecodeBytesSmart(byte[] data, int count, string headerCharset)
+        {
+            if (data == null || count <= 0) return "";
+            string cs = (headerCharset ?? "").Trim().Trim('"', '\'').ToLowerInvariant();
+            if (string.IsNullOrEmpty(cs))
+            {
+                int headLen = Math.Min(count, 4096);
+                string asciiHead = Encoding.ASCII.GetString(data, 0, headLen);
+                Match m = Regex.Match(asciiHead, @"charset\s*=\s*[""']?([a-zA-Z0-9_\-]+)", RegexOptions.IgnoreCase);
+                if (m.Success) cs = m.Groups[1].Value.Trim().ToLowerInvariant();
+            }
+            if (!string.IsNullOrEmpty(cs) && cs != "utf-8" && cs != "utf8")
+            {
+                try
+                {
+                    if (cs == "gb2312" || cs == "gbk" || cs == "gb18030")
+                        return Encoding.GetEncoding(936).GetString(data, 0, count);
+                    return Encoding.GetEncoding(cs).GetString(data, 0, count);
+                }
+                catch { }
+            }
+            try
+            {
+                return new UTF8Encoding(false, true).GetString(data, 0, count);
+            }
+            catch
+            {
+                try { return Encoding.GetEncoding(936).GetString(data, 0, count); }
+                catch { return Encoding.UTF8.GetString(data, 0, count); }
+            }
+        }
+
+        private static async Task<string> ReadResponseTextSmartAsync(HttpResponseMessage response, int maxBytes, CancellationToken ct)
+        {
+            string charset = (response.Content.Headers.ContentType != null) ? response.Content.Headers.ContentType.CharSet : "";
+            using (Stream stream = await response.Content.ReadAsStreamAsync())
+            using (MemoryStream ms = new MemoryStream())
+            {
+                byte[] chunk = new byte[16384];
+                int total = 0;
+                while (total < maxBytes)
+                {
+                    int toRead = Math.Min(chunk.Length, maxBytes - total);
+                    int n = await stream.ReadAsync(chunk, 0, toRead, ct);
+                    if (n <= 0) break;
+                    ms.Write(chunk, 0, n);
+                    total += n;
+                }
+                byte[] all = ms.ToArray();
+                return DecodeBytesSmart(all, all.Length, charset);
+            }
         }
 
         public static List<Dictionary<string, object>> GetToolSchemas(bool webEnabled, bool computerEnabled)
@@ -262,10 +318,10 @@ namespace LoomC
                 switch (name)
                 {
                     case "web_search":
-                        output = await WebSearchAsync(args, ct);
+                        output = await WebSearchAsync(args, ct).ConfigureAwait(false);
                         break;
                     case "web_fetch":
-                        output = await WebFetchAsync(args, ct);
+                        output = await WebFetchAsync(args, ct).ConfigureAwait(false);
                         break;
                     case "read_file":
                         output = ReadFile(args);
@@ -283,7 +339,7 @@ namespace LoomC
                         output = WriteFile(args);
                         break;
                     case "run_command":
-                        output = await RunCommandAsync(args, ct);
+                        output = await RunCommandAsync(args, ct).ConfigureAwait(false);
                         break;
                     case "open_target":
                         output = OpenTarget(args);
@@ -328,7 +384,11 @@ namespace LoomC
             try
             {
                 string url = "https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query);
-                string html = await _httpClient.GetStringAsync(url);
+                string html;
+                using (var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+                {
+                    html = await ReadResponseTextSmartAsync(resp, 512 * 1024, ct);
+                }
 
                 var results = new List<string>();
                 var titleLinkRegex = new Regex(@"<a[^>]+class=""result__a""[^>]+href=""([^""]+)""[^>]*>(.*?)</a>", RegexOptions.Singleline);
@@ -339,12 +399,12 @@ namespace LoomC
 
                 for (int i = 0; i < Math.Min(titleMatches.Count, maxResults); i++)
                 {
-                    string link = titleMatches[i].Groups[1].Value;
-                    string title = Regex.Replace(titleMatches[i].Groups[2].Value, @"<[^>]+>", "").Trim();
+                    string link = WebUtility.HtmlDecode(titleMatches[i].Groups[1].Value);
+                    string title = WebUtility.HtmlDecode(Regex.Replace(titleMatches[i].Groups[2].Value, @"<[^>]+>", "")).Trim();
                     string snippet = "";
                     if (i < snippetMatches.Count)
                     {
-                        snippet = Regex.Replace(snippetMatches[i].Groups[1].Value, @"<[^>]+>", "").Trim();
+                        snippet = WebUtility.HtmlDecode(Regex.Replace(snippetMatches[i].Groups[1].Value, @"<[^>]+>", "")).Trim();
                     }
                     results.Add(string.Format("{0}. {1}\n   链接: {2}\n   摘要: {3}", i + 1, title, link, snippet));
                 }
@@ -380,11 +440,11 @@ namespace LoomC
 
             try
             {
-                var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-                var stream = await response.Content.ReadAsStreamAsync();
-                var buffer = new byte[512 * 1024];
-                int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, ct);
-                string html = Encoding.UTF8.GetString(buffer, 0, bytesRead);
+                string html;
+                using (var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+                {
+                    html = await ReadResponseTextSmartAsync(response, 512 * 1024, ct);
+                }
 
                 html = Regex.Replace(html, @"<script[^>]*>[\s\S]*?</script>", "", RegexOptions.IgnoreCase);
                 html = Regex.Replace(html, @"<style[^>]*>[\s\S]*?</style>", "", RegexOptions.IgnoreCase);
@@ -418,7 +478,9 @@ namespace LoomC
 
             try
             {
-                var lines = File.ReadAllLines(path, Encoding.UTF8);
+                byte[] rawBytes = File.ReadAllBytes(path);
+                string textAll = DecodeBytesSmart(rawBytes, rawBytes.Length, "");
+                string[] lines = textAll.Replace("\r\n", "\n").Split('\n');
                 var sb = new StringBuilder();
                 int charCount = 0;
                 const int maxChars = 16000;
@@ -649,60 +711,78 @@ namespace LoomC
                 return "错误: command 参数为空";
             }
 
-            try
+            return await Task.Run(delegate
             {
-                var psi = new ProcessStartInfo();
-                psi.FileName = "powershell.exe";
-                psi.Arguments = "-NoProfile -Command " + command;
-                psi.CreateNoWindow = true;
-                psi.UseShellExecute = false;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                if (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd))
+                try
                 {
-                    psi.WorkingDirectory = cwd;
-                }
+                    // Force UTF-8 output and suppress CLIXML progress noise
+                    string wrappedCmd = "$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + command;
+                    string encodedCmd = Convert.ToBase64String(Encoding.Unicode.GetBytes(wrappedCmd));
 
-                var process = new Process();
-                process.StartInfo = psi;
-                process.Start();
+                    var psi = new ProcessStartInfo();
+                    psi.FileName = "powershell.exe";
+                    psi.Arguments = "-NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand " + encodedCmd;
+                    psi.CreateNoWindow = true;
+                    psi.UseShellExecute = false;
+                    psi.RedirectStandardInput = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    psi.StandardOutputEncoding = Encoding.UTF8;
+                    psi.StandardErrorEncoding = Encoding.UTF8;
+                    if (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd))
+                    {
+                        psi.WorkingDirectory = cwd;
+                    }
 
-                var stdoutTask = process.StandardOutput.ReadToEndAsync();
-                var stderrTask = process.StandardError.ReadToEndAsync();
+                    StringBuilder outSb = new StringBuilder();
+                    StringBuilder errSb = new StringBuilder();
+                    object ioLock = new object();
 
-                var completed = await Task.WhenAny(
-                    Task.WhenAll(stdoutTask, stderrTask),
-                    Task.Delay(timeoutSec * 1000, ct));
+                    using (var process = new Process())
+                    {
+                        process.StartInfo = psi;
+                        process.OutputDataReceived += delegate(object s, DataReceivedEventArgs ev)
+                        {
+                            if (ev.Data != null) lock (ioLock) { if (outSb.Length < 14000) outSb.AppendLine(ev.Data); }
+                        };
+                        process.ErrorDataReceived += delegate(object s, DataReceivedEventArgs ev)
+                        {
+                            if (ev.Data != null) lock (ioLock) { if (errSb.Length < 6000) errSb.AppendLine(ev.Data); }
+                        };
+                        process.Start();
+                        try { process.StandardInput.Close(); } catch { }
+                        process.BeginOutputReadLine();
+                        process.BeginErrorReadLine();
 
-                string output;
-                if (completed == stdoutTask || process.HasExited)
-                {
-                    string stdout = await stdoutTask;
-                    string stderr = await stderrTask;
-                    output = stdout;
+                        bool exited = process.WaitForExit(timeoutSec * 1000);
+                        if (!exited)
+                        {
+                            try { if (!process.HasExited) process.Kill(); } catch { }
+                            return "错误: 命令超时 (" + timeoutSec + "秒)";
+                        }
+                        process.WaitForExit();
+                    }
+
+                    string output = outSb.ToString().TrimEnd();
+                    string stderr = errSb.ToString().TrimEnd();
                     if (!string.IsNullOrEmpty(stderr))
                     {
-                        output += "\n[STDERR]\n" + stderr;
+                        output = string.IsNullOrEmpty(output) ? ("[STDERR]\n" + stderr) : (output + "\n[STDERR]\n" + stderr);
                     }
-                }
-                else
-                {
-                    try { process.Kill(); } catch { }
-                    return "错误: 命令超时 (" + timeoutSec + "秒)";
-                }
 
-                const int maxOutput = 12000;
-                if (output.Length > maxOutput)
-                {
-                    output = output.Substring(0, maxOutput) + "\n... (输出截断)";
-                }
+                    const int maxOutput = 12000;
+                    if (output.Length > maxOutput)
+                    {
+                        output = output.Substring(0, maxOutput) + "\n... (输出截断)";
+                    }
 
-                return string.IsNullOrEmpty(output) ? "(无输出)" : output;
-            }
-            catch (Exception ex)
-            {
-                return "错误: 命令执行失败 - " + ex.Message;
-            }
+                    return string.IsNullOrEmpty(output) ? "(无输出)" : output;
+                }
+                catch (Exception ex)
+                {
+                    return "错误: 命令执行失败 - " + ex.Message;
+                }
+            }, ct).ConfigureAwait(false);
         }
 
         private static string OpenTarget(Dictionary<string, object> args)

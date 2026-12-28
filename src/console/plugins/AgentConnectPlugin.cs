@@ -25,6 +25,7 @@ namespace LoomC
         public bool OnboardingDone;
         public bool WebSearchEnabled;
         public bool ComputerUseEnabled;
+        public string ParticipationLevel;
 
         public ConsolePrefs()
         {
@@ -38,6 +39,7 @@ namespace LoomC
             OnboardingDone = false;
             WebSearchEnabled = false;
             ComputerUseEnabled = false;
+            ParticipationLevel = "balanced";
         }
 
         private static JavaScriptSerializer MakeJson()
@@ -76,6 +78,11 @@ namespace LoomC
                 p.OnboardingDone = GetBool(d, "onboarding_done", false);
                 p.WebSearchEnabled = GetBool(d, "web_search_enabled", false);
                 p.ComputerUseEnabled = GetBool(d, "computer_use_enabled", false);
+                if (d.ContainsKey("participation_level") && d["participation_level"] != null)
+                {
+                    string pl = d["participation_level"].ToString().Trim().ToLowerInvariant();
+                    if (pl == "light" || pl == "balanced" || pl == "heavy") p.ParticipationLevel = pl;
+                }
 
                 if (d.ContainsKey("reasoning_effort_index") && d["reasoning_effort_index"] != null)
                 {
@@ -116,6 +123,7 @@ namespace LoomC
                 d["onboarding_done"] = p.OnboardingDone;
                 d["web_search_enabled"] = p.WebSearchEnabled;
                 d["computer_use_enabled"] = p.ComputerUseEnabled;
+                d["participation_level"] = string.IsNullOrEmpty(p.ParticipationLevel) ? "balanced" : p.ParticipationLevel;
                 if (!d.ContainsKey("custom_agents")) d["custom_agents"] = new object[0];
                 AppPaths.AtomicWriteText(prefsPath, js.Serialize(d));
             }

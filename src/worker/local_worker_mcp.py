@@ -39,17 +39,79 @@ SERVER_INFO = {"name": "loomc", "version": "3.0.0"}
 DEFAULT_PROTOCOL = "2025-03-26"
 TOOL_TIMEOUT_SEC = 1800
 
-MCP_INSTRUCTIONS = (
-    "You have a local AI worker connected to LoomC (also called `loomc`, zero cloud token cost, live visual timeline).\n"
-    "When the user asks to call/use `LoomC` / `loomc` / local AI, ALWAYS use these `loomc` MCP tools instead of writing custom scripts.\n"
-    "1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` "
-    "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns). "
-    "For larger code/test files, prefer `max_tokens: 8192` or `reasoning_effort: \"none\"` to avoid hitting the thinking budget.\n"
-    "2. Pre-read large files or logs via `local_digest` to save cloud input tokens.\n"
-    "3. Keep `open_console: true` (default) and ALWAYS pass `caller` (your agent name), `project`, `title`, and `conversation_id` "
-    "so LoomC opens automatically and streams live progress to the user.\n"
-    "4. Record review outcomes via `record_worker_verify` (pass/retry/fail, max 2 retries)."
-)
+PARTICIPATION_POLICIES: Dict[str, Dict[str, Any]] = {
+    "light": {
+        "label": "轻量协助（仅显式指令）",
+        "summary": "Only delegate to LoomC when the user explicitly mentions LoomC / local AI, or for simple boilerplate / log digestion.",
+        "delegate_to_loomc": [
+            "User explicitly asks to use LoomC / local AI",
+            "Large log or source file pre-reading via local_digest",
+            "Isolated boilerplate, docstrings, or standalone unit tests",
+        ],
+        "keep_on_cloud": [
+            "Architecture, complex debugging, multi-file refactors, and final code review",
+        ],
+    },
+    "balanced": {
+        "label": "均衡分工（推荐）",
+        "summary": "Proactively delegate bounded implementation, unit tests, documentation, refactoring, and large-file digestion to LoomC while the cloud agent focuses on planning, architecture, and verification.",
+        "delegate_to_loomc": [
+            "Bounded module/function implementation and refactoring (dispatch_local_worker + write_to_file + verify_cmd + auto_retry=1)",
+            "Unit tests, mock fixtures, CLI wrappers, and documentation updates",
+            "Large file / log pre-reading (local_digest) before reading raw files into cloud context",
+        ],
+        "keep_on_cloud": [
+            "Task decomposition, architectural design, security review, and final acceptance verification (record_worker_verify)",
+        ],
+    },
+    "heavy": {
+        "label": "深度主工（最大化省 Token）",
+        "summary": "Maximize cloud token savings: delegate almost ALL coding, testing, refactoring, doc writing, and file/log reading to LoomC in parallel or staged work orders. The cloud agent acts strictly as architect and verifier.",
+        "delegate_to_loomc": [
+            "ALL bounded coding, feature implementation, bug fixes, test suites, scripts, and docs via dispatch_local_worker",
+            "ALL large-file / codebase / log reading via local_digest before opening files directly",
+            "Iterative self-fix loops using verify_cmd + auto_retry=1 (or 2)",
+        ],
+        "keep_on_cloud": [
+            "High-level planning, writing clear work orders, reviewing diffs/test outputs, and recording final pass/fail via record_worker_verify",
+        ],
+    },
+}
+
+
+def load_participation_level(data_dir: Optional[str] = None) -> str:
+    prefs_path = wb.default_prefs_path(data_dir)
+    try:
+        if os.path.isfile(prefs_path):
+            with open(prefs_path, "r", encoding="utf-8-sig") as fh:
+                prefs = json.load(fh)
+            if isinstance(prefs, dict):
+                lvl = str(prefs.get("participation_level") or "").strip().lower()
+                if lvl in PARTICIPATION_POLICIES:
+                    return lvl
+    except (OSError, ValueError):
+        pass
+    return "balanced"
+
+
+def build_mcp_instructions(level: Optional[str] = None) -> str:
+    lvl = level if level in PARTICIPATION_POLICIES else load_participation_level()
+    pol = PARTICIPATION_POLICIES[lvl]
+    return (
+        f"You have a local AI worker connected to LoomC (also called `loomc`, zero cloud token cost, live visual timeline).\n"
+        f"Current user-configured participation level: `{lvl}` ({pol['label']}). {pol['summary']}\n"
+        "When the user says '调用 LoomC' / 'use LoomC' / 'loomc' / 'local AI', ALWAYS use these `loomc` MCP tools instead of writing custom scripts (call `loomc_guide` anytime for the full division-of-labor wizard).\n"
+        "1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` "
+        "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns). "
+        "For larger code/test files, prefer `max_tokens: 8192` or `reasoning_effort: \"none\"` to avoid hitting the thinking budget.\n"
+        "2. Pre-read large files or logs via `local_digest` to save cloud input tokens.\n"
+        "3. Keep `open_console: true` (default) and ALWAYS pass `caller` (your agent name), `project`, `title`, and `conversation_id` "
+        "so LoomC opens automatically and streams live progress to the user.\n"
+        "4. Record review outcomes via `record_worker_verify` (pass/retry/fail, max 2 retries)."
+    )
+
+
+MCP_INSTRUCTIONS = build_mcp_instructions("balanced")
 
 PROMPTS: List[Dict[str, Any]] = [
     {
@@ -202,6 +264,16 @@ def summarize_token_savings(live_dir: str) -> dict:
 
 
 TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "loomc_guide",
+        "description": "Get LoomC (loomc) live collaboration wizard: user's current participation level (light/balanced/heavy), exact division-of-labor rules, recommended tool call recipes, and local backend status. Call this first whenever unsure how to split work with LoomC.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "backend": {"type": "string"},
+            },
+        },
+    },
     {
         "name": "dispatch_local_worker",
         "description": "Dispatch bounded code/test/doc work to LoomC (loomc) local AI (saves cloud output tokens) and automatically open the live LoomC console timeline. Prefer write_to_file+verify_cmd+auto_retry:1 to return only a compact receipt.",
@@ -686,7 +758,36 @@ def _get_prompt(name: str, arguments: Dict[str, Any]) -> dict:
     raise ValueError(f"unknown prompt: {name!r}")
 
 
+def _tool_loomc_guide(args: Dict[str, Any]) -> str:
+    lvl = load_participation_level()
+    pol = PARTICIPATION_POLICIES[lvl]
+    cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
+    base_url = str(cfg.get("base_url") or "").rstrip("/")
+    api_key = wb.load_api_key(cfg)
+    engine = str(cfg.get("engine") or "")
+    health = _probe_health(base_url, api_key=api_key, engine=engine) if base_url else None
+    return json.dumps({
+        "participation_level": lvl,
+        "participation_label": pol["label"],
+        "policy_summary": pol["summary"],
+        "delegate_to_loomc": pol["delegate_to_loomc"],
+        "keep_on_cloud": pol["keep_on_cloud"],
+        "quick_recipes": {
+            "write_code_or_tests": "dispatch_local_worker(task=..., write_to_file=..., verify_cmd=..., auto_retry=1, max_tokens=8192, open_console=True, caller=..., project=..., title=...)",
+            "digest_large_file": "local_digest(files=[...], question=..., open_console=True, caller=..., project=..., title=...)",
+            "record_review": "record_worker_verify(job_id=..., result='pass'|'retry'|'fail', note=...)",
+        },
+        "backend": {
+            "id": cfg.get("id"),
+            "display_name": cfg.get("display_name"),
+            "engine": engine,
+            "healthy": health is not None,
+        },
+    }, ensure_ascii=False)
+
+
 TOOL_EXECUTORS: Dict[str, Callable[[Dict[str, Any]], str]] = {
+    "loomc_guide": _tool_loomc_guide,
     "dispatch_local_worker": _tool_dispatch_local_worker,
     "local_digest": _tool_local_digest,
     "record_worker_verify": _tool_record_worker_verify,
@@ -727,7 +828,7 @@ def handle_rpc_message(msg: dict, tool_executor: Optional[Callable] = None) -> O
             "protocolVersion": params.get("protocolVersion") or DEFAULT_PROTOCOL,
             "capabilities": {"tools": {}, "prompts": {}},
             "serverInfo": SERVER_INFO,
-            "instructions": MCP_INSTRUCTIONS,
+            "instructions": build_mcp_instructions(),
         }, req_id)
 
     if method == "ping":

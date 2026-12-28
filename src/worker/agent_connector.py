@@ -37,19 +37,38 @@ DEFAULT_PREFS = {
     "show_usage": True,
     "auto_open_on_dispatch": True,
     "onboarding_done": False,
+    "participation_level": "balanced",
     "custom_agents": [],
 }
 SERVER_KEYS = ("loomc", "local_worker", "local-worker")
 
 RULE_MARKER_START = "<!-- loomc:start -->"
 RULE_MARKER_END = "<!-- loomc:end -->"
-AGENT_RULE_BODY = (
-    "# LoomC 一句话调用规则\n"
-    "当用户说「调用 LoomC / 用 LoomC / loomc / 本地 AI」时，直接调用 `loomc` MCP，不要自己写脚本绕过：\n"
-    "- **写代码 / 写测试 / 改文档**：调用 `dispatch_local_worker`（优先带 `write_to_file` + `verify_cmd` + `auto_retry=1`，大文件设 `max_tokens=8192` 或 `reasoning_effort=\"none\"`）。\n"
-    "- **预读大文件 / 查日志**：调用 `local_digest`，只取摘要与行号省云端输入 Token。\n"
-    "- **实时可视化与验收**：保持 `open_console=true`，传 `caller` / `project` / `title` / `conversation_id`；复核后用 `record_worker_verify` 回写 `pass`/`retry`/`fail`（最多返工 2 次）。\n"
-)
+
+_LEVEL_RULE_LINES = {
+    "light": "当前参与度：**轻量协助** — 仅当用户显式提到「调用 LoomC / 本地 AI」或需要预读大文件/生成独立样板与单测时派发给 `loomc`。",
+    "balanced": "当前参与度：**均衡分工** — 遇到独立编码、单元测试、文档整理、重构或大文件/日志排查时优先派发给 `loomc`，云端专注架构决策与最终验收。",
+    "heavy": "当前参与度：**深度主工** — 最大化节省云端 Token：除高层规划与最终审查外，几乎所有代码编写、单测、重构、文档及大文件预读均优先拆单派发给 `loomc`。",
+}
+
+
+def build_agent_rule_body(level: Optional[str] = None, prefs_path: Optional[str] = None) -> str:
+    lvl = (level or "").strip().lower()
+    if lvl not in _LEVEL_RULE_LINES:
+        lvl = str(load_prefs(prefs_path).get("participation_level") or "balanced").strip().lower()
+    if lvl not in _LEVEL_RULE_LINES:
+        lvl = "balanced"
+    return (
+        "# LoomC 一句话调用规则\n"
+        f"{_LEVEL_RULE_LINES[lvl]}\n"
+        "当用户说「调用 LoomC / 用 LoomC / loomc / 本地 AI」时，直接调用 `loomc` MCP（不确定分工时先调 `loomc_guide`），不要自己写脚本绕过：\n"
+        "- **写代码 / 写测试 / 改文档**：调用 `dispatch_local_worker`（优先带 `write_to_file` + `verify_cmd` + `auto_retry=1`，大文件设 `max_tokens=8192` 或 `reasoning_effort=\"none\"`）。\n"
+        "- **预读大文件 / 查日志**：调用 `local_digest`，只取摘要与行号省云端输入 Token。\n"
+        "- **实时可视化与验收**：保持 `open_console=true`，传 `caller` / `project` / `title` / `conversation_id`；复核后用 `record_worker_verify` 回写 `pass`/`retry`/`fail`（最多返工 2 次）。\n"
+    )
+
+
+AGENT_RULE_BODY = build_agent_rule_body("balanced")
 
 AGENT_GUIDE_PROMPT = (
     "你已接入 LoomC（简称 loomc）本地 AI 控制台 MCP（loomc）。\n"
@@ -393,8 +412,9 @@ _MANAGED_RULE_FILES = {
 }
 
 
-def _managed_block() -> str:
-    return f"{RULE_MARKER_START}\n{AGENT_RULE_BODY.rstrip()}\n{RULE_MARKER_END}\n"
+def _managed_block(body: Optional[str] = None) -> str:
+    txt = (body if body is not None else build_agent_rule_body()).rstrip()
+    return f"{RULE_MARKER_START}\n{txt}\n{RULE_MARKER_END}\n"
 
 
 def _rule_block_re() -> re.Pattern:
@@ -404,9 +424,15 @@ def _rule_block_re() -> re.Pattern:
     )
 
 
-def install_agent_rule(agent_id: str, user_home: Optional[str] = None) -> dict:
+def install_agent_rule(
+    agent_id: str,
+    user_home: Optional[str] = None,
+    level: Optional[str] = None,
+    prefs_path: Optional[str] = None,
+) -> dict:
     """Install a lightweight global routing rule so one sentence invokes LoomC."""
     home = _home(user_home)
+    body = build_agent_rule_body(level=level, prefs_path=prefs_path)
     try:
         if agent_id == "antigravity":
             plugin_dir = home / ".gemini" / "config" / "plugins" / "loomc-router"
@@ -419,7 +445,7 @@ def install_agent_rule(agent_id: str, user_home: Optional[str] = None) -> dict:
             }
             wb.atomic_write_json(str(plugin_dir / "plugin.json"), manifest)
             rule_path = rules_dir / "AGENTS.md"
-            _atomic_write_text(rule_path, AGENT_RULE_BODY)
+            _atomic_write_text(rule_path, body)
             return {"ok": True, "rule_path": str(rule_path)}
 
         rel = _MANAGED_RULE_FILES.get(agent_id)
@@ -431,7 +457,7 @@ def install_agent_rule(agent_id: str, user_home: Optional[str] = None) -> dict:
         existing = rule_path.read_text(encoding="utf-8-sig") if rule_path.exists() else ""
         if rule_path.exists():
             _backup(str(rule_path))
-        block = _managed_block()
+        block = _managed_block(body)
         pat = _rule_block_re()
         if pat.search(existing):
             updated = pat.sub(block, existing, count=1)
@@ -500,6 +526,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scan")
     sub.add_parser("prompt")
+    sub.add_parser("sync-rules")
     p_inst = sub.add_parser("install")
     p_inst.add_argument("--id")
     p_inst.add_argument("--all-installed", action="store_true")
@@ -519,6 +546,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         if args.cmd == "prompt":
             _emit({"ok": True, "prompt": AGENT_GUIDE_PROMPT})
+            return 0
+        if args.cmd == "sync-rules":
+            synced = []
+            for a in scan_agents():
+                if a.get("connected") and not a.get("is_custom"):
+                    r = install_agent_rule(a["id"])
+                    if not r.get("skipped"):
+                        synced.append({"id": a["id"], "result": r})
+            _emit({"ok": True, "synced": synced})
             return 0
         if args.cmd == "snippet":
             _emit({"ok": True, "format": args.format, "snippet": get_snippet(args.format)})

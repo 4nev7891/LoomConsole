@@ -950,8 +950,21 @@ namespace LoomC
         public void SetRows(List<WorkspaceRowItem> rows)
         {
             _rows = rows ?? new List<WorkspaceRowItem>();
-            _scrollY = 0f; _targetScrollY = 0f; _hoverIdx = -1;
+            float max = MaxScroll();
+            if (_targetScrollY > max) _targetScrollY = max;
+            if (_scrollY > max) _scrollY = max;
+            if (_hoverIdx >= _rows.Count) _hoverIdx = -1;
             Invalidate();
+        }
+
+        public void ScrollByWheel(int delta)
+        {
+            float max = MaxScroll();
+            if (max > 0f)
+            {
+                _targetScrollY = Math.Max(0f, Math.Min(max, _targetScrollY - (delta / 120f) * RowHeight * 1.6f));
+                StartScroll();
+            }
         }
 
         private float MaxScroll() { return Math.Max(0f, _rows.Count * RowHeight - Height); }
@@ -1304,15 +1317,20 @@ namespace LoomC
             _outputBox.Dock = DockStyle.Fill;
             _outputBox.BorderStyle = BorderStyle.None;
             _outputBox.ReadOnly = true;
+            _outputBox.ScrollBars = RichTextBoxScrollBars.Vertical;
             _outputBox.BackColor = Palette.CanvasBg;
             _outputBox.ForeColor = Palette.InkBody;
             _outputBox.Font = UiFonts.Body;
             bodyHost.Controls.Add(_outputBox);
             _outputBox.BringToFront();
 
+            DoubleBuffered = true;
             _headerArea.Resize += delegate { LayoutHeaderRight(); };
             _footerBar.Resize += delegate { LayoutFooter(); };
         }
+
+        public RichTextBox OutputBox { get { return _outputBox; } }
+        public RichTextBox ThinkBox { get { return _thinkBox; } }
 
         public void SetUsageVisible(bool visible) { _showUsage = visible; UpdateUsagePill(); }
 
@@ -1416,8 +1434,23 @@ namespace LoomC
 
             string displayBody = string.IsNullOrEmpty(job.Error) ? (job.Content ?? "") : ("错误：" + job.Error + "\r\n\r\n" + (job.Content ?? ""));
             if (string.IsNullOrEmpty(displayBody) && job.IsActive()) displayBody = "等待输出…";
-            _outputBox.Text = displayBody;
-            if (job.IsActive()) { _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret(); }
+            string prevText = _outputBox.Text ?? "";
+            if (sameJob && displayBody.Length > prevText.Length && displayBody.StartsWith(prevText, StringComparison.Ordinal))
+            {
+                Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                _outputBox.AppendText(displayBody.Substring(prevText.Length));
+                if (job.IsActive()) { _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret(); }
+                Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                _outputBox.Invalidate();
+            }
+            else if (displayBody != prevText)
+            {
+                Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                _outputBox.Text = displayBody;
+                if (job.IsActive()) { _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret(); }
+                Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                _outputBox.Invalidate();
+            }
 
             List<string> meta = new List<string>();
             if (job.Tps > 0) meta.Add(string.Format("{0:0.0} tok/s", job.Tps));
@@ -1448,6 +1481,22 @@ namespace LoomC
 
         public event Action<string> NodeSelected;
         public event Action<List<BreadcrumbSegment>> BreadcrumbChanged;
+
+        public void HandleWheelFallback(Point screenPt, int delta)
+        {
+            if (_overviewHost != null && _overviewHost.Visible && _ovList != null)
+            {
+                _ovList.ScrollByWheel(delta);
+            }
+            else if (_detailPanel != null && _detailPanel.Visible && _detailPanel.OutputBox != null)
+            {
+                Control target = (_detailPanel.ThinkBox != null && _detailPanel.ThinkBox.Visible &&
+                    _detailPanel.ThinkBox.RectangleToScreen(_detailPanel.ThinkBox.ClientRectangle).Contains(screenPt))
+                    ? (Control)_detailPanel.ThinkBox
+                    : (Control)_detailPanel.OutputBox;
+                Native.SendMessage(target.Handle, 0x020A, (IntPtr)((delta << 16) & unchecked((int)0xFFFF0000)), IntPtr.Zero);
+            }
+        }
 
         public AgentWorkspacePanel(string liveDir)
         {
