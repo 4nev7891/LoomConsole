@@ -24,7 +24,24 @@ if (-not $pyFound) {
     }
 }
 if (-not $pyFound) {
-    Write-Host "[提示] 未检测到 Python 3.10+：直接聊天仍可使用；如需 MCP 多 Agent 接入与自动扫描，请安装 https://www.python.org/downloads/" -ForegroundColor Yellow
+    Write-Host "[提示] 未检测到 Python 3.10+：" -ForegroundColor Yellow
+    Write-Host "  · LoomC 直接对话、拖拽图片/Office 解析、联网与本机 9 个工具均原生可用（无需 Python）" -ForegroundColor Gray
+    Write-Host "  · 若需「一句话调用 LoomC」MCP 多 Agent 协同，建议安装 Python 3.12+" -ForegroundColor Gray
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        $ans = Read-Host "是否现在通过 winget 一键安装 Python 3.12？(Y/n，默认跳过直接启动)"
+        if ($ans -eq "y" -or $ans -eq "Y") {
+            Write-Host "正在安装 Python 3.12..." -ForegroundColor Cyan
+            try {
+                & winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
+                $ver = & py -3 --version 2>&1
+                if ($LASTEXITCODE -eq 0) { $pyFound = $true; $pyExe = "py"; $pyArgs = @("-3", "-X", "utf8"); Write-Host "[OK] Python 安装完成: $ver" -ForegroundColor Green }
+            } catch {
+                Write-Host "[提示] 自动安装未完成，可手动前往 https://www.python.org/downloads/" -ForegroundColor Yellow
+            }
+        }
+    } else {
+        Write-Host "  · 下载地址：https://www.python.org/downloads/" -ForegroundColor Yellow
+    }
 }
 
 if ($pyFound -and (Test-Path $workerScript)) {

@@ -138,6 +138,33 @@ namespace LoomC
             }
         }
 
+        private static bool? _pythonAvailable;
+
+        public static bool IsPythonAvailable()
+        {
+            if (_pythonAvailable.HasValue) return _pythonAvailable.Value;
+            string exe, prefix;
+            ResolvePythonCommand(out exe, out prefix);
+            try
+            {
+                if (Path.IsPathRooted(exe) && !File.Exists(exe)) { _pythonAvailable = false; return false; }
+                ProcessStartInfo psi = new ProcessStartInfo(exe, (prefix.Contains("-3") ? "-3 " : "") + "--version");
+                psi.CreateNoWindow = true; psi.UseShellExecute = false;
+                psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    if (p != null && p.WaitForExit(3000) && p.ExitCode == 0)
+                    {
+                        _pythonAvailable = true;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            _pythonAvailable = false;
+            return false;
+        }
+
         public static void ResolvePythonCommand(out string exe, out string prefixArgs)
         {
             // Prefer py launcher if available and working
@@ -304,15 +331,95 @@ namespace LoomC
         public static void BootstrapIfMissing()
         {
             if (File.Exists(RegistryPath)) return;
+            if (AppPaths.IsPythonAvailable())
+            {
+                try
+                {
+                    string pyExe, pyPrefix;
+                    AppPaths.ResolvePythonCommand(out pyExe, out pyPrefix);
+                    string script = Path.Combine(AppPaths.WorkerDir, "backend_discovery.py");
+                    if (File.Exists(script))
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(pyExe, pyPrefix + " \"" + script + "\" --backend-file \"" + RegistryPath + "\" bootstrap");
+                        psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+                        using (Process p = Process.Start(psi)) { if (p != null) p.WaitForExit(6000); }
+                    }
+                }
+                catch { }
+            }
+            if (!File.Exists(RegistryPath)) NativeBootstrapBackends();
+        }
+
+        // Zero-Python pure .NET parallel probe for 7 common local AI engines on first launch
+        private static void NativeBootstrapBackends()
+        {
             try
             {
-                string pyExe, pyPrefix;
-                AppPaths.ResolvePythonCommand(out pyExe, out pyPrefix);
-                string script = Path.Combine(AppPaths.WorkerDir, "backend_discovery.py");
-                if (!File.Exists(script)) return;
-                ProcessStartInfo psi = new ProcessStartInfo(pyExe, pyPrefix + " \"" + script + "\" --backend-file \"" + RegistryPath + "\" bootstrap");
-                psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
-                using (Process p = Process.Start(psi)) { if (p != null) p.WaitForExit(6000); }
+                string[][] known = new string[][]
+                {
+                    new string[] { "ollama",   "Ollama",           "http://127.0.0.1:11434", "/api/tags",  "0" },
+                    new string[] { "lmstudio", "LM Studio",        "http://127.0.0.1:1234",  "/v1/models", "0" },
+                    new string[] { "basalt",   "Basalt",           "http://127.0.0.1:8001",  "/v1/status", "1" },
+                    new string[] { "llamacpp", "llama.cpp Server", "http://127.0.0.1:8080",  "/v1/models", "0" },
+                    new string[] { "vllm",     "vLLM / SGLang",    "http://127.0.0.1:8000",  "/v1/models", "0" },
+                    new string[] { "jan",      "Jan Local Server", "http://127.0.0.1:1337",  "/v1/models", "0" },
+                    new string[] { "tabby",    "TabbyAPI",         "http://127.0.0.1:5000",  "/v1/models", "0" }
+                };
+
+                Dictionary<string, object> found = new Dictionary<string, object>();
+                string firstId = "";
+                object lockObj = new object();
+
+                using (System.Net.Http.HttpClientHandler h = new System.Net.Http.HttpClientHandler())
+                {
+                    h.UseProxy = false; h.Proxy = null;
+                    using (System.Net.Http.HttpClient hc = new System.Net.Http.HttpClient(h))
+                    {
+                        hc.Timeout = TimeSpan.FromMilliseconds(550);
+                        System.Threading.Tasks.Task[] tasks = new System.Threading.Tasks.Task[known.Length];
+                        for (int i = 0; i < known.Length; i++)
+                        {
+                            string[] spec = known[i];
+                            tasks[i] = System.Threading.Tasks.Task.Run(delegate
+                            {
+                                try
+                                {
+                                    using (System.Net.Http.HttpResponseMessage r = hc.GetAsync(spec[2] + spec[3]).GetAwaiter().GetResult())
+                                    {
+                                        if ((int)r.StatusCode >= 200 && (int)r.StatusCode < 500)
+                                        {
+                                            Dictionary<string, object> entry = new Dictionary<string, object>();
+                                            entry["display_name"] = spec[1];
+                                            entry["subtitle"] = spec[0];
+                                            entry["engine"] = spec[0];
+                                            entry["base_url"] = spec[2];
+                                            entry["model_alias"] = "auto";
+                                            entry["supports_reasoning_effort"] = (spec[4] == "1");
+                                            entry["default_max_tokens"] = 8192;
+                                            entry["default_temperature"] = 0.3;
+                                            lock (lockObj)
+                                            {
+                                                found[spec[0]] = entry;
+                                                if (string.IsNullOrEmpty(firstId)) firstId = spec[0];
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
+                            });
+                        }
+                        try { System.Threading.Tasks.Task.WaitAll(tasks, 1400); } catch { }
+                    }
+                }
+
+                if (found.Count > 0)
+                {
+                    Dictionary<string, object> root = new Dictionary<string, object>();
+                    root["version"] = 1;
+                    root["active"] = firstId;
+                    root["backends"] = found;
+                    AppPaths.AtomicWriteText(RegistryPath, MakeJson().Serialize(root));
+                }
             }
             catch { }
         }

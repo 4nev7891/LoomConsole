@@ -570,12 +570,21 @@ namespace LoomC
             Controls.Add(btnClose);
 
             PillButton btnApply = new PillButton();
-            btnApply.Text = "应用"; btnApply.Font = UiFonts.SmallBold; btnApply.Radius = 9;
+            btnApply.Text = AppPaths.IsPythonAvailable() ? "应用" : "安装 Python";
+            btnApply.Font = UiFonts.SmallBold; btnApply.Radius = 9;
             btnApply.FillColor = Palette.Primary; btnApply.HoverColor = Palette.PrimaryHover;
             btnApply.PressColor = Palette.PrimaryPress; btnApply.BorderColor = Color.Transparent;
             btnApply.TextColor = Color.White;
             btnApply.Location = new Point(460, by); btnApply.Size = new Size(92, 33);
-            btnApply.Click += delegate { ApplySelected(); };
+            btnApply.Click += delegate
+            {
+                if (!AppPaths.IsPythonAvailable())
+                {
+                    try { Process.Start(new ProcessStartInfo("https://www.python.org/downloads/") { UseShellExecute = true }); } catch { }
+                    return;
+                }
+                ApplySelected();
+            };
             Controls.Add(btnApply);
 
             ReloadAgents();
@@ -589,6 +598,7 @@ namespace LoomC
 
         private string RunConnector(string args)
         {
+            if (!AppPaths.IsPythonAvailable()) return "{\"ok\":false,\"no_python\":true,\"error\":\"未检测到 Python 3.10+\"}";
             string pyExe, pyPrefix;
             AppPaths.ResolvePythonCommand(out pyExe, out pyPrefix);
             string script = Path.Combine(AppPaths.WorkerDir, "agent_connector.py");
@@ -611,6 +621,13 @@ namespace LoomC
         private void ReloadAgents()
         {
             _agents.Clear();
+            if (!AppPaths.IsPythonAvailable())
+            {
+                _agentList.SetAgents(_agents);
+                _lblStatus.ForeColor = Palette.AmberText;
+                _lblStatus.Text = "未检测到 Python 3.10+（本地对话/识图/工具不受影响；点「安装 Python」可启用 MCP）";
+                return;
+            }
             try
             {
                 string raw = RunConnector("scan");

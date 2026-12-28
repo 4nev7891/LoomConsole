@@ -62,8 +62,9 @@ def build_agent_rule_body(level: Optional[str] = None, prefs_path: Optional[str]
         "# LoomC 一句话调用规则\n"
         f"{_LEVEL_RULE_LINES[lvl]}\n"
         "当用户说「调用 LoomC / 用 LoomC / loomc / 本地 AI」时，直接调用 `loomc` MCP（不确定分工时先调 `loomc_guide`），不要自己写脚本绕过：\n"
-        "- **写代码 / 写测试 / 改文档**：调用 `dispatch_local_worker`（优先带 `write_to_file` + `verify_cmd` + `auto_retry=1`，大文件设 `max_tokens=8192` 或 `reasoning_effort=\"none\"`）。\n"
-        "- **预读大文件 / 查日志**：调用 `local_digest`，只取摘要与行号省云端输入 Token。\n"
+        "- **写代码 / 写测试 / 改文档**：新建文件、独立模块/单测或 >50 行改动派 `dispatch_local_worker`（带 `write_to_file` + `verify_cmd` + `auto_retry=1`，大文件设 `max_tokens=8192` 或 `reasoning_effort=\"none\"`）；<30 行局部微调由云端直改避免反亏 Token。\n"
+        "- **契约上下文与并行**：依赖现有类型/接口时必传 `context_files`（走本地 KV 缓存，0 云端 Token）防盲猜；多个独立子任务在同一轮并行派发。\n"
+        "- **预读大文件 / 查日志**：>300 行大文件或长日志调用 `local_digest`（<200 行小文件直读）。\n"
         "- **实时可视化与验收**：保持 `open_console=true`，传 `caller` / `project` / `title` / `conversation_id`；复核后用 `record_worker_verify` 回写 `pass`/`retry`/`fail`（最多返工 2 次）。\n"
     )
 

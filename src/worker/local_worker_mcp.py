@@ -102,12 +102,11 @@ def build_mcp_instructions(level: Optional[str] = None) -> str:
         f"Current user-configured participation level: `{lvl}` ({pol['label']}). {pol['summary']}\n"
         "When the user says '调用 LoomC' / 'use LoomC' / 'loomc' / 'local AI', ALWAYS use these `loomc` MCP tools instead of writing custom scripts (call `loomc_guide` anytime for the full division-of-labor wizard).\n"
         "1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` "
-        "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns). "
-        "For larger code/test files, prefer `max_tokens: 8192` or `reasoning_effort: \"none\"` to avoid hitting the thinking budget.\n"
-        "2. Pre-read large files or logs via `local_digest` to save cloud input tokens.\n"
-        "3. Keep `open_console: true` (default) and ALWAYS pass `caller` (your agent name), `project`, `title`, and `conversation_id` "
-        "so LoomC opens automatically and streams live progress to the user.\n"
-        "4. Record review outcomes via `record_worker_verify` (pass/retry/fail, max 2 retries)."
+        "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns; pass `max_tokens: 8192` or `reasoning_effort: \"none\"` for larger files).\n"
+        "2. Contract rule: ALWAYS pass dependent project files via `context_files` (cached locally at 0 cloud tokens) or paste exact signatures — never let the local model guess project APIs.\n"
+        "3. Anti-overhead thresholds: apply tiny edits (<30 lines) directly on cloud; use `dispatch_local_worker` for new files, standalone modules/tests, or >50-line blocks. Use `local_digest` for large files (>300 lines) or long logs; read tiny files (<200 lines) directly.\n"
+        "4. Parallel fan-out: dispatch independent files/tests/digests in parallel in the same turn to saturate local concurrency.\n"
+        "5. Keep `open_console: true` (default), pass `caller` / `project` / `title` / `conversation_id`, and record review via `record_worker_verify` (pass/retry/fail, max 2 retries)."
     )
 
 
@@ -450,6 +449,23 @@ def _build_worker_cmd(args: Dict[str, Any], cfg: dict) -> List[str]:
     return cmd
 
 
+def _decode_subprocess_bytes(raw: bytes) -> str:
+    """Decode subprocess stdout/stderr without mojibake on Chinese Windows (UTF-8 -> CP936/GBK)."""
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    import locale
+    for enc in ("gb18030", "cp936", locale.getpreferredencoding(False) or "utf-8"):
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     task = str(args.get("task") or "").strip()
     if not task:
@@ -545,9 +561,6 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                     shell=True,
                     cwd=cwd,
                     capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
                     timeout=120,
                 )
                 if vproc.returncode == 0:
@@ -555,7 +568,8 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                     verify_tail = ""
                 else:
                     passed = False
-                    verify_tail = (vproc.stderr or vproc.stdout or "")[-1200:]
+                    raw_err = vproc.stderr or vproc.stdout or b""
+                    verify_tail = _decode_subprocess_bytes(raw_err)[-1200:]
             except subprocess.TimeoutExpired:
                 passed = False
                 verify_tail = "verify_cmd timed out (120s)"
@@ -582,6 +596,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
             pass
 
     saved_out = int(metrics.get("completion_tokens") or 0)
+    cur_level = load_participation_level()
     if not return_content and write_to_file:
         return json.dumps({
             "ok": rc == 0,
@@ -594,6 +609,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
             "retries_used": retries_used,
             "summary": (extract_code_block(content)[:200] if written_file else content[:300]),
             "saved_output_tokens": saved_out,
+            "participation_level": cur_level,
         }, ensure_ascii=False)
 
     return json.dumps({
@@ -603,6 +619,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
         "content": content,
         "metrics": metrics,
         "saved_output_tokens": saved_out,
+        "participation_level": cur_level,
     }, ensure_ascii=False)
 
 
@@ -666,6 +683,7 @@ def _tool_local_digest(args: Dict[str, Any]) -> str:
         "digest": content,
         "saved_input_tokens": int(metrics.get("prompt_tokens") or 0),
         "elapsed_sec": elapsed,
+        "participation_level": load_participation_level(),
     }, ensure_ascii=False)
 
 
@@ -699,6 +717,7 @@ def _tool_local_worker_status(args: Dict[str, Any]) -> str:
         "models": (health or {}).get("models", []),
         "recent_jobs": recent,
         "savings": summarize_token_savings(live_dir),
+        "participation_level": load_participation_level(),
     }
     if args.get("scan_backends"):
         out["discovered_backends"] = bd.discover_local_backends(timeout=0.7)
@@ -772,6 +791,16 @@ def _tool_loomc_guide(args: Dict[str, Any]) -> str:
         "policy_summary": pol["summary"],
         "delegate_to_loomc": pol["delegate_to_loomc"],
         "keep_on_cloud": pol["keep_on_cloud"],
+        "anti_overhead_thresholds": {
+            "direct_cloud_edit": "< 30 lines localized edit (avoid rewriting whole file via worker)",
+            "dispatch_worker_min": "New file, standalone module/test, or > 50 lines block",
+            "local_digest_min": "Files > 300 lines (> 12 KB) or long logs (read tiny files < 200 lines directly)",
+        },
+        "best_practices": [
+            "ALWAYS pass dependent project files via context_files (local KV cached, 0 cloud tokens) or exact API signatures to prevent hallucinated symbols.",
+            "Fan out independent files, tests, or file digests in parallel in the same turn.",
+            "Pair write_to_file + verify_cmd + auto_retry=1 for zero-roundtrip self-fixing.",
+        ],
         "quick_recipes": {
             "write_code_or_tests": "dispatch_local_worker(task=..., write_to_file=..., verify_cmd=..., auto_retry=1, max_tokens=8192, open_console=True, caller=..., project=..., title=...)",
             "digest_large_file": "local_digest(files=[...], question=..., open_console=True, caller=..., project=..., title=...)",
