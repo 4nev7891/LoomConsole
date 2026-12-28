@@ -194,36 +194,37 @@ namespace LoomC
                 if (e.KeyCode == Keys.Escape) { Close(); e.Handled = true; }
             };
 
-            int y = 20;
+            int y = 16;
 
             // Section 1: 对话与协作
             AddSectionLabel("对话与协作", 22, y);
             y += 20;
 
-            RoundPanel sec1 = MakeSectionCard(22, y, 416, 222);
+            RoundPanel sec1 = MakeSectionCard(22, y, 416, 264);
             Controls.Add(sec1);
             AddParticipationRow(sec1, 3, true);
-            AddSwitchRow(sec1, 49, "工单协议", "", _prefs.WorkerMode, true, delegate(bool v)
+            AddTimeoutRow(sec1, 49, true);
+            AddSwitchRow(sec1, 91, "工单协议", "", _prefs.WorkerMode, true, delegate(bool v)
             {
                 _prefs.WorkerMode = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 91, "先复述计划", "", _prefs.PlanFirst, true, delegate(bool v)
+            AddSwitchRow(sec1, 133, "先复述计划", "", _prefs.PlanFirst, true, delegate(bool v)
             {
                 _prefs.PlanFirst = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 133, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
+            AddSwitchRow(sec1, 175, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
             {
                 _prefs.AutoOpenOnDispatch = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 175, "Enter 直接发送", "Shift+Enter 换行", _prefs.EnterToSend, false, delegate(bool v)
+            AddSwitchRow(sec1, 217, "Enter 直接发送", "Shift+Enter 换行", _prefs.EnterToSend, false, delegate(bool v)
             {
                 _prefs.EnterToSend = v;
                 SaveAndNotify();
             });
-            y += sec1.Height + 14;
+            y += sec1.Height + 12;
 
             // Section 2: 界面与服务
             AddSectionLabel("界面与服务", 22, y);
@@ -420,6 +421,53 @@ namespace LoomC
                 Panel line = new Panel();
                 line.BackColor = Palette.BorderSubtle;
                 line.Location = new Point(16, topY + 45);
+                line.Size = new Size(parent.Width - 32, 1);
+                parent.Controls.Add(line);
+            }
+        }
+
+        private void AddTimeoutRow(RoundPanel parent, int topY, bool divider)
+        {
+            int rowH = 42;
+            CleanLabel t = new CleanLabel();
+            t.Text = "单次工单超时";
+            t.Font = UiFonts.SmallBold;
+            t.ForeColor = Palette.Ink;
+            t.Location = new Point(16, topY + 5);
+            t.Size = new Size(210, 17);
+            parent.Controls.Add(t);
+
+            CleanLabel s = new CleanLabel();
+            s.Text = "超时自动中止，防止本地模型卡死";
+            s.Font = UiFonts.Tiny;
+            s.ForeColor = Palette.Muted;
+            s.Location = new Point(16, topY + 22);
+            s.Size = new Size(245, 15);
+            parent.Controls.Add(s);
+
+            int[] secVals = new int[] { 120, 300, 600, 1800 };
+            string[] labels = new string[] { "2 分钟", "5 分钟（推荐）", "10 分钟", "30 分钟" };
+            int selIdx = 1;
+            for (int i = 0; i < secVals.Length; i++) if (secVals[i] == _prefs.WorkerTimeoutSec) { selIdx = i; break; }
+
+            ModernDropdown dd = new ModernDropdown();
+            dd.Font = UiFonts.Tiny;
+            dd.Size = new Size(124, 26);
+            dd.Location = new Point(parent.Width - dd.Width - 16, topY + (rowH - 26) / 2);
+            dd.SetItems(labels, selIdx);
+            dd.SelectedIndexChanged += delegate
+            {
+                int idx = Math.Max(0, Math.Min(secVals.Length - 1, dd.SelectedIndex));
+                _prefs.WorkerTimeoutSec = secVals[idx];
+                SaveAndNotify();
+            };
+            parent.Controls.Add(dd);
+
+            if (divider)
+            {
+                Panel line = new Panel();
+                line.BackColor = Palette.BorderSubtle;
+                line.Location = new Point(16, topY + rowH - 1);
                 line.Size = new Size(parent.Width - 32, 1);
                 parent.Controls.Add(line);
             }

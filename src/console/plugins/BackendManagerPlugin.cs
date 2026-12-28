@@ -270,6 +270,8 @@ namespace LoomC
         private JavaScriptSerializer _json;
         private BackendListControl _list;
         private PillButton _btnScan;
+        private PillButton _btnImportDir;
+        private PillButton _btnUse;
         private ModernDropdown _ddModel;
         private CleanLabel _lblModelHint;
         private CleanLabel _lblStatus;
@@ -303,21 +305,51 @@ namespace LoomC
             };
 
             CleanLabel sub = new CleanLabel();
-            sub.Text = "自动识别 Ollama / LM Studio / Basalt / llama.cpp / vLLM";
+            sub.Text = "自动识别本机引擎，或拖入/选择引擎文件夹";
             sub.Font = UiFonts.Tiny;
             sub.ForeColor = Palette.Muted;
             sub.Location = new Point(24, 15);
-            sub.Size = new Size(410, 20);
+            sub.Size = new Size(340, 20);
             Controls.Add(sub);
+
+            _btnImportDir = new PillButton();
+            _btnImportDir.Text = "从文件夹导入";
+            _btnImportDir.Font = UiFonts.Tiny;
+            _btnImportDir.Radius = 8;
+            _btnImportDir.Location = new Point(372, 11);
+            _btnImportDir.Size = new Size(96, 26);
+            _btnImportDir.Click += async delegate { await BrowseAndImportFolderAsync(); };
+            Controls.Add(_btnImportDir);
 
             _btnScan = new PillButton();
             _btnScan.Text = "重新扫描";
             _btnScan.Font = UiFonts.Tiny;
             _btnScan.Radius = 8;
-            _btnScan.Location = new Point(468, 11);
-            _btnScan.Size = new Size(84, 26);
+            _btnScan.Location = new Point(476, 11);
+            _btnScan.Size = new Size(76, 26);
             _btnScan.Click += async delegate { await ScanAsync(); };
             Controls.Add(_btnScan);
+
+            AllowDrop = true;
+            DragEnter += delegate(object s, DragEventArgs e)
+            {
+                if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] drop = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (drop != null && drop.Length > 0 && System.IO.Directory.Exists(drop[0]))
+                    {
+                        e.Effect = DragDropEffects.Copy;
+                        _lblStatus.ForeColor = Palette.Ink;
+                        _lblStatus.Text = "松开以识别文件夹：" + drop[0];
+                    }
+                }
+            };
+            DragDrop += async delegate(object s, DragEventArgs e)
+            {
+                string[] drop = e.Data != null ? (e.Data.GetData(DataFormats.FileDrop) as string[]) : null;
+                if (drop != null && drop.Length > 0 && System.IO.Directory.Exists(drop[0]))
+                    await ImportFolderAsync(drop[0]);
+            };
 
             _list = new BackendListControl();
             _list.Location = new Point(24, 44);
@@ -435,19 +467,19 @@ namespace LoomC
             btnClose.Click += delegate { Close(); };
             Controls.Add(btnClose);
 
-            PillButton btnUse = new PillButton();
-            btnUse.Text = "切换并应用";
-            btnUse.Font = UiFonts.SmallBold;
-            btnUse.Radius = 9;
-            btnUse.FillColor = Palette.Primary;
-            btnUse.HoverColor = Palette.PrimaryHover;
-            btnUse.PressColor = Palette.PrimaryPress;
-            btnUse.BorderColor = Color.Transparent;
-            btnUse.TextColor = Color.White;
-            btnUse.Location = new Point(444, by);
-            btnUse.Size = new Size(108, 33);
-            btnUse.Click += async delegate { await ApplySelectedAsync(); };
-            Controls.Add(btnUse);
+            _btnUse = new PillButton();
+            _btnUse.Text = "切换并应用";
+            _btnUse.Font = UiFonts.SmallBold;
+            _btnUse.Radius = 9;
+            _btnUse.FillColor = Palette.Primary;
+            _btnUse.HoverColor = Palette.PrimaryHover;
+            _btnUse.PressColor = Palette.PrimaryPress;
+            _btnUse.BorderColor = Color.Transparent;
+            _btnUse.TextColor = Color.White;
+            _btnUse.Location = new Point(444, by);
+            _btnUse.Size = new Size(108, 33);
+            _btnUse.Click += async delegate { await ApplySelectedAsync(); };
+            Controls.Add(_btnUse);
 
             Shown += async delegate { await ScanAsync(); };
         }
@@ -507,20 +539,126 @@ namespace LoomC
             }
         }
 
+        private async Task BrowseAndImportFolderAsync()
+        {
+            using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+            {
+                fbd.Description = "选择本地 AI 引擎或模型启动目录（仅扫描该目录内，不扫全盘）";
+                fbd.ShowNewFolderButton = false;
+                if (fbd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(fbd.SelectedPath))
+                {
+                    await ImportFolderAsync(fbd.SelectedPath);
+                }
+            }
+        }
+
+        private void PopulateFallbackFromRegistry()
+        {
+            try
+            {
+                _backends.Clear();
+                if (!System.IO.File.Exists(AppPaths.BackendJsonPath)) return;
+                Dictionary<string, object> root = _json.Deserialize<Dictionary<string, object>>(
+                    System.IO.File.ReadAllText(AppPaths.BackendJsonPath, Encoding.UTF8));
+                if (root == null) return;
+                string activeId = root.ContainsKey("active") && root["active"] != null ? root["active"].ToString() : "";
+                Dictionary<string, object> map = root.ContainsKey("backends") ? root["backends"] as Dictionary<string, object> : null;
+                if (map == null) return;
+                foreach (KeyValuePair<string, object> kv in map)
+                {
+                    Dictionary<string, object> d = kv.Value as Dictionary<string, object>;
+                    if (d == null) continue;
+                    DiscoveredBackend b = new DiscoveredBackend();
+                    b.Id = kv.Key;
+                    b.DisplayName = d.ContainsKey("display_name") && d["display_name"] != null ? d["display_name"].ToString() : kv.Key;
+                    b.Engine = d.ContainsKey("engine") && d["engine"] != null ? d["engine"].ToString() : "openai";
+                    b.BaseUrl = d.ContainsKey("base_url") && d["base_url"] != null ? d["base_url"].ToString() : "";
+                    b.ModelAlias = d.ContainsKey("model_alias") && d["model_alias"] != null ? d["model_alias"].ToString() : "auto";
+                    b.IsSaved = true;
+                    b.Installed = true;
+                    b.IsActive = (kv.Key == activeId);
+                    b.SupportsReasoning = d.ContainsKey("supports_reasoning_effort") && d["supports_reasoning_effort"] is bool && (bool)d["supports_reasoning_effort"];
+                    _backends.Add(b);
+                }
+            }
+            catch { }
+        }
+
+        private async Task ImportFolderAsync(string folder)
+        {
+            _btnImportDir.Enabled = false;
+            _lblStatus.ForeColor = Palette.Muted;
+            _lblStatus.Text = "正在识别文件夹内的引擎与端口…";
+            FolderInspectResult res = await Task.Run(delegate { return FolderBackendInspector.Inspect(folder); });
+            if (IsDisposed) return;
+            _btnImportDir.Enabled = true;
+
+            if (res == null || !res.Found)
+            {
+                _lblStatus.ForeColor = Palette.AmberText;
+                _lblStatus.Text = res != null ? res.Summary : "未识别到已知本地 AI 引擎";
+                return;
+            }
+
+            try
+            {
+                FolderBackendInspector.SaveAndActivate(res, 0);
+                Changed = true;
+            }
+            catch (Exception ex)
+            {
+                _lblStatus.ForeColor = Palette.RedText;
+                _lblStatus.Text = "保存配置失败：" + ex.Message;
+                return;
+            }
+
+            // 回填到下方表单方便用户核对或直接修改非默认端口
+            _txtName.Text = res.DisplayName;
+            _txtUrl.Text = res.BaseUrl;
+            _txtModel.Text = string.IsNullOrEmpty(res.ModelAlias) ? "auto" : res.ModelAlias;
+            _chkReasoning.Checked = res.SupportsReasoning;
+
+            await ScanAsync();
+            if (IsDisposed) return;
+
+            if (res.PortSource == "default")
+            {
+                _lblStatus.ForeColor = Palette.Ink;
+                _lblStatus.Text = res.Summary + " — 已切换；若改过端口可在下方「地址」修改";
+                _txtUrl.InnerBox.Focus();
+            }
+            else
+            {
+                _lblStatus.ForeColor = Palette.Ink;
+                _lblStatus.Text = res.Summary + " — 已导入并切换";
+            }
+        }
+
         private async Task ScanAsync()
         {
             _btnScan.Enabled = false;
             _lblStatus.ForeColor = Palette.Muted;
             _lblStatus.Text = "正在并发探测本机引擎…";
             string raw = await Task.Run(delegate { return RunDiscovery("scan"); });
-            _btnScan.Enabled = true;
             if (IsDisposed) return;
+            _btnScan.Enabled = true;
 
             _backends.Clear();
             try
             {
                 Dictionary<string, object> root = _json.Deserialize<Dictionary<string, object>>(raw);
+                bool ok = root != null && root.ContainsKey("ok") && root["ok"] is bool && (bool)root["ok"];
                 IList arr = (root != null && root.ContainsKey("backends")) ? root["backends"] as IList : null;
+                if (!ok && arr == null)
+                {
+                    PopulateFallbackFromRegistry();
+                    _lblStatus.ForeColor = Palette.Muted;
+                    _lblStatus.Text = _backends.Count > 0
+                        ? "已加载已保存后端（未检测到 Python，仅跳过自动端口扫描）"
+                        : "未检测到 Python，可直接点击「从文件夹导入」配置引擎";
+                    _list.SetItems(_backends);
+                    return;
+                }
                 if (arr != null)
                 {
                     foreach (object item in arr)
@@ -548,10 +686,11 @@ namespace LoomC
                 foreach (DiscoveredBackend x in _backends) if (x.Reachable) online++;
                 _lblStatus.Text = online > 0
                     ? string.Format("发现 {0} 个在线本地推理服务", online)
-                    : "未检测到运行中的本地服务，请先启动 Ollama / LM Studio 或添加自定义端点";
+                    : "未检测到运行中的本地服务，可点击「从文件夹导入」或手动添加端点";
             }
             catch (Exception ex)
             {
+                PopulateFallbackFromRegistry();
                 _lblStatus.ForeColor = Palette.RedText;
                 _lblStatus.Text = "扫描失败：" + ex.Message;
             }
@@ -565,12 +704,20 @@ namespace LoomC
             string model = _ddModel.SelectedText;
             if (string.IsNullOrEmpty(model)) model = "auto";
             string bid = b.Id;
+            _btnUse.Enabled = false;
+            _btnUse.Text = "切换中…";
+            _lblStatus.ForeColor = Palette.AmberText;
+            _lblStatus.Text = "正在切换至 " + b.DisplayName + "…";
             string args = string.Format("select --id \"{0}\" --model \"{1}\"", bid.Replace("\"", ""), model.Replace("\"", ""));
             await Task.Run(delegate { return RunDiscovery(args); });
+            if (IsDisposed) return;
             Changed = true;
+            await ScanAsync();
+            if (IsDisposed) return;
+            _btnUse.Text = "切换并应用";
+            _btnUse.Enabled = true;
             _lblStatus.ForeColor = Palette.Ink;
             _lblStatus.Text = "已切换到：" + b.DisplayName + " (" + model + ")";
-            await ScanAsync();
         }
 
         private async Task AddCustomAsync()

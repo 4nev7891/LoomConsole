@@ -26,6 +26,7 @@ namespace LoomC
         public bool WebSearchEnabled;
         public bool ComputerUseEnabled;
         public string ParticipationLevel;
+        public int WorkerTimeoutSec;
 
         public ConsolePrefs()
         {
@@ -40,6 +41,7 @@ namespace LoomC
             WebSearchEnabled = false;
             ComputerUseEnabled = false;
             ParticipationLevel = "balanced";
+            WorkerTimeoutSec = 300;
         }
 
         private static JavaScriptSerializer MakeJson()
@@ -83,6 +85,15 @@ namespace LoomC
                     string pl = d["participation_level"].ToString().Trim().ToLowerInvariant();
                     if (pl == "light" || pl == "balanced" || pl == "heavy") p.ParticipationLevel = pl;
                 }
+                if (d.ContainsKey("worker_timeout_sec") && d["worker_timeout_sec"] != null)
+                {
+                    try
+                    {
+                        int ts = Convert.ToInt32(d["worker_timeout_sec"]);
+                        if (ts >= 30 && ts <= 3600) p.WorkerTimeoutSec = ts;
+                    }
+                    catch { }
+                }
 
                 if (d.ContainsKey("reasoning_effort_index") && d["reasoning_effort_index"] != null)
                 {
@@ -124,6 +135,7 @@ namespace LoomC
                 d["web_search_enabled"] = p.WebSearchEnabled;
                 d["computer_use_enabled"] = p.ComputerUseEnabled;
                 d["participation_level"] = string.IsNullOrEmpty(p.ParticipationLevel) ? "balanced" : p.ParticipationLevel;
+                d["worker_timeout_sec"] = (p.WorkerTimeoutSec >= 30 && p.WorkerTimeoutSec <= 3600) ? p.WorkerTimeoutSec : 300;
                 if (!d.ContainsKey("custom_agents")) d["custom_agents"] = new object[0];
                 AppPaths.AtomicWriteText(prefsPath, js.Serialize(d));
             }

@@ -28,6 +28,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import folder_inspector as fi
 import worker_bus as wb
 
 KNOWN_ENDPOINTS: List[Tuple[str, str, str, str]] = [
@@ -373,6 +374,7 @@ def upsert_backend(
     stop_cmd: str = "",
     config_path: str = "",
     activate: bool = False,
+    api_key_file: str = "",
 ) -> Dict[str, Any]:
     reg = _load_registry(backend_file, strict=True)
     clean_url = _validate_http_url(base_url)
@@ -400,6 +402,8 @@ def upsert_backend(
     })
     if api_key:
         profile["api_key"] = api_key
+    if api_key_file:
+        profile["api_key_file"] = api_key_file
 
     reg["backends"][bid] = profile
     if activate or not reg.get("active"):
@@ -533,6 +537,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     sub.add_parser("bootstrap")
 
+    p_insp = sub.add_parser("inspect-folder")
+    p_insp.add_argument("--path", required=True)
+
+    p_imp = sub.add_parser("import-folder")
+    p_imp.add_argument("--path", required=True)
+    p_imp.add_argument("--port", type=int, default=0)
+    p_imp.add_argument("--activate", action="store_true")
+
     args = ap.parse_args(argv)
     cfg_path = args.backend_file or wb.default_backend_file()
 
@@ -564,6 +576,36 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         if args.cmd == "bootstrap":
             _emit(bootstrap_default_backend(cfg_path))
+            return 0
+        if args.cmd == "inspect-folder":
+            info = fi.inspect_backend_folder(args.path)
+            _emit({"ok": True, "inspect": info})
+            return 0
+        if args.cmd == "import-folder":
+            info = fi.inspect_backend_folder(args.path)
+            if not info.get("found"):
+                _emit({"ok": False, "error": info.get("summary") or "no engine found", "inspect": info})
+                return 1
+            port = args.port if 1 <= args.port <= 65535 else info["port"]
+            base_url = f"http://127.0.0.1:{port}"
+            res = upsert_backend(
+                cfg_path,
+                bid=info["id"],
+                display_name=info["display_name"],
+                engine=info["engine"],
+                base_url=base_url,
+                model_alias=info.get("model_alias") or "auto",
+                supports_reasoning_effort=bool(info.get("supports_reasoning_effort", False)),
+                start_cmd=info.get("start_cmd") or "",
+                stop_cmd=info.get("stop_cmd") or "",
+                config_path=info.get("config_path") or "",
+                activate=bool(args.activate),
+                api_key_file=info.get("api_key_file") or "",
+            )
+            if isinstance(res.get("profile"), dict):
+                res = dict(res, profile=_redact_profile(res["profile"]))
+            res["inspect"] = dict(info, port=port, base_url=base_url)
+            _emit(res)
             return 0
     except Exception as exc:
         _emit({"ok": False, "error": str(exc)})

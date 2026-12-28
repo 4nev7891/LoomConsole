@@ -150,9 +150,10 @@ def _build_payload(
             {"role": "user", "content": user_content},
         ],
         "temperature": temperature,
-        "max_tokens": max_tokens,
         "stream": use_stream,
     }
+    if max_tokens is not None and max_tokens > 0:
+        payload["max_tokens"] = max_tokens
     if use_stream and include_stream_options:
         payload["stream_options"] = {"include_usage": True}
     if reasoning_effort is not None and backend_cfg.get("supports_reasoning_effort", False):
@@ -220,7 +221,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     engine = str(backend_cfg.get("engine") or "openai")
     raw_model = args.model or os.environ.get("LOCAL_WORKER_MODEL") or str(backend_cfg.get("model_alias") or "auto")
     model_name = _resolve_model(raw_model, raw_base, api_key, engine)
-    max_tokens = args.max_tokens if args.max_tokens is not None else int(backend_cfg.get("default_max_tokens", 8192))
+    max_tokens = args.max_tokens if (args.max_tokens is not None and args.max_tokens > 0) else 0
     temperature = args.temperature if args.temperature is not None else float(backend_cfg.get("default_temperature", 0.3))
 
     path_hints: List[str] = []

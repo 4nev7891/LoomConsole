@@ -41,6 +41,7 @@ LOCAL_WORKER_PY = os.path.join(_HERE, "local_worker.py")
 SERVER_INFO = {"name": "loomc", "version": "3.0.0"}
 DEFAULT_PROTOCOL = "2025-03-26"
 TOOL_TIMEOUT_SEC = 1800
+DEFAULT_WORKER_TIMEOUT_SEC = 300
 
 PARTICIPATION_POLICIES: Dict[str, Dict[str, Any]] = {
     "light": {
@@ -80,6 +81,25 @@ PARTICIPATION_POLICIES: Dict[str, Dict[str, Any]] = {
         ],
     },
 }
+
+
+def load_worker_timeout_sec(data_dir: Optional[str] = None) -> int:
+    """Return per-job timeout_sec from console_prefs.json (clamped 30..3600, default 300s)."""
+    timeout_sec = DEFAULT_WORKER_TIMEOUT_SEC
+    prefs_path = wb.default_prefs_path(data_dir)
+    try:
+        if os.path.isfile(prefs_path):
+            with open(prefs_path, "r", encoding="utf-8-sig") as fh:
+                prefs = json.load(fh)
+            if isinstance(prefs, dict):
+                raw_to = prefs.get("worker_timeout_sec")
+                if raw_to is not None:
+                    t = int(raw_to)
+                    if 30 <= t <= 3600:
+                        timeout_sec = t
+    except (OSError, ValueError, TypeError):
+        pass
+    return timeout_sec
 
 
 def load_participation_level(data_dir: Optional[str] = None) -> str:
@@ -321,7 +341,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "session_id": {"type": "string"},
                 "reasoning_effort": {"type": "string", "enum": _REASONING_EFFORT, "default": "low"},
                 "temperature": {"type": "number", "default": 0.3},
-                "max_tokens": {"type": "integer", "default": 8192},
+                "max_tokens": {"type": "integer", "description": "Optional explicit cap; omitted/0 means no artificial output cap (bounded by timeout_sec and model context)"},
+                "timeout_sec": {"type": "integer", "description": "Optional; defaults to user's LoomC per-job timeout setting (default 300s)"},
                 "stage": {"type": "string", "enum": ["execute", "plan"], "default": "execute"},
                 "backend": {"type": "string"},
                 "auto_start": {"type": "boolean", "default": True},
@@ -405,21 +426,25 @@ TOOLS: List[Dict[str, Any]] = [
 
 
 def _run_local_worker(
-    cmd_base: List[str], task_text: str, extra_args: List[str]
+    cmd_base: List[str], task_text: str, extra_args: List[str], timeout_sec: Optional[int] = None
 ) -> Tuple[int, str, str, dict]:
+    eff_timeout = timeout_sec if (timeout_sec is not None and timeout_sec > 0) else load_worker_timeout_sec()
     tmp = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
     try:
         tmp.write(task_text)
         tmp.close()
         cmd = cmd_base + extra_args + ["--task-file", tmp.name]
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=TOOL_TIMEOUT_SEC,
-        )
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=eff_timeout + 15,
+            )
+        except subprocess.TimeoutExpired:
+            return 124, "", f"ERROR: worker timed out after {eff_timeout}s", {}
     finally:
         try:
             os.unlink(tmp.name)
@@ -438,13 +463,18 @@ def _run_local_worker(
 
 
 def _build_worker_cmd(args: Dict[str, Any], cfg: dict) -> List[str]:
+    raw_mt = args.get("max_tokens")
+    eff_max_tokens = int(raw_mt) if (raw_mt is not None and int(raw_mt) > 0) else 0
+    eff_timeout = _opt_int(args.get("timeout_sec"), load_worker_timeout_sec())
+    eff_timeout = max(30, min(eff_timeout, 3600))
     cmd = [
         sys.executable, "-X", "utf8", LOCAL_WORKER_PY,
         f"--caller={args.get('caller') or 'mcp'}",
         f"--title={args.get('title') or ''}",
         f"--reasoning-effort={args.get('reasoning_effort') or 'low'}",
         f"--temperature={_opt_float(args.get('temperature'), 0.3)}",
-        f"--max-tokens={_opt_int(args.get('max_tokens'), 8192)}",
+        f"--max-tokens={eff_max_tokens}",
+        f"--timeout={eff_timeout}",
         f"--stage={args.get('stage') or 'execute'}",
     ]
     if args.get("open_console", True) is False:
@@ -517,7 +547,10 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     if return_content is None:
         return_content = not bool(write_to_file)
 
-    cmd_base = _build_worker_cmd(args, cfg)
+    eff_timeout = max(30, min(_opt_int(args.get("timeout_sec"), load_worker_timeout_sec()), 3600))
+    cur_args = dict(args)
+    cur_args["timeout_sec"] = eff_timeout
+    cmd_base = _build_worker_cmd(cur_args, cfg)
     retries_used = 0
     current_task = task
     content = ""
@@ -538,7 +571,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
         lines_written = 0
         write_error = ""
 
-        rc, content, stderr_text, metrics = _run_local_worker(cmd_base, current_task, [])
+        rc, content, stderr_text, metrics = _run_local_worker(cmd_base, current_task, [], timeout_sec=eff_timeout)
         job_id = metrics.get("job_id", "")
         worker_status = str(metrics.get("status") or ("DONE" if rc == 0 else "ERROR")).upper()
 
@@ -549,6 +582,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                 "status": worker_status,
                 "returncode": rc,
                 "error": (stderr_text or content)[-1200:],
+                "effective_timeout_sec": eff_timeout,
             }, ensure_ascii=False)
 
         code, unclosed_fence, has_fence = _extract_code_block_detail(content)
@@ -556,7 +590,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
 
         if write_to_file and truncated:
             passed = False
-            verify_tail = "Output truncated before closing code fence (hit max_tokens); keep output concise or raise max_tokens"
+            verify_tail = "Output truncated before closing code fence; disabling reasoning on retry"
             write_error = verify_tail
             if attempt < auto_retry:
                 retries_used += 1
@@ -565,6 +599,8 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                         wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: truncated output")
                     except Exception:
                         pass
+                cur_args["reasoning_effort"] = "none"
+                cmd_base = _build_worker_cmd(cur_args, cfg)
                 current_task = task + "\n\n--- OUTPUT TRUNCATED ---\n" + verify_tail
                 continue
             break
@@ -666,6 +702,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
             "summary": receipt_summary or content[:300],
             "saved_output_tokens": saved_out,
             "participation_level": cur_level,
+            "effective_timeout_sec": eff_timeout,
         }, ensure_ascii=False)
 
     return json.dumps({
@@ -679,6 +716,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
         "error": write_error or (verify_tail if passed is False else ""),
         "saved_output_tokens": saved_out,
         "participation_level": cur_level,
+        "effective_timeout_sec": eff_timeout,
     }, ensure_ascii=False)
 
 
@@ -845,10 +883,15 @@ def _tool_loomc_guide(args: Dict[str, Any]) -> str:
     api_key = wb.load_api_key(cfg)
     engine = str(cfg.get("engine") or "")
     health = _probe_health(base_url, api_key=api_key, engine=engine) if base_url else None
+    timeout_sec = load_worker_timeout_sec()
     return json.dumps({
         "participation_level": lvl,
         "participation_label": pol["label"],
         "policy_summary": pol["summary"],
+        "worker_limits": {
+            "timeout_sec": timeout_sec,
+            "max_tokens": "unlimited (context-bounded)",
+        },
         "delegate_to_loomc": pol["delegate_to_loomc"],
         "keep_on_cloud": pol["keep_on_cloud"],
         "anti_overhead_thresholds": {

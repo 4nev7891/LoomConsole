@@ -161,7 +161,8 @@ class TestMcpRegressions(unittest.TestCase):
             {},
         )
         self.assertIn("--title=-leading-dash", cmd)
-        self.assertIn("--max-tokens=8192", cmd)
+        self.assertIn("--max-tokens=0", cmd)
+        self.assertIn("--timeout=300", cmd)
         self.assertIn("--temperature=0.3", cmd)
 
 

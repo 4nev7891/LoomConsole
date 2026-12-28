@@ -19,6 +19,31 @@ using System.Windows.Forms;
 
 namespace LoomC
 {
+    class PlaceholderTextBox : TextBox
+    {
+        private const int WM_PAINT = 0x000F;
+        public string PlaceholderText = "";
+        public Color PlaceholderColor = Palette.Subtle;
+
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == WM_PAINT && TextLength == 0 && !string.IsNullOrEmpty(PlaceholderText) && IsHandleCreated)
+            {
+                using (Graphics g = Graphics.FromHwnd(Handle))
+                {
+                    Rectangle r = new Rectangle(4, 1, Math.Max(10, Width - 8), Math.Max(10, Height - 2));
+                    TextRenderer.DrawText(g, PlaceholderText, Font, r, PlaceholderColor, BackColor,
+                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                }
+            }
+        }
+    }
+
     public class ChatMessage
     {
         public string Role;
@@ -667,8 +692,7 @@ namespace LoomC
         private FlowLayoutPanel _chatFlow;
         private Panel _composerHost;
         private RoundPanel _composerCard;
-        private TextBox _inputBox;
-        private CleanLabel _placeholder;
+        private PlaceholderTextBox _inputBox;
         private PillButton _sendBtn;
 
         // Sidebar widgets (flat on #F4F4F5 — zero white box!)
@@ -731,6 +755,9 @@ namespace LoomC
         private bool _isGenerating = false;
         private bool _serverLoaded = false;
         private bool _booting = false;
+        private bool _switchingBackend = false;
+        private string _switchingTargetName = "";
+        private int _lastHttpStatus = 0;
         private System.Windows.Forms.Timer _pollTimer;
         private bool _polling = false;
 
@@ -1294,22 +1321,24 @@ namespace LoomC
             {
                 if (idx >= 0 && idx < _attachments.Count)
                 {
+                    DeleteTempAttachment(_attachments[idx]);
                     _attachments.RemoveAt(idx);
                     RefreshAttachmentStrip();
                 }
             };
             _composerCard.Controls.Add(_attachStrip);
 
-            _inputBox = new TextBox();
+            _inputBox = new PlaceholderTextBox();
             _inputBox.Multiline = true; _inputBox.AcceptsReturn = true; _inputBox.AcceptsTab = true;
             _inputBox.BorderStyle = BorderStyle.None;
             _inputBox.BackColor = Palette.FlatSurface; _inputBox.ForeColor = Palette.Ink;
+            _inputBox.PlaceholderText = "输入消息，或拖入文件 / 粘贴截图…";
+            _inputBox.PlaceholderColor = Palette.Subtle;
             _inputBox.Font = UiFonts.Input;
             _inputBox.ScrollBars = ScrollBars.None;
             _inputBox.AllowDrop = true;
             _inputBox.TextChanged += delegate
             {
-                _placeholder.Visible = (_inputBox.TextLength == 0);
                 int lines = (int)Native.SendMessage(_inputBox.Handle, Native.EM_GETLINECOUNT, IntPtr.Zero, IntPtr.Zero);
                 ScrollBars wantSb = lines > 3 ? ScrollBars.Vertical : ScrollBars.None;
                 if (_inputBox.ScrollBars != wantSb) _inputBox.ScrollBars = wantSb;
@@ -1320,8 +1349,8 @@ namespace LoomC
                 _composerCard.FillColor = Palette.CanvasBg;
                 _composerCard.BorderColor = Palette.BorderStrong;
                 _inputBox.BackColor = Palette.CanvasBg;
-                _placeholder.BackColor = Palette.CanvasBg;
                 _composerCard.Invalidate();
+                _inputBox.Invalidate();
                 if (_attachStrip != null) _attachStrip.Invalidate();
             };
             _inputBox.LostFocus += delegate
@@ -1329,8 +1358,8 @@ namespace LoomC
                 _composerCard.FillColor = Palette.FlatSurface;
                 _composerCard.BorderColor = Palette.Border;
                 _inputBox.BackColor = Palette.FlatSurface;
-                _placeholder.BackColor = Palette.FlatSurface;
                 _composerCard.Invalidate();
+                _inputBox.Invalidate();
                 if (_attachStrip != null) _attachStrip.Invalidate();
             };
             _inputBox.KeyDown += async delegate(object s, KeyEventArgs e)
@@ -1354,14 +1383,6 @@ namespace LoomC
                 }
             };
             _composerCard.Controls.Add(_inputBox);
-
-            _placeholder = new CleanLabel();
-            _placeholder.Text = "输入消息，或拖入文件 / 粘贴截图…";
-            _placeholder.Font = UiFonts.Input; _placeholder.ForeColor = Palette.Subtle; _placeholder.BackColor = Palette.FlatSurface;
-            _placeholder.Cursor = Cursors.IBeam; _placeholder.Size = new Size(340, 22);
-            _placeholder.Click += delegate { _inputBox.Focus(); };
-            _composerCard.Controls.Add(_placeholder);
-            _placeholder.BringToFront();
 
             _btnAttach = MakeMiniTool("文件", UiIcon.Paperclip);
             _btnAttach.Size = new Size(56, 26);
@@ -1583,7 +1604,7 @@ namespace LoomC
 
         private void LayoutComposer()
         {
-            if (_composerHost == null || _composerCard == null || _inputBox == null || _placeholder == null || _sendBtn == null || _lblFootStatus == null) return;
+            if (_composerHost == null || _composerCard == null || _inputBox == null || _sendBtn == null || _lblFootStatus == null) return;
             int stripH = (_attachStrip != null && _attachStrip.Visible) ? _attachStrip.DesiredHeight : 0;
             int wantHostH = 116 + stripH;
             if (_composerHost.Height != wantHostH) _composerHost.Height = wantHostH;
@@ -1603,7 +1624,6 @@ namespace LoomC
                 inputTop = 10 + stripH;
             }
             _inputBox.Location = new Point(16, inputTop); _inputBox.Size = new Size(cardW - 32, 42);
-            _placeholder.Location = new Point(16, inputTop - 1); _placeholder.Width = Math.Max(120, cardW - 40);
 
             int barY = cardH - 36;
             int tx = 10;
@@ -1784,13 +1804,55 @@ namespace LoomC
             }
             if (changed)
             {
-                _backend = BackendRegistry.LoadActive();
+                BackendProfile next = BackendRegistry.LoadActive();
+                _switchingBackend = true;
+                _switchingTargetName = (next != null && !string.IsNullOrEmpty(next.DisplayName)) ? next.DisplayName : "本地后端";
+                SetStatusIndicator("切换中…", Palette.AmberDot);
+                if (_btnBackendSwitch != null)
+                {
+                    _btnBackendSwitch.Enabled = false;
+                    _btnBackendSwitch.Text = "切换中…";
+                    _btnBackendSwitch.IconColor = Palette.AmberDot;
+                    _btnBackendSwitch.Width = Math.Max(86, UiText.MeasureSize("切换中…", UiFonts.Small).Width + 46);
+                    _btnBackendSwitch.Invalidate();
+                    LayoutTopBar();
+                }
+                if (_lblFootStatus != null) _lblFootStatus.Text = "正在切换至 " + _switchingTargetName + "…";
+                RefreshBlankWelcomeMessage();
+
+                _backend = next;
                 _apiKey = BackendRegistry.ResolveApiKey(_backend);
                 _liveModelName = "";
+                _lastHttpStatus = 0;
+                _serverLoaded = false;
+                _booting = false;
                 ContextConfigStore.SetConfigPath(_backend.ConfigPath);
                 _ctxCfg = ContextConfigStore.Load();
-                ApplyBackendChrome();
+
                 await PollStatusAsync();
+                if (IsDisposed) return;
+
+                bool autoStarted = false;
+                if (!_serverLoaded && !_booting && !string.IsNullOrEmpty(StartCmd))
+                {
+                    StartBasaltBackground();
+                    autoStarted = true;
+                }
+
+                _switchingBackend = false;
+                if (_btnBackendSwitch != null)
+                {
+                    _btnBackendSwitch.Enabled = true;
+                    _btnBackendSwitch.IconColor = Palette.Muted;
+                }
+                ApplyBackendChrome();
+                RefreshBlankWelcomeMessage();
+                if (_lblFootStatus != null)
+                {
+                    if (_serverLoaded) _lblFootStatus.Text = "已切换至 " + _switchingTargetName;
+                    else if (autoStarted) _lblFootStatus.Text = "已切换至 " + _switchingTargetName + "，正在自动唤起…";
+                    else _lblFootStatus.Text = "已切换至 " + _switchingTargetName + "（当前未运行）";
+                }
             }
         }
 
@@ -2053,6 +2115,49 @@ namespace LoomC
             catch { }
         }
 
+        private string BuildWelcomeMessage()
+        {
+            string disp = (_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "本地 AI";
+            if (_switchingBackend)
+            {
+                string target = !string.IsNullOrEmpty(_switchingTargetName) ? _switchingTargetName : disp;
+                return "正在切换至 " + target + " 并检测连接，请稍候…";
+            }
+            if (_serverLoaded)
+                return "已准备就绪，可直接对话或派发结构化工单。";
+            if (_booting)
+                return "正在启动 " + disp + " 并加载模型权重，请稍候…";
+            if (_lastHttpStatus == 401 || _lastHttpStatus == 403)
+                return "已检测到本地服务（" + BaseUrl + "），但鉴权未通过（HTTP " + _lastHttpStatus + "）。请点击「切换后端」补充或检查 API Key。";
+            if (!string.IsNullOrEmpty(StartCmd))
+                return disp + " 尚未运行。点击左下角「启动服务」或稍候自动唤起，也可点击「切换后端」选择其他引擎。";
+            return "尚未连接到本地 AI 引擎（" + BaseUrl + "）。请先启动本地模型，或点击「切换后端 → 从文件夹导入」选择引擎目录自动识别配置。";
+        }
+
+        private void RefreshBlankWelcomeMessage()
+        {
+            if (IsDisposed || _currentSession == null || !IsBlankSession(_currentSession)) return;
+            if (_currentSession.Messages == null || _currentSession.Messages.Count == 0) return;
+            ChatMessage first = _currentSession.Messages[0];
+            if (first == null || first.Role != "assistant") return;
+
+            string want = BuildWelcomeMessage();
+            string mName = (_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "LoomC";
+            if (first.Content == want && first.ModelName == mName) return;
+
+            first.Content = want;
+            first.ModelName = mName;
+            if (_chatFlow != null && _chatFlow.Controls.Count > 0)
+            {
+                MessageView mv = _chatFlow.Controls[0] as MessageView;
+                if (mv != null && object.ReferenceEquals(mv.Msg, first))
+                {
+                    mv.UpdateContent(false);
+                    mv.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20));
+                }
+            }
+        }
+
         private void CreateNewSession(bool focusInput)
         {
             SaveCurrentSession();
@@ -2068,7 +2173,7 @@ namespace LoomC
             }
             string mName = (_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "LoomC";
             SessionRecord rec = new SessionRecord { Id = NewSessionId(), Title = "新对话", UpdatedAt = DateTime.Now.ToString("MM-dd HH:mm") };
-            rec.Messages.Add(new ChatMessage { Role = "assistant", TimeStr = DateTime.Now.ToString("HH:mm"), Content = "已准备就绪，可直接对话或派发结构化工单。", Meta = "", ModelName = mName });
+            rec.Messages.Add(new ChatMessage { Role = "assistant", TimeStr = DateTime.Now.ToString("HH:mm"), Content = BuildWelcomeMessage(), Meta = "", ModelName = mName });
             _sessions.Insert(0, rec);
             SelectSession(rec);
             if (focusInput) _inputBox.Focus();
@@ -2208,6 +2313,7 @@ namespace LoomC
         {
             if (string.IsNullOrEmpty(StartCmd)) return;
             _booting = true; SetStatusIndicator("启动中", Palette.AmberDot);
+            RefreshBlankWelcomeMessage();
             if (_pollTimer != null) _pollTimer.Interval = 2500;
             try
             {
@@ -2340,8 +2446,10 @@ namespace LoomC
                     using (HttpResponseMessage resp = await _http.SendAsync(req, cts.Token))
                     {
                         if (IsDisposed) return;
+                        _lastHttpStatus = (int)resp.StatusCode;
                         if (resp.IsSuccessStatusCode)
                         {
+                            _lastHttpStatus = 0;
                             string body = await resp.Content.ReadAsStringAsync();
                             if (IsDisposed) return;
                             if (isBasalt) ApplyStatusDict(_json.Deserialize<Dictionary<string, object>>(body));
@@ -2364,6 +2472,7 @@ namespace LoomC
                                 UpdatePowerButton(true);
                                 UpdateUniversalRamTelemetry();
                                 await UpdateUniversalVramTelemetryAsync();
+                                RefreshBlankWelcomeMessage();
                             }
                             if (!IsDisposed && _pollTimer != null) _pollTimer.Interval = 2500;
                             return;
@@ -2371,14 +2480,17 @@ namespace LoomC
                     }
                 }
             }
-            catch { }
+            catch { _lastHttpStatus = 0; }
             finally { _polling = false; }
 
             if (IsDisposed) return;
             _serverLoaded = false;
             UpdateUniversalRamTelemetry();
-            if (_booting) { SetStatusIndicator("加载中", Palette.AmberDot); UpdatePowerButton(true); if (_pollTimer != null) _pollTimer.Interval = 2500; }
+            if (_switchingBackend) { SetStatusIndicator("切换中…", Palette.AmberDot); }
+            else if (_booting) { SetStatusIndicator("加载中", Palette.AmberDot); UpdatePowerButton(true); if (_pollTimer != null) _pollTimer.Interval = 2500; }
+            else if (_lastHttpStatus == 401 || _lastHttpStatus == 403) { SetStatusIndicator("鉴权失败", Palette.RedDot); UpdatePowerButton(false); if (_pollTimer != null) _pollTimer.Interval = 5000; }
             else { SetStatusIndicator("未连接", Palette.Subtle); UpdatePowerButton(false); if (_pollTimer != null) _pollTimer.Interval = 5000; }
+            RefreshBlankWelcomeMessage();
         }
 
         private double GetNum(Dictionary<string, object> d, string k, double defVal)
@@ -2396,6 +2508,7 @@ namespace LoomC
             else if (loading || _booting) SetStatusIndicator("加载中", Palette.AmberDot);
             else SetStatusIndicator("已卸载", Palette.Subtle);
             UpdatePowerButton(true);
+            RefreshBlankWelcomeMessage();
 
             if (loaded && d.ContainsKey("cache_max_tokens"))
             {
@@ -2574,7 +2687,6 @@ namespace LoomC
                     payload["model"] = activeModel;
                     payload["messages"] = messages;
                     payload["temperature"] = (_prefs.WorkerMode || useTools) ? 0.3 : 0.7;
-                    payload["max_tokens"] = 8192;
                     payload["stream"] = true;
                     if (_backend != null && _backend.SupportsReasoningEffort) payload["reasoning_effort"] = SelectedEffort();
                     if (toolSchemas != null && toolSchemas.Count > 0)
