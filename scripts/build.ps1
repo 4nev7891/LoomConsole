@@ -36,7 +36,10 @@ $args = @(
     "/r:System.Windows.Forms.dll",
     "/r:System.Drawing.dll",
     "/r:System.Net.Http.dll",
-    "/r:System.Web.Extensions.dll"
+    "/r:System.Web.Extensions.dll",
+    "/r:System.IO.Compression.dll",
+    "/r:System.Xml.dll",
+    "/r:System.Xml.Linq.dll"
 )
 if (Test-Path $ico) { $args += "/win32icon:$ico" }
 if (Test-Path $mark) { $args += "/resource:$mark,LoomC.mark.png" }

@@ -23,6 +23,8 @@ namespace LoomC
         public bool AutoOpenOnDispatch;
         public int ReasoningEffortIndex;
         public bool OnboardingDone;
+        public bool WebSearchEnabled;
+        public bool ComputerUseEnabled;
 
         public ConsolePrefs()
         {
@@ -34,6 +36,8 @@ namespace LoomC
             AutoOpenOnDispatch = true;
             ReasoningEffortIndex = 0;
             OnboardingDone = false;
+            WebSearchEnabled = false;
+            ComputerUseEnabled = false;
         }
 
         private static JavaScriptSerializer MakeJson()
@@ -70,6 +74,8 @@ namespace LoomC
                 p.EnterToSend = GetBool(d, "enter_to_send", true);
                 p.AutoOpenOnDispatch = GetBool(d, "auto_open_on_dispatch", true);
                 p.OnboardingDone = GetBool(d, "onboarding_done", false);
+                p.WebSearchEnabled = GetBool(d, "web_search_enabled", false);
+                p.ComputerUseEnabled = GetBool(d, "computer_use_enabled", false);
 
                 if (d.ContainsKey("reasoning_effort_index") && d["reasoning_effort_index"] != null)
                 {
@@ -108,6 +114,8 @@ namespace LoomC
                 d["auto_open_on_dispatch"] = p.AutoOpenOnDispatch;
                 d["reasoning_effort_index"] = p.ReasoningEffortIndex;
                 d["onboarding_done"] = p.OnboardingDone;
+                d["web_search_enabled"] = p.WebSearchEnabled;
+                d["computer_use_enabled"] = p.ComputerUseEnabled;
                 if (!d.ContainsKey("custom_agents")) d["custom_agents"] = new object[0];
                 AppPaths.AtomicWriteText(prefsPath, js.Serialize(d));
             }

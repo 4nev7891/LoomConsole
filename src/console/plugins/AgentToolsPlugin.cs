@@ -1,0 +1,962 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace LoomC
+{
+    public class ToolCallRecord
+    {
+        public string Id;
+        public string Name;
+        public string ArgsBrief;
+        public string Summary;
+        public string Output;
+        public long ElapsedMs;
+        public bool Ok;
+    }
+
+    public static class AgentToolRegistry
+    {
+        private static readonly HttpClient _httpClient;
+
+        static AgentToolRegistry()
+        {
+            _httpClient = new HttpClient();
+            _httpClient.Timeout = TimeSpan.FromSeconds(10);
+            _httpClient.DefaultRequestHeaders.Add("User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+        }
+
+        public static List<Dictionary<string, object>> GetToolSchemas(bool webEnabled, bool computerEnabled)
+        {
+            var list = new List<Dictionary<string, object>>();
+
+            if (webEnabled)
+            {
+                list.Add(BuildToolSchema("web_search",
+                    "搜索互联网获取实时信息，返回标题、链接与摘要",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "query", new Dictionary<string, object> { { "type", "string" }, { "description", "搜索关键词" } } },
+                                { "max_results", new Dictionary<string, object> { { "type", "integer" }, { "description", "最大结果数，默认5，上限8" } } }
+                            }
+                        },
+                        { "required", new string[] { "query" } }
+                    }));
+
+                list.Add(BuildToolSchema("web_fetch",
+                    "抓取指定网页正文纯文本内容",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "url", new Dictionary<string, object> { { "type", "string" }, { "description", "目标网页URL" } } },
+                                { "max_chars", new Dictionary<string, object> { { "type", "integer" }, { "description", "最大字符数，默认8000" } } }
+                            }
+                        },
+                        { "required", new string[] { "url" } }
+                    }));
+            }
+
+            if (computerEnabled)
+            {
+                list.Add(BuildToolSchema("read_file",
+                    "读取本地文件指定行范围内容",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "path", new Dictionary<string, object> { { "type", "string" }, { "description", "文件绝对路径" } } },
+                                { "start_line", new Dictionary<string, object> { { "type", "integer" }, { "description", "起始行号（1-indexed）" } } },
+                                { "end_line", new Dictionary<string, object> { { "type", "integer" }, { "description", "结束行号（1-indexed）" } } }
+                            }
+                        },
+                        { "required", new string[] { "path" } }
+                    }));
+
+                list.Add(BuildToolSchema("list_dir",
+                    "列出目录中的文件与子目录",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "path", new Dictionary<string, object> { { "type", "string" }, { "description", "目录绝对路径" } } },
+                                { "max_entries", new Dictionary<string, object> { { "type", "integer" }, { "description", "最大条目数，默认60" } } }
+                            }
+                        },
+                        { "required", new string[] { "path" } }
+                    }));
+
+                list.Add(BuildToolSchema("search_files",
+                    "在目录下按文件名模糊查找文件",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "root", new Dictionary<string, object> { { "type", "string" }, { "description", "搜索根目录" } } },
+                                { "pattern", new Dictionary<string, object> { { "type", "string" }, { "description", "文件名模式（支持通配符或子串）" } } },
+                                { "max_results", new Dictionary<string, object> { { "type", "integer" }, { "description", "最大结果数，默认30" } } }
+                            }
+                        },
+                        { "required", new string[] { "root", "pattern" } }
+                    }));
+
+                list.Add(BuildToolSchema("system_info",
+                    "查看本机系统、CPU、内存、磁盘剩余空间与当前本地时间",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>() },
+                        { "required", new string[] { } }
+                    }));
+
+                list.Add(BuildToolSchema("write_file",
+                    "写入或追加本地文本文件（需用户确认）",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "path", new Dictionary<string, object> { { "type", "string" }, { "description", "目标文件路径" } } },
+                                { "content", new Dictionary<string, object> { { "type", "string" }, { "description", "写入内容" } } },
+                                { "append", new Dictionary<string, object> { { "type", "boolean" }, { "description", "是否追加模式，默认false" } } }
+                            }
+                        },
+                        { "required", new string[] { "path", "content" } }
+                    }));
+
+                list.Add(BuildToolSchema("run_command",
+                    "运行PowerShell命令并返回输出（需用户确认）",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "command", new Dictionary<string, object> { { "type", "string" }, { "description", "PowerShell命令" } } },
+                                { "cwd", new Dictionary<string, object> { { "type", "string" }, { "description", "工作目录（可选）" } } },
+                                { "timeout_sec", new Dictionary<string, object> { { "type", "integer" }, { "description", "超时秒数，默认20，上限60" } } }
+                            }
+                        },
+                        { "required", new string[] { "command" } }
+                    }));
+
+                list.Add(BuildToolSchema("open_target",
+                    "用系统默认程序打开本地文件、文件夹或网址（需用户确认）",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "target", new Dictionary<string, object> { { "type", "string" }, { "description", "文件路径、文件夹路径或URL" } } }
+                            }
+                        },
+                        { "required", new string[] { "target" } }
+                    }));
+            }
+
+            return list;
+        }
+
+        private static Dictionary<string, object> BuildToolSchema(string name, string description, Dictionary<string, object> parameters)
+        {
+            var func = new Dictionary<string, object>
+            {
+                { "name", name },
+                { "description", description },
+                { "parameters", parameters }
+            };
+            return new Dictionary<string, object>
+            {
+                { "type", "function" },
+                { "function", func }
+            };
+        }
+
+        public static string BuildToolSystemHint(bool webEnabled, bool computerEnabled)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("你已启用以下工具：");
+            if (webEnabled)
+            {
+                sb.AppendLine("- web_search：搜索互联网获取实时信息");
+                sb.AppendLine("- web_fetch：抓取网页正文内容");
+            }
+            if (computerEnabled)
+            {
+                sb.AppendLine("- read_file：读取本地文件");
+                sb.AppendLine("- list_dir：列出目录内容");
+                sb.AppendLine("- search_files：按文件名搜索文件");
+                sb.AppendLine("- system_info：查看系统信息");
+                sb.AppendLine("- write_file：写入本地文件（需确认）");
+                sb.AppendLine("- run_command：运行命令（需确认）");
+                sb.AppendLine("- open_target：打开文件/文件夹/网址（需确认）");
+            }
+            sb.AppendLine("请优先使用工具获取真实信息，不要编造结果。");
+            return sb.ToString();
+        }
+
+        public static bool NeedsConfirmation(string toolName)
+        {
+            return toolName == "write_file" || toolName == "run_command" || toolName == "open_target";
+        }
+
+        public static string FormatArgsBrief(string toolName, Dictionary<string, object> args)
+        {
+            if (args == null || args.Count == 0)
+            {
+                return toolName + "()";
+            }
+
+            var parts = new List<string>();
+            foreach (var kv in args)
+            {
+                string val = "";
+                if (kv.Value != null)
+                {
+                    val = kv.Value.ToString();
+                    if (val.Length > 30)
+                    {
+                        val = val.Substring(0, 30) + "...";
+                    }
+                }
+                parts.Add(kv.Key + "=" + val);
+            }
+
+            string result = toolName + "(" + string.Join(", ", parts.ToArray()) + ")";
+            if (result.Length > 90)
+            {
+                result = result.Substring(0, 87) + "...";
+            }
+            return result;
+        }
+
+        public static async Task<ToolCallRecord> ExecuteToolAsync(string id, string name, Dictionary<string, object> args, CancellationToken ct)
+        {
+            var sw = Stopwatch.StartNew();
+            var record = new ToolCallRecord();
+            record.Id = id;
+            record.Name = name;
+            record.ArgsBrief = FormatArgsBrief(name, args);
+
+            try
+            {
+                string output;
+                switch (name)
+                {
+                    case "web_search":
+                        output = await WebSearchAsync(args, ct);
+                        break;
+                    case "web_fetch":
+                        output = await WebFetchAsync(args, ct);
+                        break;
+                    case "read_file":
+                        output = ReadFile(args);
+                        break;
+                    case "list_dir":
+                        output = ListDir(args);
+                        break;
+                    case "search_files":
+                        output = SearchFiles(args);
+                        break;
+                    case "system_info":
+                        output = GetSystemInfo();
+                        break;
+                    case "write_file":
+                        output = WriteFile(args);
+                        break;
+                    case "run_command":
+                        output = await RunCommandAsync(args, ct);
+                        break;
+                    case "open_target":
+                        output = OpenTarget(args);
+                        break;
+                    default:
+                        output = "未知工具: " + name;
+                        record.Ok = false;
+                        break;
+                }
+
+                record.Output = output;
+                record.Summary = output.Length > 200 ? output.Substring(0, 200) + "..." : output;
+                if (record.Output == null || !record.Output.StartsWith("错误"))
+                {
+                    record.Ok = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                record.Output = "错误: " + ex.Message;
+                record.Summary = record.Output;
+                record.Ok = false;
+            }
+
+            sw.Stop();
+            record.ElapsedMs = sw.ElapsedMilliseconds;
+            return record;
+        }
+
+        private static async Task<string> WebSearchAsync(Dictionary<string, object> args, CancellationToken ct)
+        {
+            string query = GetArgString(args, "query", "");
+            if (string.IsNullOrEmpty(query))
+            {
+                return "错误: query 参数为空";
+            }
+
+            int maxResults = GetArgInt(args, "max_results", 5);
+            if (maxResults > 8) maxResults = 8;
+            if (maxResults < 1) maxResults = 1;
+
+            try
+            {
+                string url = "https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query);
+                string html = await _httpClient.GetStringAsync(url);
+
+                var results = new List<string>();
+                var titleLinkRegex = new Regex(@"<a[^>]+class=""result__a""[^>]+href=""([^""]+)""[^>]*>(.*?)</a>", RegexOptions.Singleline);
+                var snippetRegex = new Regex(@"<a[^>]+class=""result__snippet""[^>]*>(.*?)</a>", RegexOptions.Singleline);
+
+                var titleMatches = titleLinkRegex.Matches(html);
+                var snippetMatches = snippetRegex.Matches(html);
+
+                for (int i = 0; i < Math.Min(titleMatches.Count, maxResults); i++)
+                {
+                    string link = titleMatches[i].Groups[1].Value;
+                    string title = Regex.Replace(titleMatches[i].Groups[2].Value, @"<[^>]+>", "").Trim();
+                    string snippet = "";
+                    if (i < snippetMatches.Count)
+                    {
+                        snippet = Regex.Replace(snippetMatches[i].Groups[1].Value, @"<[^>]+>", "").Trim();
+                    }
+                    results.Add(string.Format("{0}. {1}\n   链接: {2}\n   摘要: {3}", i + 1, title, link, snippet));
+                }
+
+                if (results.Count == 0)
+                {
+                    return "未找到搜索结果";
+                }
+
+                return string.Join("\n\n", results.ToArray());
+            }
+            catch (Exception ex)
+            {
+                return "错误: 搜索失败 - " + ex.Message;
+            }
+        }
+
+        private static async Task<string> WebFetchAsync(Dictionary<string, object> args, CancellationToken ct)
+        {
+            string url = GetArgString(args, "url", "");
+            if (string.IsNullOrEmpty(url))
+            {
+                return "错误: url 参数为空";
+            }
+
+            if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                return "错误: 仅允许 http:// 或 https:// 协议";
+            }
+
+            int maxChars = GetArgInt(args, "max_chars", 8000);
+
+            try
+            {
+                var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+                var stream = await response.Content.ReadAsStreamAsync();
+                var buffer = new byte[512 * 1024];
+                int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, ct);
+                string html = Encoding.UTF8.GetString(buffer, 0, bytesRead);
+
+                html = Regex.Replace(html, @"<script[^>]*>[\s\S]*?</script>", "", RegexOptions.IgnoreCase);
+                html = Regex.Replace(html, @"<style[^>]*>[\s\S]*?</style>", "", RegexOptions.IgnoreCase);
+                html = Regex.Replace(html, @"<[^>]+>", " ");
+                html = WebUtility.HtmlDecode(html);
+                html = Regex.Replace(html, @"\s+", " ").Trim();
+
+                if (html.Length > maxChars)
+                {
+                    html = html.Substring(0, maxChars) + "...";
+                }
+
+                return html;
+            }
+            catch (Exception ex)
+            {
+                return "错误: 抓取失败 - " + ex.Message;
+            }
+        }
+
+        private static string ReadFile(Dictionary<string, object> args)
+        {
+            string path = GetArgString(args, "path", "");
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                return "错误: 文件不存在 - " + path;
+            }
+
+            int startLine = GetArgInt(args, "start_line", 1);
+            int endLine = GetArgInt(args, "end_line", int.MaxValue);
+
+            try
+            {
+                var lines = File.ReadAllLines(path, Encoding.UTF8);
+                var sb = new StringBuilder();
+                int charCount = 0;
+                const int maxChars = 16000;
+
+                for (int i = startLine - 1; i < lines.Length && i < endLine; i++)
+                {
+                    string line = string.Format("{0,4}: {1}", i + 1, lines[i]);
+                    if (charCount + line.Length > maxChars)
+                    {
+                        sb.AppendLine("... (内容截断)");
+                        break;
+                    }
+                    sb.AppendLine(line);
+                    charCount += line.Length;
+                }
+
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                return "错误: 读取失败 - " + ex.Message;
+            }
+        }
+
+        private static string ListDir(Dictionary<string, object> args)
+        {
+            string path = GetArgString(args, "path", "");
+            if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
+            {
+                return "错误: 目录不存在 - " + path;
+            }
+
+            int maxEntries = GetArgInt(args, "max_entries", 60);
+            var sb = new StringBuilder();
+            int count = 0;
+
+            try
+            {
+                foreach (var dir in Directory.GetDirectories(path))
+                {
+                    if (count >= maxEntries) break;
+                    sb.AppendLine("[DIR]  " + Path.GetFileName(dir));
+                    count++;
+                }
+
+                foreach (var file in Directory.GetFiles(path))
+                {
+                    if (count >= maxEntries) break;
+                    var fi = new FileInfo(file);
+                    sb.AppendLine(string.Format("[FILE] {0} ({1:N0} bytes)", Path.GetFileName(file), fi.Length));
+                    count++;
+                }
+
+                if (count == 0)
+                {
+                    return "目录为空";
+                }
+
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                return "错误: 列出目录失败 - " + ex.Message;
+            }
+        }
+
+        private static string SearchFiles(Dictionary<string, object> args)
+        {
+            string root = GetArgString(args, "root", "");
+            string pattern = GetArgString(args, "pattern", "");
+            int maxResults = GetArgInt(args, "max_results", 30);
+
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+            {
+                return "错误: 根目录不存在 - " + root;
+            }
+
+            if (string.IsNullOrEmpty(pattern))
+            {
+                return "错误: pattern 参数为空";
+            }
+
+            var results = new List<string>();
+            try
+            {
+                SearchFilesRecursive(root, pattern, maxResults, results, 0);
+            }
+            catch { }
+
+            if (results.Count == 0)
+            {
+                return "未找到匹配文件";
+            }
+
+            return string.Join("\n", results.ToArray());
+        }
+
+        private static void SearchFilesRecursive(string dir, string pattern, int maxResults, List<string> results, int depth)
+        {
+            if (depth > 10 || results.Count >= maxResults) return;
+
+            try
+            {
+                foreach (var file in Directory.GetFiles(dir))
+                {
+                    if (results.Count >= maxResults) return;
+                    string fileName = Path.GetFileName(file);
+                    if (pattern.Contains("*") || pattern.Contains("?"))
+                    {
+                        if (MatchesWildcard(fileName, pattern))
+                        {
+                            results.Add(file);
+                        }
+                    }
+                    else if (fileName.IndexOf(pattern, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        results.Add(file);
+                    }
+                }
+
+                foreach (var subDir in Directory.GetDirectories(dir))
+                {
+                    if (results.Count >= maxResults) return;
+                    try
+                    {
+                        SearchFilesRecursive(subDir, pattern, maxResults, results, depth + 1);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static bool MatchesWildcard(string input, string pattern)
+        {
+            string regexPattern = "^" + Regex.Escape(pattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
+            return Regex.IsMatch(input, regexPattern, RegexOptions.IgnoreCase);
+        }
+
+        private static string GetSystemInfo()
+        {
+            var sb = new StringBuilder();
+
+            sb.AppendLine("=== 系统信息 ===");
+            sb.AppendLine("操作系统: " + Environment.OSVersion.ToString());
+            sb.AppendLine("CPU核数: " + Environment.ProcessorCount);
+            sb.AppendLine("当前时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+
+            try
+            {
+                Native.MEMORYSTATUSEX memStatus = new Native.MEMORYSTATUSEX();
+                if (Native.GlobalMemoryStatusEx(memStatus))
+                {
+                    double totalMem = memStatus.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
+                    double availMem = memStatus.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+                    double usedMem = totalMem - availMem;
+                    sb.AppendLine(string.Format("内存: 总计 {0:N1} GB, 已用 {1:N1} GB ({2:N1}%), 可用 {3:N1} GB",
+                        totalMem, usedMem, memStatus.dwMemoryLoad, availMem));
+                }
+            }
+            catch { }
+
+            try
+            {
+                foreach (var drive in DriveInfo.GetDrives())
+                {
+                    if (drive.IsReady && drive.DriveType == DriveType.Fixed)
+                    {
+                        double total = drive.TotalSize / (1024.0 * 1024.0 * 1024.0);
+                        double free = drive.TotalFreeSpace / (1024.0 * 1024.0 * 1024.0);
+                        sb.AppendLine(string.Format("磁盘 {0}: 总计 {1:N1} GB, 剩余 {2:N1} GB",
+                            drive.Name, total, free));
+                    }
+                }
+            }
+            catch { }
+
+            return sb.ToString();
+        }
+
+        private static string WriteFile(Dictionary<string, object> args)
+        {
+            string path = GetArgString(args, "path", "");
+            string content = GetArgString(args, "content", "");
+            bool append = GetArgBool(args, "append", false);
+
+            if (string.IsNullOrEmpty(path))
+            {
+                return "错误: path 参数为空";
+            }
+
+            try
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var encoding = new UTF8Encoding(false);
+                if (append)
+                {
+                    File.AppendAllText(path, content, encoding);
+                }
+                else
+                {
+                    File.WriteAllText(path, content, encoding);
+                }
+
+                return "成功写入文件: " + path;
+            }
+            catch (Exception ex)
+            {
+                return "错误: 写入失败 - " + ex.Message;
+            }
+        }
+
+        private static async Task<string> RunCommandAsync(Dictionary<string, object> args, CancellationToken ct)
+        {
+            string command = GetArgString(args, "command", "");
+            string cwd = GetArgString(args, "cwd", "");
+            int timeoutSec = GetArgInt(args, "timeout_sec", 20);
+            if (timeoutSec > 60) timeoutSec = 60;
+            if (timeoutSec < 1) timeoutSec = 1;
+
+            if (string.IsNullOrEmpty(command))
+            {
+                return "错误: command 参数为空";
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo();
+                psi.FileName = "powershell.exe";
+                psi.Arguments = "-NoProfile -Command " + command;
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                if (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd))
+                {
+                    psi.WorkingDirectory = cwd;
+                }
+
+                var process = new Process();
+                process.StartInfo = psi;
+                process.Start();
+
+                var stdoutTask = process.StandardOutput.ReadToEndAsync();
+                var stderrTask = process.StandardError.ReadToEndAsync();
+
+                var completed = await Task.WhenAny(
+                    Task.WhenAll(stdoutTask, stderrTask),
+                    Task.Delay(timeoutSec * 1000, ct));
+
+                string output;
+                if (completed == stdoutTask || process.HasExited)
+                {
+                    string stdout = await stdoutTask;
+                    string stderr = await stderrTask;
+                    output = stdout;
+                    if (!string.IsNullOrEmpty(stderr))
+                    {
+                        output += "\n[STDERR]\n" + stderr;
+                    }
+                }
+                else
+                {
+                    try { process.Kill(); } catch { }
+                    return "错误: 命令超时 (" + timeoutSec + "秒)";
+                }
+
+                const int maxOutput = 12000;
+                if (output.Length > maxOutput)
+                {
+                    output = output.Substring(0, maxOutput) + "\n... (输出截断)";
+                }
+
+                return string.IsNullOrEmpty(output) ? "(无输出)" : output;
+            }
+            catch (Exception ex)
+            {
+                return "错误: 命令执行失败 - " + ex.Message;
+            }
+        }
+
+        private static string OpenTarget(Dictionary<string, object> args)
+        {
+            string target = GetArgString(args, "target", "");
+            if (string.IsNullOrEmpty(target))
+            {
+                return "错误: target 参数为空";
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo(target);
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+                return "已打开: " + target;
+            }
+            catch (Exception ex)
+            {
+                return "错误: 打开失败 - " + ex.Message;
+            }
+        }
+
+        public static List<Dictionary<string, object>> ParseXmlToolCalls(string content)
+        {
+            var results = new List<Dictionary<string, object>>();
+            if (string.IsNullOrEmpty(content)) return results;
+
+            var regex = new Regex(@"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", RegexOptions.Singleline);
+            var matches = regex.Matches(content);
+
+            var serializer = new JavaScriptSerializer();
+            int idx = 0;
+
+            foreach (Match match in matches)
+            {
+                try
+                {
+                    string json = match.Groups[1].Value;
+                    var parsed = serializer.Deserialize<Dictionary<string, object>>(json);
+
+                    string name = "";
+                    if (parsed.ContainsKey("name"))
+                    {
+                        name = parsed["name"] != null ? parsed["name"].ToString() : "";
+                    }
+
+                    object arguments = null;
+                    if (parsed.ContainsKey("arguments"))
+                    {
+                        arguments = parsed["arguments"];
+                    }
+
+                    var toolCall = new Dictionary<string, object>
+                    {
+                        { "id", "call_" + idx.ToString() },
+                        { "name", name },
+                        { "arguments", arguments }
+                    };
+
+                    results.Add(toolCall);
+                    idx++;
+                }
+                catch { }
+            }
+
+            return results;
+        }
+
+        private static string GetArgString(Dictionary<string, object> args, string key, string defaultValue)
+        {
+            if (args == null || !args.ContainsKey(key) || args[key] == null)
+            {
+                return defaultValue;
+            }
+            return args[key].ToString();
+        }
+
+        private static int GetArgInt(Dictionary<string, object> args, string key, int defaultValue)
+        {
+            if (args == null || !args.ContainsKey(key) || args[key] == null)
+            {
+                return defaultValue;
+            }
+            try
+            {
+                return Convert.ToInt32(args[key]);
+            }
+            catch
+            {
+                return defaultValue;
+            }
+        }
+
+        private static bool GetArgBool(Dictionary<string, object> args, string key, bool defaultValue)
+        {
+            if (args == null || !args.ContainsKey(key) || args[key] == null)
+            {
+                return defaultValue;
+            }
+            try
+            {
+                return Convert.ToBoolean(args[key]);
+            }
+            catch
+            {
+                return defaultValue;
+            }
+        }
+    }
+
+    public class ToolConfirmDialog : Form
+    {
+        public bool Approved { get; private set; }
+        public bool AutoApproveSession { get; private set; }
+
+        private ModernCheckBox _autoApproveCheck;
+        private PillButton _btnReject;
+        private PillButton _btnAllow;
+
+        public ToolConfirmDialog(string toolName, string argsDetail)
+        {
+            this.Approved = false;
+            this.AutoApproveSession = false;
+
+            this.Text = "操作确认";
+            this.FormBorderStyle = FormBorderStyle.FixedDialog;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.StartPosition = FormStartPosition.CenterParent;
+            this.ClientSize = new Size(440, 304);
+            this.BackColor = Palette.CanvasBg;
+            this.ShowInTaskbar = false;
+
+            var titleLabel = new CleanLabel();
+            titleLabel.Text = "电脑操作权限确认";
+            titleLabel.Font = UiFonts.Heading;
+            titleLabel.ForeColor = Palette.Ink;
+            titleLabel.Location = new Point(22, 16);
+            titleLabel.Size = new Size(390, 24);
+            this.Controls.Add(titleLabel);
+
+            var toolNameLabel = new CleanLabel();
+            toolNameLabel.Text = "工具: " + toolName;
+            toolNameLabel.Font = UiFonts.Small;
+            toolNameLabel.ForeColor = Palette.Muted;
+            toolNameLabel.Location = new Point(22, 44);
+            toolNameLabel.Size = new Size(390, 20);
+            this.Controls.Add(toolNameLabel);
+
+            var detailPanel = new RoundPanel();
+            detailPanel.Location = new Point(22, 70);
+            detailPanel.Size = new Size(396, 126);
+            detailPanel.Radius = 10;
+            detailPanel.FillColor = Palette.FlatSurface;
+            detailPanel.BorderColor = Palette.Border;
+            this.Controls.Add(detailPanel);
+
+            var detailTextBox = new TextBox();
+            detailTextBox.Multiline = true;
+            detailTextBox.ReadOnly = true;
+            detailTextBox.ScrollBars = ScrollBars.Vertical;
+            detailTextBox.BackColor = Palette.FlatSurface;
+            detailTextBox.ForeColor = Palette.Ink;
+            detailTextBox.BorderStyle = BorderStyle.None;
+            detailTextBox.Font = UiFonts.Code;
+            detailTextBox.Text = argsDetail;
+            detailTextBox.Location = new Point(12, 10);
+            detailTextBox.Size = new Size(372, 106);
+            detailPanel.Controls.Add(detailTextBox);
+
+            _autoApproveCheck = new ModernCheckBox();
+            _autoApproveCheck.Location = new Point(22, 210);
+            _autoApproveCheck.Size = new Size(18, 18);
+            this.Controls.Add(_autoApproveCheck);
+
+            var autoLbl = new CleanLabel();
+            autoLbl.Text = "本会话自动允许操作电脑";
+            autoLbl.Font = UiFonts.Small;
+            autoLbl.ForeColor = Palette.Muted;
+            autoLbl.Cursor = Cursors.Hand;
+            autoLbl.Location = new Point(46, 208);
+            autoLbl.Size = new Size(220, 22);
+            autoLbl.Click += delegate { _autoApproveCheck.Checked = !_autoApproveCheck.Checked; };
+            this.Controls.Add(autoLbl);
+
+            _btnReject = new PillButton();
+            _btnReject.Text = "拒绝";
+            _btnReject.Font = UiFonts.Small;
+            _btnReject.Radius = 9;
+            _btnReject.Location = new Point(226, 250);
+            _btnReject.Size = new Size(88, 34);
+            _btnReject.FillColor = Palette.FlatSurface;
+            _btnReject.HoverColor = Palette.SurfaceHover;
+            _btnReject.PressColor = Palette.SurfaceActive;
+            _btnReject.BorderColor = Palette.Border;
+            _btnReject.TextColor = Palette.Ink;
+            _btnReject.Click += new EventHandler(BtnReject_Click);
+            this.Controls.Add(_btnReject);
+
+            _btnAllow = new PillButton();
+            _btnAllow.Text = "允许一次";
+            _btnAllow.Font = UiFonts.SmallBold;
+            _btnAllow.Radius = 9;
+            _btnAllow.Location = new Point(324, 250);
+            _btnAllow.Size = new Size(94, 34);
+            _btnAllow.FillColor = Palette.Primary;
+            _btnAllow.HoverColor = Palette.PrimaryHover;
+            _btnAllow.PressColor = Palette.PrimaryPress;
+            _btnAllow.BorderColor = Color.Transparent;
+            _btnAllow.TextColor = Color.White;
+            _btnAllow.Click += new EventHandler(BtnAllow_Click);
+            this.Controls.Add(_btnAllow);
+
+            this.KeyPreview = true;
+            this.KeyDown += new KeyEventHandler(ToolConfirmDialog_KeyDown);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Native.ApplyDwmCaption(Handle, Palette.CanvasBg, Palette.Ink, Palette.Border);
+        }
+
+        private void BtnReject_Click(object sender, EventArgs e)
+        {
+            this.Approved = false;
+            this.AutoApproveSession = false;
+            this.Close();
+        }
+
+        private void BtnAllow_Click(object sender, EventArgs e)
+        {
+            this.Approved = true;
+            this.AutoApproveSession = _autoApproveCheck.Checked;
+            this.Close();
+        }
+
+        private void ToolConfirmDialog_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                this.Approved = false;
+                this.AutoApproveSession = false;
+                this.Close();
+            }
+            else if (e.KeyCode == Keys.Enter)
+            {
+                this.Approved = true;
+                this.AutoApproveSession = _autoApproveCheck.Checked;
+                this.Close();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+        }
+    }
+}

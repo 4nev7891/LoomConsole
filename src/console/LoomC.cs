@@ -34,6 +34,10 @@ namespace LoomC
         public string ModelName;
         public double DecodeTps;
         public double TotalSec;
+        public List<string> AttachmentLabels;
+        public List<string> AttachmentPaths;
+        public List<ToolCallRecord> ToolCalls;
+        public bool ToolsExpanded;
     }
 
     public class SessionRecord
@@ -52,28 +56,49 @@ namespace LoomC
         private BrandAvatarBox _avatarBox;
         private CleanLabel _hdrName;
         private CapsuleBadge _hdrBadge;
+        private CleanLabel _userAttachLbl;
         private PillButton _thinkToggle;
         private RoundPanel _thinkCard;
         private RichTextBox _thinkBox;
+        private PillButton _toolsToggle;
+        private RoundPanel _toolsCard;
+        private RichTextBox _toolsBox;
         private RichTextBox _bodyBox;
         private Panel _footerRow;
         private IconButton _btnCopy;
+        private IconButton _btnRegen;
+        private IconButton _btnRecall;
         private UsagePill _usagePill;
         private CleanLabel _lblTimeMeta;
         private System.Windows.Forms.Timer _copyResetTimer;
         private Action _onRelayout;
+        private Action<ChatMessage> _onRecall;
+        private Action<ChatMessage> _onRegenerate;
+        private bool _canModify;
         private bool _showUsage;
         private bool _streaming;
 
-        public MessageView(ChatMessage msg, bool showUsage, Action onRelayout)
+        public MessageView(ChatMessage msg, bool showUsage, Action onRelayout,
+            Action<ChatMessage> onRecall = null, Action<ChatMessage> onRegenerate = null, bool canModify = true)
         {
             Msg = msg;
             _showUsage = showUsage;
             _onRelayout = onRelayout;
+            _onRecall = onRecall;
+            _onRegenerate = onRegenerate;
+            _canModify = canModify;
 
             BackColor = Palette.CanvasBg;
             Margin = new Padding(0, 6, 0, 8);
             Padding = new Padding(0);
+
+            _copyResetTimer = new System.Windows.Forms.Timer();
+            _copyResetTimer.Interval = 1200;
+            _copyResetTimer.Tick += delegate
+            {
+                _copyResetTimer.Stop();
+                if (_btnCopy != null) { _btnCopy.LeftIcon = UiIcon.Copy; _btnCopy.IconColor = Palette.Muted; _btnCopy.Invalidate(); }
+            };
 
             if (msg.Role == "user")
             {
@@ -85,9 +110,45 @@ namespace LoomC
                 _card = rp;
                 Controls.Add(_card);
 
+                if (msg.AttachmentLabels != null && msg.AttachmentLabels.Count > 0)
+                {
+                    _userAttachLbl = new CleanLabel();
+                    _userAttachLbl.Font = UiFonts.Tiny;
+                    _userAttachLbl.ForeColor = Palette.Muted;
+                    _userAttachLbl.LeftIcon = UiIcon.Paperclip;
+                    _userAttachLbl.IconSize = 11;
+                    _userAttachLbl.IconGap = 4;
+                    _userAttachLbl.Text = string.Join(" · ", msg.AttachmentLabels.ToArray());
+                    _card.Controls.Add(_userAttachLbl);
+                }
+
                 _bodyBox = MakeRichBox(Palette.UserBubbleBg, Palette.Ink);
                 _card.Controls.Add(_bodyBox);
                 RenderPlain(_bodyBox, msg.Content);
+
+                _footerRow = new Panel();
+                _footerRow.BackColor = Palette.CanvasBg;
+                _footerRow.Height = 24;
+                Controls.Add(_footerRow);
+
+                _btnCopy = new IconButton(UiIcon.Copy, 22);
+                _btnCopy.Click += delegate
+                {
+                    if (!string.IsNullOrEmpty(Msg.Content))
+                    {
+                        try { Clipboard.SetText(Msg.Content); } catch { }
+                        _btnCopy.LeftIcon = UiIcon.Check; _btnCopy.IconColor = Palette.Ink; _btnCopy.Invalidate();
+                        _copyResetTimer.Stop(); _copyResetTimer.Start();
+                    }
+                };
+                _footerRow.Controls.Add(_btnCopy);
+
+                if (_canModify && _onRecall != null)
+                {
+                    _btnRecall = new IconButton(UiIcon.Undo, 22);
+                    _btnRecall.Click += delegate { if (_onRecall != null) _onRecall(Msg); };
+                    _footerRow.Controls.Add(_btnRecall);
+                }
             }
             else
             {
@@ -151,6 +212,40 @@ namespace LoomC
                 _thinkBox.Visible = true;
                 _thinkCard.Controls.Add(_thinkBox);
 
+                _toolsToggle = new PillButton();
+                _toolsToggle.Radius = 8;
+                _toolsToggle.Font = UiFonts.Tiny;
+                _toolsToggle.FillColor = Palette.FlatSurface;
+                _toolsToggle.HoverColor = Palette.Surface;
+                _toolsToggle.PressColor = Palette.SurfaceHover;
+                _toolsToggle.BorderColor = Color.Transparent;
+                _toolsToggle.TextColor = Palette.Muted;
+                _toolsToggle.LeftIcon = UiIcon.Terminal;
+                _toolsToggle.IconSize = 11;
+                _toolsToggle.HAlign = StringAlignment.Near;
+                _toolsToggle.Height = 26;
+                _toolsToggle.Visible = false;
+                _toolsToggle.Click += delegate
+                {
+                    Msg.ToolsExpanded = !Msg.ToolsExpanded;
+                    UpdateContent(_streaming);
+                    if (_onRelayout != null) _onRelayout();
+                };
+                _card.Controls.Add(_toolsToggle);
+
+                _toolsCard = new RoundPanel();
+                _toolsCard.Radius = 10;
+                _toolsCard.FillColor = Palette.FlatSurface;
+                _toolsCard.BorderColor = Palette.BorderSubtle;
+                _toolsCard.BorderWidth = 1f;
+                _toolsCard.Visible = false;
+                _card.Controls.Add(_toolsCard);
+
+                _toolsBox = MakeRichBox(Palette.FlatSurface, Palette.Muted);
+                _toolsBox.Font = UiFonts.Code;
+                _toolsBox.Visible = true;
+                _toolsCard.Controls.Add(_toolsBox);
+
                 _bodyBox = MakeRichBox(Palette.CanvasBg, Palette.InkBody);
                 _card.Controls.Add(_bodyBox);
 
@@ -165,16 +260,26 @@ namespace LoomC
                 {
                     if (!string.IsNullOrEmpty(Msg.Content))
                     {
-                        Clipboard.SetText(Msg.Content);
+                        try { Clipboard.SetText(Msg.Content); } catch { }
                         _btnCopy.LeftIcon = UiIcon.Check; _btnCopy.IconColor = Palette.Ink; _btnCopy.Invalidate();
                         _copyResetTimer.Stop(); _copyResetTimer.Start();
                     }
                 };
                 _footerRow.Controls.Add(_btnCopy);
 
-                _copyResetTimer = new System.Windows.Forms.Timer();
-                _copyResetTimer.Interval = 1200;
-                _copyResetTimer.Tick += delegate { _copyResetTimer.Stop(); _btnCopy.LeftIcon = UiIcon.Copy; _btnCopy.IconColor = Palette.Muted; _btnCopy.Invalidate(); };
+                if (_canModify && _onRegenerate != null)
+                {
+                    _btnRegen = new IconButton(UiIcon.Refresh, 24);
+                    _btnRegen.Click += delegate { if (_onRegenerate != null) _onRegenerate(Msg); };
+                    _footerRow.Controls.Add(_btnRegen);
+                }
+
+                if (_canModify && _onRecall != null)
+                {
+                    _btnRecall = new IconButton(UiIcon.Undo, 24);
+                    _btnRecall.Click += delegate { if (_onRecall != null) _onRecall(Msg); };
+                    _footerRow.Controls.Add(_btnRecall);
+                }
 
                 _usagePill = new UsagePill();
                 _usagePill.PreferAbove = true;
@@ -190,6 +295,12 @@ namespace LoomC
 
                 UpdateContent(false);
             }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _copyResetTimer != null) { _copyResetTimer.Stop(); _copyResetTimer.Dispose(); _copyResetTimer = null; }
+            base.Dispose(disposing);
         }
 
         public void SetUsageVisible(bool visible) { _showUsage = visible; if (Msg.Role == "assistant") { RefreshFooter(); LayoutFooterControls(); } }
@@ -269,6 +380,31 @@ namespace LoomC
             }
             else _thinkCard.Visible = false;
 
+            bool hasTools = (Msg.ToolCalls != null && Msg.ToolCalls.Count > 0);
+            if (_toolsToggle != null)
+            {
+                _toolsToggle.Visible = hasTools;
+                if (hasTools)
+                {
+                    ToolCallRecord lastTc = Msg.ToolCalls[Msg.ToolCalls.Count - 1];
+                    _toolsToggle.Text = string.Format("工具调用 · {0} 次（{1}）", Msg.ToolCalls.Count, lastTc.Name ?? "");
+                    _toolsCard.Visible = Msg.ToolsExpanded;
+                    if (Msg.ToolsExpanded)
+                    {
+                        StringBuilder tsb = new StringBuilder();
+                        for (int i = 0; i < Msg.ToolCalls.Count; i++)
+                        {
+                            ToolCallRecord tc = Msg.ToolCalls[i];
+                            tsb.AppendFormat("[{0}] {1}({2}) · {3}ms · {4}\n",
+                                i + 1, tc.Name, tc.ArgsBrief ?? "", tc.ElapsedMs, tc.Ok ? "OK" : "ERR");
+                            if (!string.IsNullOrEmpty(tc.Summary)) tsb.Append("  -> ").AppendLine(tc.Summary);
+                        }
+                        _toolsBox.Text = tsb.ToString().TrimEnd();
+                    }
+                }
+                else _toolsCard.Visible = false;
+            }
+
             if (streaming) { _bodyBox.Font = UiFonts.Body; _bodyBox.ForeColor = Palette.InkBody; _bodyBox.Text = Msg.Content ?? ""; }
             else RenderMarkdown(_bodyBox, Msg.Content ?? "");
             RefreshFooter();
@@ -276,23 +412,27 @@ namespace LoomC
 
         private void RefreshFooter()
         {
-            if (_footerRow == null) return;
+            if (_footerRow == null || Msg.Role == "user") return;
             long total = (long)Msg.PromptTokens + (long)Msg.CompletionTokens;
             bool showPill = _showUsage && total > 0 && !_streaming;
             _usagePill.Visible = showPill;
             if (showPill) _usagePill.Text = "用量 " + TokenSavingsSummary.FormatK(total) + " tok";
             _btnCopy.Visible = !_streaming && !string.IsNullOrEmpty(Msg.Content);
+            if (_btnRegen != null) _btnRegen.Visible = !_streaming && _canModify;
+            if (_btnRecall != null) _btnRecall.Visible = !_streaming && _canModify;
             _lblTimeMeta.Text = _streaming ? (Msg.Meta ?? "") : (Msg.TimeStr ?? "");
         }
 
         private void LayoutFooterControls()
         {
-            if (_footerRow == null) return;
+            if (_footerRow == null || Msg.Role == "user") return;
             long total = (long)Msg.PromptTokens + (long)Msg.CompletionTokens;
             bool showCopy = !_streaming && !string.IsNullOrEmpty(Msg.Content);
             bool showPill = _showUsage && total > 0 && !_streaming;
             int x = 0;
-            if (showCopy) { _btnCopy.Location = new Point(x, 1); x += _btnCopy.Width + 6; }
+            if (showCopy) { _btnCopy.Location = new Point(x, 1); x += _btnCopy.Width + 4; }
+            if (_btnRegen != null && _btnRegen.Visible) { _btnRegen.Location = new Point(x, 1); x += _btnRegen.Width + 4; }
+            if (_btnRecall != null && _btnRecall.Visible) { _btnRecall.Location = new Point(x, 1); x += _btnRecall.Width + 6; }
             if (showPill) { _usagePill.Location = new Point(x, 1); x += _usagePill.Width + 8; }
             _lblTimeMeta.Location = new Point(x + 2, 1);
             _lblTimeMeta.Size = new Size(Math.Max(60, _footerRow.Width - x - 4), 24);
@@ -384,14 +524,36 @@ namespace LoomC
                 int textMaxW = Math.Max(80, maxBubbleW - 36);
                 string content = Msg.Content ?? "";
                 int singleW = UiText.MeasureSize(content.Replace("\r", "").Replace("\n", ""), UiFonts.Body).Width;
+                if (_userAttachLbl != null)
+                {
+                    int attW = UiText.MeasureSize(_userAttachLbl.Text, UiFonts.Tiny).Width + 24;
+                    if (attW > singleW) singleW = attW;
+                }
                 bool multiLine = content.Contains("\n") || singleW > textMaxW;
                 int bubbleW = multiLine ? maxBubbleW : Math.Min(maxBubbleW, Math.Max(72, singleW + 48));
-                _bodyBox.Location = new Point(16, 10);
+                int by = 10;
+                if (_userAttachLbl != null)
+                {
+                    _userAttachLbl.Location = new Point(16, 8);
+                    _userAttachLbl.Size = new Size(bubbleW - 32, 18);
+                    by = 28;
+                }
+                _bodyBox.Location = new Point(16, by);
                 int bh = MeasureRichHeight(_bodyBox, bubbleW - 32);
                 _bodyBox.Size = new Size(bubbleW - 32, bh);
-                _card.Size = new Size(bubbleW, bh + 18);
+                _card.Size = new Size(bubbleW, by + bh + 8);
                 _card.Location = new Point(colLeft + colWidth - bubbleW, 2);
-                Height = _card.Height + 6;
+                if (_footerRow != null)
+                {
+                    int fw = (_btnRecall != null ? 52 : 24);
+                    _footerRow.Size = new Size(fw, 24);
+                    _footerRow.Location = new Point(colLeft + colWidth - fw, _card.Bottom + 2);
+                    int fx = fw - 22;
+                    if (_btnRecall != null) { _btnRecall.Location = new Point(fx, 1); fx -= 26; }
+                    if (_btnCopy != null) _btnCopy.Location = new Point(fx, 1);
+                    Height = _footerRow.Bottom + 4;
+                }
+                else Height = _card.Height + 6;
             }
             else
             {
@@ -412,6 +574,21 @@ namespace LoomC
                         _thinkBox.Size = new Size(contentW - 20, th);
                         _thinkCard.Height = th + 14;
                         y += _thinkCard.Height + 8;
+                    }
+                }
+                bool hasTools = (Msg.ToolCalls != null && Msg.ToolCalls.Count > 0);
+                if (hasTools && _toolsToggle != null)
+                {
+                    _toolsToggle.Location = new Point(contentX, y); _toolsToggle.Width = Math.Min(280, contentW); y += _toolsToggle.Height + 6;
+                    if (Msg.ToolsExpanded)
+                    {
+                        _toolsCard.Location = new Point(contentX, y);
+                        _toolsCard.Width = contentW;
+                        _toolsBox.Location = new Point(10, 7);
+                        int tth = MeasureRichHeight(_toolsBox, contentW - 20);
+                        _toolsBox.Size = new Size(contentW - 20, tth);
+                        _toolsCard.Height = tth + 14;
+                        y += _toolsCard.Height + 8;
                     }
                 }
                 _bodyBox.Location = new Point(contentX, y);
@@ -501,9 +678,15 @@ namespace LoomC
         private PillButton _btnCtxPlugin;
         private PillButton _btnBackendSwitch;
 
-        // Composer footer
-        private CleanLabel _lblAttachInfo;
+        // Composer toolbar & attachments
+        private AttachmentStripControl _attachStrip;
+        private PillButton _btnAttach;
+        private IconButton _btnTpl;
+        private PillButton _btnWebToggle;
+        private PillButton _btnCompToggle;
         private CleanLabel _lblFootStatus;
+        private List<ChatAttachment> _attachments = new List<ChatAttachment>();
+        private bool _sessionAutoApproveTools = false;
 
         // 3-Level Agent Workspace
         private AgentWorkspacePanel _agentWorkspace;
@@ -527,7 +710,6 @@ namespace LoomC
         private bool _pendingRestartForCtx = false;
         private List<SessionRecord> _sessions = new List<SessionRecord>();
         private SessionRecord _currentSession;
-        private List<string> _attachedFiles = new List<string>();
         private string _pendingPlanText = null;
         private string _pendingPlanTask = null;
         private CancellationTokenSource _cts = null;
@@ -915,10 +1097,16 @@ namespace LoomC
             _historyTree = new HierarchyTreeView();
             _historyTree.RowHeight = 32; _historyTree.IndentPx = 0;
             _historyTree.BgColor = Palette.ShellBg; _historyTree.EmptyText = "暂无对话";
+            _historyTree.ShowDeleteOnHover = true;
             _historyTree.ItemSelected += delegate(TreeItem item)
             {
                 SessionRecord rec = item.Tag as SessionRecord;
                 if (rec != null && !_isGenerating) { SaveCurrentSession(); SelectSession(rec); }
+            };
+            _historyTree.ItemDeleteClicked += delegate(TreeItem item)
+            {
+                SessionRecord rec = item.Tag as SessionRecord;
+                if (rec != null && !_isGenerating) DeleteSession(rec);
             };
             _sidebar.Controls.Add(_historyTree);
 
@@ -990,25 +1178,6 @@ namespace LoomC
             _topUsagePill.DataProvider = BuildGlobalUsageData;
             _topBar.Controls.Add(_topUsagePill);
 
-            _ddEffort = new ModernDropdown();
-            _ddEffort.Size = new Size(98, 28);
-            _ddEffort.Radius = 8;
-            _ddEffort.FillColor = Palette.FlatSurface;
-            _ddEffort.BorderColor = Color.Transparent;
-            _ddEffort.SetItems(new string[] { "思考: 轻度", "思考: 关闭", "思考: 深度", "思考: 极深" }, _prefs.ReasoningEffortIndex);
-            _ddEffort.SelectedIndexChanged += delegate { _prefs.ReasoningEffortIndex = _ddEffort.SelectedIndex; ConsolePrefs.Save(_prefs); };
-            _topBar.Controls.Add(_ddEffort);
-
-            _btnCtxPlugin = new PillButton();
-            _btnCtxPlugin.Text = ContextConfig.FormatCtxShort(_ctxCfg.MaxContext);
-            _btnCtxPlugin.LeftIcon = UiIcon.Sliders; _btnCtxPlugin.IconSize = 13; _btnCtxPlugin.IconGap = 5;
-            _btnCtxPlugin.Font = UiFonts.Small; _btnCtxPlugin.Radius = 8;
-            _btnCtxPlugin.FillColor = Palette.FlatSurface; _btnCtxPlugin.HoverColor = Palette.SurfaceHover; _btnCtxPlugin.PressColor = Palette.SurfaceActive;
-            _btnCtxPlugin.BorderColor = Color.Transparent; _btnCtxPlugin.TextColor = Palette.Ink;
-            _btnCtxPlugin.Size = new Size(74, 28);
-            _btnCtxPlugin.Click += async delegate { await OpenContextPluginAsync(); };
-            _topBar.Controls.Add(_btnCtxPlugin);
-
             _btnBackendSwitch = new PillButton();
             _btnBackendSwitch.Text = "后端";
             _btnBackendSwitch.LeftIcon = UiIcon.Server; _btnBackendSwitch.IconSize = 12; _btnBackendSwitch.IconGap = 5;
@@ -1023,7 +1192,7 @@ namespace LoomC
             // Flat Composer Host
             _composerHost = new Panel();
             _composerHost.Dock = DockStyle.Bottom;
-            _composerHost.Height = 114;
+            _composerHost.Height = 116;
             _composerHost.BackColor = Palette.CanvasBg;
             _composerHost.Resize += delegate { LayoutComposer(); };
             _sheet.Controls.Add(_composerHost);
@@ -1033,7 +1202,20 @@ namespace LoomC
             _composerCard.FillColor = Palette.FlatSurface;
             _composerCard.BorderColor = Palette.Border;
             _composerCard.BorderWidth = 1f;
+            _composerCard.AllowDrop = true;
             _composerHost.Controls.Add(_composerCard);
+
+            _attachStrip = new AttachmentStripControl();
+            _attachStrip.Visible = false;
+            _attachStrip.RemoveRequested += delegate(int idx)
+            {
+                if (idx >= 0 && idx < _attachments.Count)
+                {
+                    _attachments.RemoveAt(idx);
+                    RefreshAttachmentStrip();
+                }
+            };
+            _composerCard.Controls.Add(_attachStrip);
 
             _inputBox = new TextBox();
             _inputBox.Multiline = true; _inputBox.AcceptsReturn = true; _inputBox.AcceptsTab = true;
@@ -1041,6 +1223,7 @@ namespace LoomC
             _inputBox.BackColor = Palette.FlatSurface; _inputBox.ForeColor = Palette.Ink;
             _inputBox.Font = UiFonts.Input;
             _inputBox.ScrollBars = ScrollBars.None;
+            _inputBox.AllowDrop = true;
             _inputBox.TextChanged += delegate
             {
                 _placeholder.Visible = (_inputBox.TextLength == 0);
@@ -1056,6 +1239,7 @@ namespace LoomC
                 _inputBox.BackColor = Palette.CanvasBg;
                 _placeholder.BackColor = Palette.CanvasBg;
                 _composerCard.Invalidate();
+                if (_attachStrip != null) _attachStrip.Invalidate();
             };
             _inputBox.LostFocus += delegate
             {
@@ -1064,9 +1248,21 @@ namespace LoomC
                 _inputBox.BackColor = Palette.FlatSurface;
                 _placeholder.BackColor = Palette.FlatSurface;
                 _composerCard.Invalidate();
+                if (_attachStrip != null) _attachStrip.Invalidate();
             };
             _inputBox.KeyDown += async delegate(object s, KeyEventArgs e)
             {
+                if (e.Control && e.KeyCode == Keys.V && Clipboard.ContainsImage())
+                {
+                    ChatAttachment pasted = AttachmentProcessor.SaveClipboardImage();
+                    if (pasted != null)
+                    {
+                        _attachments.Add(pasted);
+                        RefreshAttachmentStrip();
+                        e.SuppressKeyPress = true;
+                        return;
+                    }
+                }
                 if (_prefs.EnterToSend && e.KeyCode == Keys.Enter && !e.Shift && !e.Control)
                 {
                     // Enter 发送；Shift+Enter 换行；生成过程中按 Enter 不打断回答。
@@ -1077,34 +1273,68 @@ namespace LoomC
             _composerCard.Controls.Add(_inputBox);
 
             _placeholder = new CleanLabel();
-            _placeholder.Text = "输入消息或粘贴任务…";
+            _placeholder.Text = "输入消息，或拖入文件 / 粘贴截图…";
             _placeholder.Font = UiFonts.Input; _placeholder.ForeColor = Palette.Subtle; _placeholder.BackColor = Palette.FlatSurface;
-            _placeholder.Cursor = Cursors.IBeam; _placeholder.Size = new Size(300, 22);
+            _placeholder.Cursor = Cursors.IBeam; _placeholder.Size = new Size(340, 22);
             _placeholder.Click += delegate { _inputBox.Focus(); };
             _composerCard.Controls.Add(_placeholder);
             _placeholder.BringToFront();
 
-            PillButton btnAttach = MakeMiniTool("文件", UiIcon.Paperclip);
-            btnAttach.Location = new Point(10, 60); btnAttach.Size = new Size(62, 26);
-            btnAttach.Click += delegate { PickContextFiles(); };
-            _composerCard.Controls.Add(btnAttach);
+            _btnAttach = MakeMiniTool("文件", UiIcon.Paperclip);
+            _btnAttach.Size = new Size(56, 26);
+            _btnAttach.Click += delegate { PickContextFiles(); };
+            _composerCard.Controls.Add(_btnAttach);
 
-            PillButton btnTpl = MakeMiniTool("模板", UiIcon.Template);
-            btnTpl.Location = new Point(76, 60); btnTpl.Size = new Size(62, 26);
-            btnTpl.Click += delegate
+            _btnTpl = new IconButton(UiIcon.Template, 26);
+            _btnTpl.Radius = 8;
+            _btnTpl.Click += delegate
             {
                 if (string.IsNullOrWhiteSpace(_inputBox.Text)) _inputBox.Text = TaskTemplate;
                 else _inputBox.AppendText("\r\n\r\n" + TaskTemplate);
                 _inputBox.Focus(); _inputBox.SelectionStart = _inputBox.Text.Length;
             };
-            _composerCard.Controls.Add(btnTpl);
+            _composerCard.Controls.Add(_btnTpl);
 
-            _lblAttachInfo = new CleanLabel();
-            _lblAttachInfo.Text = ""; _lblAttachInfo.Font = UiFonts.Tiny; _lblAttachInfo.ForeColor = Palette.Muted;
-            _lblAttachInfo.Cursor = Cursors.Hand;
-            _lblAttachInfo.Location = new Point(146, 60); _lblAttachInfo.Size = new Size(320, 26);
-            _lblAttachInfo.Click += delegate { if (_attachedFiles.Count > 0) { _attachedFiles.Clear(); UpdateAttachLabel(); } };
-            _composerCard.Controls.Add(_lblAttachInfo);
+            _btnWebToggle = MakeMiniTool("联网", UiIcon.Globe);
+            _btnWebToggle.Size = new Size(56, 26);
+            _btnWebToggle.Click += delegate
+            {
+                _prefs.WebSearchEnabled = !_prefs.WebSearchEnabled;
+                ConsolePrefs.Save(_prefs);
+                UpdateToolToggleStyles();
+            };
+            _composerCard.Controls.Add(_btnWebToggle);
+
+            _btnCompToggle = MakeMiniTool("电脑", UiIcon.Terminal);
+            _btnCompToggle.Size = new Size(56, 26);
+            _btnCompToggle.Click += delegate
+            {
+                _prefs.ComputerUseEnabled = !_prefs.ComputerUseEnabled;
+                ConsolePrefs.Save(_prefs);
+                UpdateToolToggleStyles();
+            };
+            _composerCard.Controls.Add(_btnCompToggle);
+            UpdateToolToggleStyles();
+
+            _ddEffort = new ModernDropdown();
+            _ddEffort.Size = new Size(92, 26);
+            _ddEffort.Font = UiFonts.Tiny;
+            _ddEffort.Radius = 8;
+            _ddEffort.FillColor = Color.Transparent;
+            _ddEffort.BorderColor = Color.Transparent;
+            _ddEffort.SetItems(new string[] { "思考: 轻度", "思考: 关闭", "思考: 深度", "思考: 极深" }, _prefs.ReasoningEffortIndex);
+            _ddEffort.SelectedIndexChanged += delegate { _prefs.ReasoningEffortIndex = _ddEffort.SelectedIndex; ConsolePrefs.Save(_prefs); };
+            _composerCard.Controls.Add(_ddEffort);
+
+            _btnCtxPlugin = new PillButton();
+            _btnCtxPlugin.Text = ContextConfig.FormatCtxShort(_ctxCfg.MaxContext);
+            _btnCtxPlugin.LeftIcon = UiIcon.Sliders; _btnCtxPlugin.IconSize = 11; _btnCtxPlugin.IconGap = 4; _btnCtxPlugin.PaddingX = 7;
+            _btnCtxPlugin.Font = UiFonts.Tiny; _btnCtxPlugin.Radius = 8;
+            _btnCtxPlugin.FillColor = Color.Transparent; _btnCtxPlugin.HoverColor = Palette.SurfaceHover; _btnCtxPlugin.PressColor = Palette.SurfaceActive;
+            _btnCtxPlugin.BorderColor = Color.Transparent; _btnCtxPlugin.TextColor = Palette.Muted; _btnCtxPlugin.IconColor = Palette.Muted;
+            _btnCtxPlugin.Size = new Size(64, 26);
+            _btnCtxPlugin.Click += async delegate { await OpenContextPluginAsync(); };
+            _composerCard.Controls.Add(_btnCtxPlugin);
 
             _sendBtn = new PillButton();
             _sendBtn.Text = "发送"; _sendBtn.LeftIcon = UiIcon.Send; _sendBtn.IconSize = 13; _sendBtn.IconGap = 5;
@@ -1125,6 +1355,7 @@ namespace LoomC
             _chatFlow.FlowDirection = FlowDirection.TopDown;
             _chatFlow.WrapContents = false;
             _chatFlow.AutoScroll = true;
+            _chatFlow.AllowDrop = true;
             _chatFlow.BackColor = Palette.CanvasBg;
             _chatFlow.Padding = new Padding(0, 14, 0, 14);
             _chatFlow.Resize += delegate { RelayoutMessages(); };
@@ -1139,12 +1370,10 @@ namespace LoomC
             _sheet.Controls.Add(_agentWorkspace);
             _agentWorkspace.BringToFront();
 
-            DragEnter += delegate(object s, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
-            DragDrop += delegate(object s, DragEventArgs e)
-            {
-                string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
-                if (files != null) { foreach (string f in files) if (File.Exists(f) && !_attachedFiles.Contains(f)) _attachedFiles.Add(f); UpdateAttachLabel(); }
-            };
+            WireFileDrop(this);
+            WireFileDrop(_chatFlow);
+            WireFileDrop(_composerCard);
+            WireFileDrop(_inputBox);
 
             KeyDown += async delegate(object s, KeyEventArgs e)
             {
@@ -1256,13 +1485,11 @@ namespace LoomC
 
         private void LayoutTopBar()
         {
-            if (_topBar == null || _btnCtxPlugin == null || _btnBackendSwitch == null || _ddEffort == null || _topUsagePill == null || _lblSessionTitle == null || _topBreadcrumb == null) return;
+            if (_topBar == null || _btnBackendSwitch == null || _topUsagePill == null || _lblSessionTitle == null || _topBreadcrumb == null) return;
             int rx = _topBar.ClientSize.Width - 18;
             int cy = Math.Max(2, (_topBar.ClientSize.Height - 28) / 2 - 2);
 
-            if (_btnCtxPlugin.Visible) { _btnCtxPlugin.Location = new Point(rx - _btnCtxPlugin.Width, cy); rx = _btnCtxPlugin.Left - 8; }
-            else if (_btnBackendSwitch.Visible) { _btnBackendSwitch.Location = new Point(rx - _btnBackendSwitch.Width, cy); rx = _btnBackendSwitch.Left - 8; }
-            if (_ddEffort.Visible) { _ddEffort.Location = new Point(rx - _ddEffort.Width, cy); rx = _ddEffort.Left - 8; }
+            if (_btnBackendSwitch.Visible) { _btnBackendSwitch.Location = new Point(rx - _btnBackendSwitch.Width, cy); rx = _btnBackendSwitch.Left - 8; }
             if (_topUsagePill.Visible) { _topUsagePill.Location = new Point(rx - _topUsagePill.Width, cy + 2); rx = _topUsagePill.Left - 12; }
 
             _lblSessionTitle.Width = Math.Max(120, rx - _lblSessionTitle.Left - 8);
@@ -1272,33 +1499,118 @@ namespace LoomC
         private void LayoutComposer()
         {
             if (_composerHost == null || _composerCard == null || _inputBox == null || _placeholder == null || _sendBtn == null || _lblFootStatus == null) return;
+            int stripH = (_attachStrip != null && _attachStrip.Visible) ? _attachStrip.DesiredHeight : 0;
+            int wantHostH = 116 + stripH;
+            if (_composerHost.Height != wantHostH) _composerHost.Height = wantHostH;
+
             int w = _composerHost.ClientSize.Width;
-            int cardW = Math.Min(760, Math.Max(380, w - 56));
+            int cardW = Math.Min(760, Math.Max(420, w - 56));
             int left = Math.Max(24, (w - cardW) / 2);
+            int cardH = 96 + stripH;
             _composerCard.Location = new Point(left, 2);
-            _composerCard.Size = new Size(cardW, 94);
-            _inputBox.Location = new Point(16, 12); _inputBox.Size = new Size(cardW - 32, 42);
-            _placeholder.Location = new Point(16, 11); _placeholder.Width = Math.Max(120, cardW - 40);
-            _sendBtn.Location = new Point(cardW - _sendBtn.Width - 10, 56);
-            if (_lblAttachInfo != null) _lblAttachInfo.Width = Math.Max(60, _sendBtn.Left - _lblAttachInfo.Left - 10);
-            _lblFootStatus.Location = new Point(left, 98); _lblFootStatus.Size = new Size(cardW, 15);
+            _composerCard.Size = new Size(cardW, cardH);
+
+            int inputTop = 12;
+            if (stripH > 0 && _attachStrip != null)
+            {
+                _attachStrip.Location = new Point(12, 8);
+                _attachStrip.Size = new Size(cardW - 24, stripH);
+                inputTop = 10 + stripH;
+            }
+            _inputBox.Location = new Point(16, inputTop); _inputBox.Size = new Size(cardW - 32, 42);
+            _placeholder.Location = new Point(16, inputTop - 1); _placeholder.Width = Math.Max(120, cardW - 40);
+
+            int barY = cardH - 36;
+            int tx = 10;
+            if (_btnAttach != null) { _btnAttach.Location = new Point(tx, barY); tx = _btnAttach.Right + 4; }
+            if (_btnTpl != null) { _btnTpl.Location = new Point(tx, barY); tx = _btnTpl.Right + 4; }
+            if (_btnWebToggle != null) { _btnWebToggle.Location = new Point(tx, barY); tx = _btnWebToggle.Right + 4; }
+            if (_btnCompToggle != null) { _btnCompToggle.Location = new Point(tx, barY); tx = _btnCompToggle.Right + 6; }
+            if (_ddEffort != null && _ddEffort.Visible) { _ddEffort.Location = new Point(tx, barY); tx = _ddEffort.Right + 4; }
+            if (_btnCtxPlugin != null && _btnCtxPlugin.Visible) { _btnCtxPlugin.Location = new Point(tx, barY); }
+
+            _sendBtn.Location = new Point(cardW - _sendBtn.Width - 10, cardH - 38);
+            _lblFootStatus.Location = new Point(left, cardH + 4); _lblFootStatus.Size = new Size(cardW, 15);
         }
 
-        private void UpdateAttachLabel()
+        private void WireFileDrop(Control c)
         {
-            if (_attachedFiles.Count == 0) { _lblAttachInfo.Text = ""; return; }
-            List<string> names = new List<string>();
-            for (int i = 0; i < Math.Min(2, _attachedFiles.Count); i++) names.Add(Path.GetFileName(_attachedFiles[i]));
-            _lblAttachInfo.Text = string.Join(", ", names.ToArray()) + (_attachedFiles.Count > 2 ? (" +" + (_attachedFiles.Count - 2)) : "");
+            c.DragEnter += delegate(object s, DragEventArgs e)
+            {
+                if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.Effect = DragDropEffects.Copy;
+                    if (_composerCard != null) { _composerCard.BorderColor = Color.FromArgb(10, 100, 243); _composerCard.Invalidate(); }
+                    if (_lblFootStatus != null) _lblFootStatus.Text = "松开以导入文件或图片…";
+                }
+            };
+            c.DragLeave += delegate
+            {
+                if (_composerCard != null) { _composerCard.BorderColor = _inputBox.Focused ? Palette.BorderStrong : Palette.Border; _composerCard.Invalidate(); }
+                if (_lblFootStatus != null && _lblFootStatus.Text == "松开以导入文件或图片…") _lblFootStatus.Text = "";
+            };
+            c.DragDrop += delegate(object s, DragEventArgs e)
+            {
+                if (_composerCard != null) { _composerCard.BorderColor = _inputBox.Focused ? Palette.BorderStrong : Palette.Border; _composerCard.Invalidate(); }
+                if (_lblFootStatus != null && _lblFootStatus.Text == "松开以导入文件或图片…") _lblFootStatus.Text = "";
+                string[] files = e.Data != null ? (e.Data.GetData(DataFormats.FileDrop) as string[]) : null;
+                if (files != null) AddAttachmentPaths(files);
+            };
+        }
+
+        private void AddAttachmentPaths(IEnumerable<string> paths)
+        {
+            if (paths == null) return;
+            foreach (string f in paths)
+            {
+                if (string.IsNullOrEmpty(f) || !File.Exists(f)) continue;
+                bool dup = false;
+                for (int i = 0; i < _attachments.Count; i++)
+                    if (string.Equals(_attachments[i].Path, f, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                if (dup) continue;
+                ChatAttachment att = AttachmentProcessor.CreateFromPath(f);
+                if (att != null) _attachments.Add(att);
+            }
+            RefreshAttachmentStrip();
+        }
+
+        private void RefreshAttachmentStrip()
+        {
+            if (_attachStrip == null) return;
+            _attachStrip.SetAttachments(_attachments);
+            _attachStrip.Visible = (_attachments.Count > 0);
+            LayoutComposer();
+        }
+
+        private void UpdateToolToggleStyles()
+        {
+            ApplyTogglePill(_btnWebToggle, _prefs.WebSearchEnabled);
+            ApplyTogglePill(_btnCompToggle, _prefs.ComputerUseEnabled);
+        }
+
+        private static void ApplyTogglePill(PillButton btn, bool active)
+        {
+            if (btn == null) return;
+            if (active)
+            {
+                btn.FillColor = Palette.Primary; btn.HoverColor = Palette.PrimaryHover; btn.PressColor = Palette.PrimaryPress;
+                btn.TextColor = Color.White; btn.IconColor = Color.White;
+            }
+            else
+            {
+                btn.FillColor = Color.Transparent; btn.HoverColor = Palette.SurfaceHover; btn.PressColor = Palette.SurfaceActive;
+                btn.TextColor = Palette.Muted; btn.IconColor = Palette.Muted;
+            }
+            btn.Invalidate();
         }
 
         private void PickContextFiles()
         {
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
-                dlg.Title = "选择参考文件"; dlg.Multiselect = true;
-                dlg.Filter = "代码与文档|*.py;*.cs;*.ts;*.tsx;*.js;*.md;*.txt;*.json;*.ps1;*.cmd;*.sh|所有文件|*.*";
-                if (dlg.ShowDialog() == DialogResult.OK) { foreach (string f in dlg.FileNames) if (!_attachedFiles.Contains(f)) _attachedFiles.Add(f); UpdateAttachLabel(); }
+                dlg.Title = "选择图片、文档或代码文件"; dlg.Multiselect = true;
+                dlg.Filter = "图片、文档与代码|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.py;*.cs;*.ts;*.tsx;*.js;*.md;*.txt;*.json;*.docx;*.xlsx;*.pptx;*.csv;*.log;*.ps1;*.cmd;*.sh|所有文件|*.*";
+                if (dlg.ShowDialog() == DialogResult.OK) AddAttachmentPaths(dlg.FileNames);
             }
         }
 
@@ -1359,6 +1671,7 @@ namespace LoomC
                 ? ("LoomC · " + ContextConfig.FormatCtxShort(_ctxCfg.MaxContext))
                 : ("LoomC — " + disp);
             LayoutTopBar();
+            LayoutComposer();
         }
 
         private async Task OpenBackendManagerAsync()
@@ -1586,7 +1899,7 @@ namespace LoomC
                 _sendBtn.FillColor = Palette.Primary; _sendBtn.HoverColor = Palette.PrimaryHover; _sendBtn.PressColor = Palette.PrimaryPress;
             }
             _sendBtn.Width = 72;
-            if (_composerCard != null) _sendBtn.Location = new Point(_composerCard.Width - _sendBtn.Width - 10, 56);
+            if (_composerCard != null) _sendBtn.Location = new Point(_composerCard.Width - _sendBtn.Width - 10, _composerCard.Height - 38);
             _sendBtn.Invalidate();
         }
 
@@ -1680,11 +1993,90 @@ namespace LoomC
             if (_currentSession != null) _historyTree.SelectedId = _currentSession.Id;
         }
 
+        private void DeleteSession(SessionRecord rec)
+        {
+            if (rec == null || _isGenerating) return;
+            try
+            {
+                string f = Path.Combine(AppPaths.HistoryDir, rec.Id + ".json");
+                if (File.Exists(f)) File.Delete(f);
+            }
+            catch { }
+            bool wasCurrent = object.ReferenceEquals(_currentSession, rec);
+            _sessions.Remove(rec);
+            if (wasCurrent)
+            {
+                _currentSession = null;
+                if (_sessions.Count > 0) SelectSession(_sessions[0]);
+                else CreateNewSession(true);
+            }
+            else RebuildHistorySidebar();
+        }
+
+        private void RecallMessage(ChatMessage target)
+        {
+            if (_isGenerating || _currentSession == null || target == null) return;
+            int idx = _currentSession.Messages.IndexOf(target);
+            if (idx < 0) return;
+            int userIdx = idx;
+            if (target.Role == "assistant")
+            {
+                userIdx = idx - 1;
+                while (userIdx >= 0 && _currentSession.Messages[userIdx].Role != "user") userIdx--;
+            }
+            if (userIdx < 0) return;
+            ChatMessage uMsg = _currentSession.Messages[userIdx];
+            _inputBox.Text = uMsg.Content ?? "";
+            _inputBox.SelectionStart = _inputBox.Text.Length;
+            if (uMsg.AttachmentPaths != null && uMsg.AttachmentPaths.Count > 0) AddAttachmentPaths(uMsg.AttachmentPaths);
+            _currentSession.Messages.RemoveRange(userIdx, _currentSession.Messages.Count - userIdx);
+            if (IsBlankSession(_currentSession))
+            {
+                _currentSession.Title = "新对话";
+                if (!_viewingJobsTab) _lblSessionTitle.Text = "新对话";
+                try { string f = Path.Combine(AppPaths.HistoryDir, _currentSession.Id + ".json"); if (File.Exists(f)) File.Delete(f); } catch { }
+            }
+            else SaveCurrentSession();
+            RenderAllMessages();
+            RebuildHistorySidebar();
+            _inputBox.Focus();
+        }
+
+        private async void RegenerateMessage(ChatMessage assistantMsg)
+        {
+            if (_isGenerating || _currentSession == null || assistantMsg == null) return;
+            int idx = _currentSession.Messages.IndexOf(assistantMsg);
+            if (idx <= 0) return;
+            int userIdx = idx - 1;
+            while (userIdx >= 0 && _currentSession.Messages[userIdx].Role != "user") userIdx--;
+            if (userIdx < 0) return;
+            ChatMessage uMsg = _currentSession.Messages[userIdx];
+            string prompt = uMsg.Content ?? "";
+            List<string> attPaths = uMsg.AttachmentPaths != null ? new List<string>(uMsg.AttachmentPaths) : null;
+            _currentSession.Messages.RemoveRange(userIdx, _currentSession.Messages.Count - userIdx);
+            RenderAllMessages();
+            if (attPaths != null && attPaths.Count > 0) AddAttachmentPaths(attPaths);
+            _inputBox.Text = prompt;
+            await HandleSendOrStopAsync();
+        }
+
         private void RenderAllMessages()
         {
-            _chatFlow.SuspendLayout(); _chatFlow.Controls.Clear();
+            _chatFlow.SuspendLayout();
+            while (_chatFlow.Controls.Count > 0)
+            {
+                Control old = _chatFlow.Controls[0];
+                _chatFlow.Controls.RemoveAt(0);
+                old.Dispose();
+            }
             int w = Math.Max(400, _chatFlow.ClientSize.Width - 20);
-            foreach (ChatMessage m in _currentSession.Messages) { MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages); _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w); }
+            for (int i = 0; i < _currentSession.Messages.Count; i++)
+            {
+                ChatMessage m = _currentSession.Messages[i];
+                bool canMod = !(i == 0 && m.Role == "assistant");
+                MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, canMod);
+                _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w);
+            }
             _chatFlow.ResumeLayout(); ScrollChatToBottom();
         }
 
@@ -1925,16 +2317,28 @@ namespace LoomC
             if (lt != null) { double tps = GetNum(lt, "predicted_per_second", 0); if (tps > 0) _lblSpeed.Text = string.Format("{0:0} tok/s", tps); }
         }
 
+        private class PendingToolCall
+        {
+            public string Id = "";
+            public string Name = "";
+            public StringBuilder Args = new StringBuilder();
+        }
+
         private async Task HandleSendOrStopAsync()
         {
             if (_isGenerating) { if (_cts != null) _cts.Cancel(); return; }
             if (!_serverLoaded) { if (!_booting && !string.IsNullOrEmpty(StartCmd)) StartBasaltBackground(); _lblFootStatus.Text = string.IsNullOrEmpty(StartCmd) ? "未连接到本地 AI，请点击「切换后端」" : "服务启动中，请稍候…"; return; }
 
-            bool approvePlan = (_pendingPlanText != null && string.IsNullOrWhiteSpace(_inputBox.Text));
+            bool approvePlan = (_pendingPlanText != null && string.IsNullOrWhiteSpace(_inputBox.Text) && _attachments.Count == 0);
             string userText = approvePlan ? "批准计划，开始执行" : _inputBox.Text.Trim();
+            if (string.IsNullOrEmpty(userText) && _attachments.Count > 0) userText = "请识别并分析我导入的文件或图片。";
             if (string.IsNullOrEmpty(userText)) return;
 
-            bool isPlanStage = (!approvePlan && _prefs.WorkerMode && _prefs.PlanFirst);
+            List<ChatAttachment> turnAtts = new List<ChatAttachment>(_attachments);
+            _attachments.Clear();
+            RefreshAttachmentStrip();
+
+            bool isPlanStage = (!approvePlan && _prefs.WorkerMode && _prefs.PlanFirst && !_prefs.WebSearchEnabled && !_prefs.ComputerUseEnabled);
             string actualPrompt = userText;
             if (approvePlan)
             {
@@ -1951,6 +2355,16 @@ namespace LoomC
             }
 
             ChatMessage uMsg = new ChatMessage { Role = "user", Content = userText, TimeStr = DateTime.Now.ToString("HH:mm") };
+            if (turnAtts.Count > 0)
+            {
+                uMsg.AttachmentLabels = new List<string>();
+                uMsg.AttachmentPaths = new List<string>();
+                for (int i = 0; i < turnAtts.Count; i++)
+                {
+                    uMsg.AttachmentLabels.Add(turnAtts[i].ToDisplayBadge());
+                    if (!turnAtts[i].IsTemp) uMsg.AttachmentPaths.Add(turnAtts[i].Path);
+                }
+            }
             _currentSession.Messages.Add(uMsg); AddMessageView(uMsg);
             ChatMessage aMsg = new ChatMessage { Role = "assistant", Content = "", Reasoning = "", TimeStr = DateTime.Now.ToString("HH:mm"), Meta = "连接中…", ModelName = ModelAlias };
             _currentSession.Messages.Add(aMsg); MessageView aView = AddMessageView(aMsg);
@@ -1960,92 +2374,289 @@ namespace LoomC
 
             try
             {
+                bool useTools = (_prefs.WebSearchEnabled || _prefs.ComputerUseEnabled);
                 List<Dictionary<string, object>> messages = new List<Dictionary<string, object>>();
                 StringBuilder sysSb = new StringBuilder();
-                if (_prefs.WorkerMode) { sysSb.Append(WorkerSystemPrompt); if (isPlanStage) sysSb.Append(PlanSuffix); }
-                if (_attachedFiles.Count > 0)
+                if (_prefs.WorkerMode && !useTools) { sysSb.Append(WorkerSystemPrompt); if (isPlanStage) sysSb.Append(PlanSuffix); }
+                if (useTools)
                 {
-                    sysSb.Append("\n\nREFERENCE CONTEXT (read-only):\n");
-                    foreach (string f in _attachedFiles) { try { sysSb.Append("\n--- FILE: ").Append(Path.GetFileName(f)).Append(" ---\n").Append(File.ReadAllText(f, Encoding.UTF8)).Append("\n--- END FILE ---\n"); } catch { } }
+                    if (sysSb.Length > 0) sysSb.Append("\n\n");
+                    sysSb.Append(AgentToolRegistry.BuildToolSystemHint(_prefs.WebSearchEnabled, _prefs.ComputerUseEnabled));
                 }
-                if (sysSb.Length > 0) { Dictionary<string, object> sm = new Dictionary<string, object>(); sm["role"] = "system"; sm["content"] = sysSb.ToString(); messages.Add(sm); }
+
+                List<string> imageDataUrls = new List<string>();
+                if (turnAtts.Count > 0)
+                {
+                    StringBuilder fileCtx = new StringBuilder();
+                    foreach (ChatAttachment att in turnAtts)
+                    {
+                        if (att.Kind == "image")
+                        {
+                            string dataUrl = await Task.Run(delegate { return AttachmentProcessor.EncodeImageDataUrl(att.Path, 1280); });
+                            if (!string.IsNullOrEmpty(dataUrl)) imageDataUrls.Add(dataUrl);
+                        }
+                        else
+                        {
+                            string extracted = await Task.Run(delegate { return AttachmentProcessor.ExtractTextContent(att.Path, 24000); });
+                            if (!string.IsNullOrEmpty(extracted))
+                                fileCtx.Append("\n--- FILE: ").Append(att.Name).Append(" ---\n").Append(extracted).Append("\n--- END FILE ---\n");
+                        }
+                    }
+                    if (fileCtx.Length > 0)
+                    {
+                        sysSb.Append("\n\nATTACHED FILES (read-only context):").Append(fileCtx.ToString());
+                    }
+                }
+
+                if (sysSb.Length > 0)
+                {
+                    Dictionary<string, object> sm = new Dictionary<string, object>();
+                    sm["role"] = "system"; sm["content"] = sysSb.ToString();
+                    messages.Add(sm);
+                }
+
                 int startIdx = (_currentSession.Messages.Count > 0 && _currentSession.Messages[0].Role == "assistant") ? 1 : 0;
                 for (int i = startIdx; i < _currentSession.Messages.Count - 1; i++)
                 {
                     ChatMessage hm = _currentSession.Messages[i];
-                    Dictionary<string, object> dm = new Dictionary<string, object>(); dm["role"] = hm.Role; dm["content"] = (i == _currentSession.Messages.Count - 2) ? actualPrompt : hm.Content; messages.Add(dm);
+                    Dictionary<string, object> dm = new Dictionary<string, object>();
+                    dm["role"] = hm.Role;
+                    if (i == _currentSession.Messages.Count - 2 && imageDataUrls.Count > 0)
+                    {
+                        List<object> parts = new List<object>();
+                        Dictionary<string, object> tp = new Dictionary<string, object>();
+                        tp["type"] = "text"; tp["text"] = actualPrompt;
+                        parts.Add(tp);
+                        for (int k = 0; k < imageDataUrls.Count; k++)
+                        {
+                            Dictionary<string, object> iu = new Dictionary<string, object>();
+                            iu["url"] = imageDataUrls[k];
+                            Dictionary<string, object> ip = new Dictionary<string, object>();
+                            ip["type"] = "image_url"; ip["image_url"] = iu;
+                            parts.Add(ip);
+                        }
+                        dm["content"] = parts;
+                    }
+                    else
+                    {
+                        dm["content"] = (i == _currentSession.Messages.Count - 2) ? actualPrompt : (hm.Content ?? "");
+                    }
+                    messages.Add(dm);
                 }
+
                 string activeModel = (ModelAlias == "auto" && !string.IsNullOrEmpty(_liveModelName)) ? _liveModelName : ModelAlias;
                 aMsg.ModelName = activeModel;
-                Dictionary<string, object> payload = new Dictionary<string, object>();
-                payload["model"] = activeModel; payload["messages"] = messages; payload["temperature"] = _prefs.WorkerMode ? 0.3 : 0.7;
-                payload["max_tokens"] = 8192; payload["stream"] = true;
-                if (_backend != null && _backend.SupportsReasoningEffort) payload["reasoning_effort"] = SelectedEffort();
-                Dictionary<string, object> sopt = new Dictionary<string, object>(); sopt["include_usage"] = true; payload["stream_options"] = sopt;
+                List<Dictionary<string, object>> toolSchemas = useTools
+                    ? AgentToolRegistry.GetToolSchemas(_prefs.WebSearchEnabled, _prefs.ComputerUseEnabled)
+                    : null;
 
                 string cleanBase = BaseUrl.TrimEnd('/');
                 if (cleanBase.EndsWith("/v1")) cleanBase = cleanBase.Substring(0, cleanBase.Length - 3).TrimEnd('/');
-                HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, cleanBase + "/v1/chat/completions");
-                req.Content = new StringContent(_json.Serialize(payload), Encoding.UTF8, "application/json");
-                if (!string.IsNullOrEmpty(_apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
-                req.Headers.Add("x-session-id", _currentSession.Id);
 
-                StringBuilder contentSb = new StringBuilder(); StringBuilder reasonSb = new StringBuilder(); long lastUiMs = 0;
-                using (HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _cts.Token))
+                StringBuilder allReasonSb = new StringBuilder();
+                StringBuilder finalContentSb = new StringBuilder();
+                int maxRounds = useTools ? 8 : 1;
+
+                for (int round = 0; round < maxRounds; round++)
                 {
-                    if (!resp.IsSuccessStatusCode) throw new Exception("HTTP " + (int)resp.StatusCode + ": " + await resp.Content.ReadAsStringAsync());
-                    using (Stream stream = await resp.Content.ReadAsStreamAsync())
-                    using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                    if (_cts.IsCancellationRequested) break;
+
+                    Dictionary<string, object> payload = new Dictionary<string, object>();
+                    payload["model"] = activeModel;
+                    payload["messages"] = messages;
+                    payload["temperature"] = (_prefs.WorkerMode || useTools) ? 0.3 : 0.7;
+                    payload["max_tokens"] = 8192;
+                    payload["stream"] = true;
+                    if (_backend != null && _backend.SupportsReasoningEffort) payload["reasoning_effort"] = SelectedEffort();
+                    if (toolSchemas != null && toolSchemas.Count > 0)
                     {
-                        string line;
-                        while ((line = await reader.ReadLineAsync()) != null)
+                        payload["tools"] = toolSchemas;
+                        payload["tool_choice"] = "auto";
+                    }
+                    Dictionary<string, object> sopt = new Dictionary<string, object>(); sopt["include_usage"] = true; payload["stream_options"] = sopt;
+
+                    HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, cleanBase + "/v1/chat/completions");
+                    req.Content = new StringContent(_json.Serialize(payload), Encoding.UTF8, "application/json");
+                    if (!string.IsNullOrEmpty(_apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+                    req.Headers.Add("x-session-id", _currentSession.Id);
+
+                    StringBuilder roundContentSb = new StringBuilder();
+                    Dictionary<int, PendingToolCall> tcMap = new Dictionary<int, PendingToolCall>();
+                    long lastUiMs = 0;
+
+                    using (HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _cts.Token))
+                    {
+                        if (!resp.IsSuccessStatusCode) throw new Exception("HTTP " + (int)resp.StatusCode + ": " + await resp.Content.ReadAsStringAsync());
+                        using (Stream stream = await resp.Content.ReadAsStreamAsync())
+                        using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
                         {
-                            if (_cts.IsCancellationRequested) break;
-                            if (!line.StartsWith("data:")) continue;
-                            string data = line.Substring(5).Trim();
-                            if (data == "[DONE]" || data.Length == 0) continue;
-                            Dictionary<string, object> chunk = null;
-                            try { chunk = _json.Deserialize<Dictionary<string, object>>(data); } catch { continue; }
-                            if (chunk == null) continue;
-                            if (chunk.ContainsKey("usage") && chunk["usage"] is Dictionary<string, object>)
+                            string line;
+                            while ((line = await reader.ReadLineAsync()) != null)
                             {
-                                Dictionary<string, object> u = (Dictionary<string, object>)chunk["usage"];
-                                promptTok = (int)GetNum(u, "prompt_tokens", promptTok); compTok = (int)GetNum(u, "completion_tokens", compTok);
-                                Dictionary<string, object> pd = u.ContainsKey("prompt_tokens_details") ? u["prompt_tokens_details"] as Dictionary<string, object> : null;
-                                if (pd != null) cachedTok = (int)GetNum(pd, "cached_tokens", cachedTok);
-                            }
-                            if (chunk.ContainsKey("timings") && chunk["timings"] is Dictionary<string, object>)
-                            {
-                                Dictionary<string, object> tm = (Dictionary<string, object>)chunk["timings"];
-                                finalTps = GetNum(tm, "predicted_per_second", finalTps);
-                                if (cachedTok == 0) cachedTok = (int)GetNum(tm, "cache_n", 0);
-                            }
-                            IList choices = chunk.ContainsKey("choices") ? chunk["choices"] as IList : null;
-                            if (choices != null && choices.Count > 0)
-                            {
-                                Dictionary<string, object> c0 = choices[0] as Dictionary<string, object>;
-                                Dictionary<string, object> delta = (c0 != null && c0.ContainsKey("delta")) ? c0["delta"] as Dictionary<string, object> : null;
-                                if (delta != null)
+                                if (_cts.IsCancellationRequested) break;
+                                if (!line.StartsWith("data:")) continue;
+                                string data = line.Substring(5).Trim();
+                                if (data == "[DONE]" || data.Length == 0) continue;
+                                Dictionary<string, object> chunk = null;
+                                try { chunk = _json.Deserialize<Dictionary<string, object>>(data); } catch { continue; }
+                                if (chunk == null) continue;
+                                if (chunk.ContainsKey("usage") && chunk["usage"] is Dictionary<string, object>)
                                 {
-                                    string rPart = delta.ContainsKey("reasoning_content") ? delta["reasoning_content"] as string : null;
-                                    if (rPart == null && delta.ContainsKey("reasoning")) rPart = delta["reasoning"] as string;
-                                    string cPart = delta.ContainsKey("content") ? delta["content"] as string : null;
-                                    if (!string.IsNullOrEmpty(rPart)) { if (!ttftSec.HasValue) ttftSec = sw.Elapsed.TotalSeconds; reasonSb.Append(rPart); }
-                                    if (!string.IsNullOrEmpty(cPart)) { if (!ttftSec.HasValue) ttftSec = sw.Elapsed.TotalSeconds; contentSb.Append(cPart); }
+                                    Dictionary<string, object> u = (Dictionary<string, object>)chunk["usage"];
+                                    promptTok = (int)GetNum(u, "prompt_tokens", promptTok); compTok = (int)GetNum(u, "completion_tokens", compTok);
+                                    Dictionary<string, object> pd = u.ContainsKey("prompt_tokens_details") ? u["prompt_tokens_details"] as Dictionary<string, object> : null;
+                                    if (pd != null) cachedTok = (int)GetNum(pd, "cached_tokens", cachedTok);
                                 }
-                            }
-                            long nowMs = sw.ElapsedMilliseconds;
-                            if (nowMs - lastUiMs >= 45)
-                            {
-                                lastUiMs = nowMs; aMsg.Reasoning = reasonSb.ToString(); aMsg.Content = contentSb.ToString();
-                                aMsg.Meta = string.Format("输出中 {0:0.0}s", Math.Max(0.1, sw.Elapsed.TotalSeconds));
-                                aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                                if (chunk.ContainsKey("timings") && chunk["timings"] is Dictionary<string, object>)
+                                {
+                                    Dictionary<string, object> tm = (Dictionary<string, object>)chunk["timings"];
+                                    finalTps = GetNum(tm, "predicted_per_second", finalTps);
+                                    if (cachedTok == 0) cachedTok = (int)GetNum(tm, "cache_n", 0);
+                                }
+                                IList choices = chunk.ContainsKey("choices") ? chunk["choices"] as IList : null;
+                                if (choices != null && choices.Count > 0)
+                                {
+                                    Dictionary<string, object> c0 = choices[0] as Dictionary<string, object>;
+                                    Dictionary<string, object> delta = (c0 != null && c0.ContainsKey("delta")) ? c0["delta"] as Dictionary<string, object> : null;
+                                    if (delta != null)
+                                    {
+                                        string rPart = delta.ContainsKey("reasoning_content") ? delta["reasoning_content"] as string : null;
+                                        if (rPart == null && delta.ContainsKey("reasoning")) rPart = delta["reasoning"] as string;
+                                        string cPart = delta.ContainsKey("content") ? delta["content"] as string : null;
+                                        if (!string.IsNullOrEmpty(rPart)) { if (!ttftSec.HasValue) ttftSec = sw.Elapsed.TotalSeconds; allReasonSb.Append(rPart); }
+                                        if (!string.IsNullOrEmpty(cPart)) { if (!ttftSec.HasValue) ttftSec = sw.Elapsed.TotalSeconds; roundContentSb.Append(cPart); }
+
+                                        IList tcs = delta.ContainsKey("tool_calls") ? delta["tool_calls"] as IList : null;
+                                        if (tcs != null)
+                                        {
+                                            for (int ti = 0; ti < tcs.Count; ti++)
+                                            {
+                                                Dictionary<string, object> tcd = tcs[ti] as Dictionary<string, object>;
+                                                if (tcd == null) continue;
+                                                int idx = (int)GetNum(tcd, "index", ti);
+                                                PendingToolCall ptc;
+                                                if (!tcMap.TryGetValue(idx, out ptc)) { ptc = new PendingToolCall(); tcMap[idx] = ptc; }
+                                                if (tcd.ContainsKey("id") && tcd["id"] != null) ptc.Id = tcd["id"].ToString();
+                                                Dictionary<string, object> fn = tcd.ContainsKey("function") ? tcd["function"] as Dictionary<string, object> : null;
+                                                if (fn != null)
+                                                {
+                                                    if (fn.ContainsKey("name") && fn["name"] != null) ptc.Name += fn["name"].ToString();
+                                                    if (fn.ContainsKey("arguments") && fn["arguments"] != null) ptc.Args.Append(fn["arguments"].ToString());
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                long nowMs = sw.ElapsedMilliseconds;
+                                if (nowMs - lastUiMs >= 45)
+                                {
+                                    lastUiMs = nowMs;
+                                    aMsg.Reasoning = allReasonSb.ToString();
+                                    aMsg.Content = roundContentSb.ToString();
+                                    aMsg.Meta = string.Format("输出中 {0:0.0}s", Math.Max(0.1, sw.Elapsed.TotalSeconds));
+                                    aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                                }
                             }
                         }
                     }
+
+                    // Collect native tool calls or Qwen <tool_call> XML fallback
+                    List<PendingToolCall> callsToRun = new List<PendingToolCall>();
+                    if (tcMap.Count > 0)
+                    {
+                        List<int> keys = new List<int>(tcMap.Keys); keys.Sort();
+                        for (int ki = 0; ki < keys.Count; ki++) callsToRun.Add(tcMap[keys[ki]]);
+                    }
+                    else if (useTools && roundContentSb.Length > 0)
+                    {
+                        List<Dictionary<string, object>> xmlCalls = AgentToolRegistry.ParseXmlToolCalls(roundContentSb.ToString());
+                        if (xmlCalls != null)
+                        {
+                            foreach (Dictionary<string, object> xc in xmlCalls)
+                            {
+                                PendingToolCall ptc = new PendingToolCall();
+                                ptc.Id = (xc.ContainsKey("id") && xc["id"] != null) ? xc["id"].ToString() : ("call_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                                ptc.Name = (xc.ContainsKey("name") && xc["name"] != null) ? xc["name"].ToString() : "";
+                                object aObj = xc.ContainsKey("arguments") ? xc["arguments"] : null;
+                                ptc.Args.Append(aObj is string ? (string)aObj : _json.Serialize(aObj ?? new Dictionary<string, object>()));
+                                if (!string.IsNullOrEmpty(ptc.Name)) callsToRun.Add(ptc);
+                            }
+                        }
+                    }
+
+                    if (!useTools || callsToRun.Count == 0 || _cts.IsCancellationRequested)
+                    {
+                        finalContentSb.Append(roundContentSb.ToString());
+                        break;
+                    }
+
+                    // Append assistant tool_calls message to conversation history
+                    List<object> tcPayload = new List<object>();
+                    foreach (PendingToolCall ptc in callsToRun)
+                    {
+                        if (string.IsNullOrEmpty(ptc.Id)) ptc.Id = "call_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                        Dictionary<string, object> fnObj = new Dictionary<string, object>();
+                        fnObj["name"] = ptc.Name; fnObj["arguments"] = ptc.Args.ToString();
+                        Dictionary<string, object> tcObj = new Dictionary<string, object>();
+                        tcObj["id"] = ptc.Id; tcObj["type"] = "function"; tcObj["function"] = fnObj;
+                        tcPayload.Add(tcObj);
+                    }
+                    Dictionary<string, object> asstCallMsg = new Dictionary<string, object>();
+                    asstCallMsg["role"] = "assistant";
+                    asstCallMsg["content"] = roundContentSb.Length > 0 ? roundContentSb.ToString() : null;
+                    asstCallMsg["tool_calls"] = tcPayload;
+                    messages.Add(asstCallMsg);
+
+                    if (aMsg.ToolCalls == null) aMsg.ToolCalls = new List<ToolCallRecord>();
+
+                    foreach (PendingToolCall ptc in callsToRun)
+                    {
+                        if (_cts.IsCancellationRequested) break;
+                        Dictionary<string, object> parsedArgs = new Dictionary<string, object>();
+                        try
+                        {
+                            Dictionary<string, object> tmpA = _json.Deserialize<Dictionary<string, object>>(ptc.Args.ToString());
+                            if (tmpA != null) parsedArgs = tmpA;
+                        }
+                        catch { }
+
+                        string brief = AgentToolRegistry.FormatArgsBrief(ptc.Name, parsedArgs);
+                        aMsg.Meta = "执行工具 " + ptc.Name + "…";
+                        _lblFootStatus.Text = "正在执行：" + ptc.Name + "(" + brief + ")";
+                        aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+
+                        bool allowed = true;
+                        if (AgentToolRegistry.NeedsConfirmation(ptc.Name) && !_sessionAutoApproveTools)
+                        {
+                            using (ToolConfirmDialog dlg = new ToolConfirmDialog(ptc.Name, ptc.Args.ToString()))
+                            {
+                                dlg.ShowDialog(this);
+                                allowed = dlg.Approved;
+                                if (dlg.AutoApproveSession) _sessionAutoApproveTools = true;
+                            }
+                        }
+
+                        ToolCallRecord rec;
+                        if (!allowed)
+                        {
+                            rec = new ToolCallRecord { Id = ptc.Id, Name = ptc.Name, ArgsBrief = brief, Ok = false, Summary = "用户拒绝执行", Output = "Error: User denied permission to execute " + ptc.Name, ElapsedMs = 0 };
+                        }
+                        else
+                        {
+                            rec = await AgentToolRegistry.ExecuteToolAsync(ptc.Id, ptc.Name, parsedArgs, _cts.Token);
+                        }
+                        aMsg.ToolCalls.Add(rec);
+                        aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+
+                        Dictionary<string, object> toolMsg = new Dictionary<string, object>();
+                        toolMsg["role"] = "tool";
+                        toolMsg["tool_call_id"] = ptc.Id;
+                        toolMsg["content"] = rec.Output ?? "";
+                        messages.Add(toolMsg);
+                    }
                 }
 
-                aMsg.Reasoning = reasonSb.ToString(); aMsg.Content = contentSb.ToString();
+                aMsg.Reasoning = allReasonSb.ToString(); aMsg.Content = finalContentSb.ToString();
                 double totalSec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
                 if (finalTps <= 0 && compTok > 0) finalTps = compTok / Math.Max(0.05, totalSec - (ttftSec ?? 0));
                 aMsg.PromptTokens = promptTok; aMsg.CompletionTokens = compTok; aMsg.CachedTokens = cachedTok; aMsg.DecodeTps = finalTps; aMsg.TotalSec = totalSec;
@@ -2074,7 +2685,8 @@ namespace LoomC
         private MessageView AddMessageView(ChatMessage m)
         {
             int w = Math.Max(400, _chatFlow.ClientSize.Width - 20);
-            MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages);
+            bool canMod = !(_currentSession != null && _currentSession.Messages.Count > 0 && object.ReferenceEquals(_currentSession.Messages[0], m) && m.Role == "assistant");
+            MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, canMod);
             _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w); ScrollChatToBottom();
             return mv;
         }

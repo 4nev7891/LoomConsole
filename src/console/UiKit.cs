@@ -441,7 +441,8 @@ namespace LoomC
         None, Plus, Gear, Database, ChevronDown, ChevronRight, Check, Copy,
         Paperclip, Template, Sliders, Plug, Power, Close, ExternalLink, Dot,
         RingDot, BrandMark, Send, Stop, Bot, Folder, Message, FileTask,
-        WinMin, WinMax, WinRestore, Server
+        WinMin, WinMax, WinRestore, Server,
+        Trash, Undo, Refresh, Globe, Terminal, Image
     }
 
     static class UiIcons
@@ -780,6 +781,83 @@ namespace LoomC
                                 float dot = Math.Max(1.4f, s * 0.10f);
                                 g.FillEllipse(br, r1.X + s * 0.10f, r1.Y + (r1.Height - dot) / 2f, dot, dot);
                                 g.FillEllipse(br, r2.X + s * 0.10f, r2.Y + (r2.Height - dot) / 2f, dot, dot);
+                            }
+                            break;
+                        }
+                    case UiIcon.Trash:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.1f, s * 0.085f)))
+                            {
+                                thin.StartCap = LineCap.Round; thin.EndCap = LineCap.Round;
+                                g.DrawLine(thin, cx - s * 0.32f, cy - s * 0.22f, cx + s * 0.32f, cy - s * 0.22f);
+                                g.DrawLine(thin, cx - s * 0.12f, cy - s * 0.34f, cx + s * 0.12f, cy - s * 0.34f);
+                                RectangleF bin = new RectangleF(cx - s * 0.24f, cy - s * 0.20f, s * 0.48f, s * 0.54f);
+                                using (GraphicsPath bp = Gfx.RoundRect(bin, s * 0.07f)) g.DrawPath(thin, bp);
+                                g.DrawLine(thin, cx - s * 0.08f, cy - s * 0.06f, cx - s * 0.08f, cy + s * 0.20f);
+                                g.DrawLine(thin, cx + s * 0.08f, cy - s * 0.06f, cx + s * 0.08f, cy + s * 0.20f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Undo:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.088f)))
+                            {
+                                thin.StartCap = LineCap.Round; thin.EndCap = LineCap.Round; thin.LineJoin = LineJoin.Round;
+                                g.DrawLine(thin, cx - s * 0.34f, cy - s * 0.08f, cx - s * 0.14f, cy - s * 0.28f);
+                                g.DrawLine(thin, cx - s * 0.34f, cy - s * 0.08f, cx - s * 0.14f, cy + s * 0.12f);
+                                g.DrawLine(thin, cx - s * 0.32f, cy - s * 0.08f, cx + s * 0.14f, cy - s * 0.08f);
+                                g.DrawArc(thin, cx - s * 0.04f, cy - s * 0.08f, s * 0.38f, s * 0.38f, -90, 180);
+                                g.DrawLine(thin, cx - s * 0.04f, cy + s * 0.30f, cx + s * 0.15f, cy + s * 0.30f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Refresh:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.088f)))
+                            {
+                                thin.StartCap = LineCap.Round; thin.EndCap = LineCap.Round;
+                                float d = s * 0.64f;
+                                g.DrawArc(thin, cx - d / 2f, cy - d / 2f, d, d, -55, 290);
+                                g.DrawLine(thin, cx + s * 0.14f, cy - s * 0.34f, cx + s * 0.32f, cy - s * 0.22f);
+                                g.DrawLine(thin, cx + s * 0.32f, cy - s * 0.22f, cx + s * 0.16f, cy - s * 0.10f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Globe:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.1f, s * 0.082f)))
+                            {
+                                float d = s * 0.68f;
+                                g.DrawEllipse(thin, cx - d / 2f, cy - d / 2f, d, d);
+                                g.DrawEllipse(thin, cx - d * 0.24f, cy - d / 2f, d * 0.48f, d);
+                                g.DrawLine(thin, cx - d / 2f, cy, cx + d / 2f, cy);
+                            }
+                            break;
+                        }
+                    case UiIcon.Terminal:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                thin.StartCap = LineCap.Round; thin.EndCap = LineCap.Round; thin.LineJoin = LineJoin.Round;
+                                RectangleF box = new RectangleF(cx - s * 0.36f, cy - s * 0.28f, s * 0.72f, s * 0.56f);
+                                using (GraphicsPath bp = Gfx.RoundRect(box, s * 0.10f)) g.DrawPath(thin, bp);
+                                g.DrawLine(thin, cx - s * 0.20f, cy - s * 0.08f, cx - s * 0.06f, cy + s * 0.02f);
+                                g.DrawLine(thin, cx - s * 0.06f, cy + s * 0.02f, cx - s * 0.20f, cy + s * 0.12f);
+                                g.DrawLine(thin, cx + s * 0.02f, cy + s * 0.12f, cx + s * 0.20f, cy + s * 0.12f);
+                            }
+                            break;
+                        }
+                    case UiIcon.Image:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.1f, s * 0.082f)))
+                            {
+                                RectangleF box = new RectangleF(cx - s * 0.34f, cy - s * 0.28f, s * 0.68f, s * 0.56f);
+                                using (GraphicsPath bp = Gfx.RoundRect(box, s * 0.09f)) g.DrawPath(thin, bp);
+                                g.FillEllipse(br, cx - s * 0.18f, cy - s * 0.16f, s * 0.11f, s * 0.11f);
+                                g.DrawLine(thin, box.X + s * 0.08f, box.Bottom - s * 0.08f, cx - s * 0.04f, cy + s * 0.02f);
+                                g.DrawLine(thin, cx - s * 0.04f, cy + s * 0.02f, cx + s * 0.08f, cy + s * 0.12f);
+                                g.DrawLine(thin, cx + s * 0.08f, cy + s * 0.12f, cx + s * 0.18f, cy - s * 0.02f);
+                                g.DrawLine(thin, cx + s * 0.18f, cy - s * 0.02f, box.Right - s * 0.06f, box.Bottom - s * 0.08f);
                             }
                             break;
                         }
@@ -1957,6 +2035,10 @@ namespace LoomC
             set { if (_selectedId != value) { _selectedId = value; EnsureSelectedVisible(); Invalidate(); } }
         }
 
+        public bool ShowDeleteOnHover { get; set; }
+        public event Action<TreeItem> ItemDeleteClicked;
+        private int _hoverDelIdx = -1;
+
         public HierarchyTreeView()
         {
             RowHeight = 29;
@@ -2087,12 +2169,29 @@ namespace LoomC
                 return;
             }
             int idx = HitTestRow(e.Y);
-            if (_hoverIdx != idx) { _hoverIdx = idx; Invalidate(); }
+            int delIdx = -1;
+            if (ShowDeleteOnHover && idx >= 0 && idx < _items.Count)
+            {
+                RectangleF delR = GetDeleteRect(idx);
+                if (delR.Contains(e.X, e.Y)) delIdx = idx;
+            }
+            if (_hoverIdx != idx || _hoverDelIdx != delIdx) { _hoverIdx = idx; _hoverDelIdx = delIdx; Invalidate(); }
             Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
             base.OnMouseMove(e);
         }
 
-        protected override void OnMouseLeave(EventArgs e) { if (!_draggingThumb) { _hoverIdx = -1; Invalidate(); } base.OnMouseLeave(e); }
+        private RectangleF GetDeleteRect(int idx)
+        {
+            if (idx < 0 || idx >= _items.Count) return RectangleF.Empty;
+            RectangleF thumb = GetThumbRect();
+            float rightPad = thumb.IsEmpty ? 6f : 11f;
+            float rowRight = Math.Max(24f, Width - rightPad);
+            float ry = _rowTops[idx] - _scrollY;
+            float rh = _rowHeights[idx];
+            return new RectangleF(rowRight - 22f, ry + (rh - 18f) / 2f, 18f, 18f);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { if (!_draggingThumb) { _hoverIdx = -1; _hoverDelIdx = -1; Invalidate(); } base.OnMouseLeave(e); }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -2108,6 +2207,11 @@ namespace LoomC
             int idx = HitTestRow(e.Y);
             if (idx < 0) return;
             TreeItem item = _items[idx];
+            if (ShowDeleteOnHover && GetDeleteRect(idx).Contains(e.X, e.Y))
+            {
+                Action<TreeItem> del = ItemDeleteClicked; if (del != null) del(item);
+                return;
+            }
             float chevX = 6f + item.Level * IndentPx;
             if (item.HasChildren && e.X >= chevX - 4 && e.X <= chevX + 18)
             {
@@ -2245,7 +2349,8 @@ namespace LoomC
                     }
                 }
 
-                float textW = Math.Max(12f, rowRect.Right - x - badgeW - 8f);
+                float delReserve = (ShowDeleteOnHover && hov) ? 24f : 0f;
+                float textW = Math.Max(12f, rowRect.Right - x - badgeW - delReserve - 8f);
                 Font tf = (sel || item.BoldText || item.Level == 0) ? UiFonts.SmallBold : UiFonts.Small;
                 Color tc = sel ? Palette.Ink : (item.Level == 0 ? Palette.Ink : (item.Level == 2 ? Palette.Muted : Palette.InkBody));
 
@@ -2260,6 +2365,20 @@ namespace LoomC
                 {
                     UiText.Draw(g, item.Label, tf, new RectangleF(x, ry, textW, rh),
                         tc, StringAlignment.Near, StringAlignment.Center, true);
+                }
+
+                if (ShowDeleteOnHover && hov)
+                {
+                    RectangleF dr = new RectangleF(rowRect.Right - 22f, ry + (rh - 18f) / 2f, 18f, 18f);
+                    bool delHov = (_hoverDelIdx == i);
+                    if (delHov)
+                    {
+                        using (GraphicsPath dp = Gfx.RoundRect(dr, 5f))
+                        using (SolidBrush db = new SolidBrush(Palette.RedFill))
+                            g.FillPath(db, dp);
+                    }
+                    UiIcons.Draw(g, UiIcon.Trash, new RectangleF(dr.X + 3f, dr.Y + 3f, 12f, 12f),
+                        delHov ? Palette.RedDot : Palette.Muted);
                 }
             }
 
