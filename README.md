@@ -64,9 +64,9 @@
 
 ## 30 秒快速开始
 
-1. 从 [Releases](../../releases) 下载最新 `LoomC-v1.0.0-win64.zip` 并解压到任意目录。
-2. 双击 **`install.cmd`**（自动检测 Python 环境、扫描本机 AI 引擎、创建桌面快捷方式并启动 LoomC）。
-3. 首次打开弹出 **Agent 接入向导**，勾选你正在使用的 Agent 平台并点击「应用」（自动注册 `loomc` MCP 并为支持的平台写入轻量路由规则，重启对应 Agent 后生效）。
+1. **方式 A（推荐 · 单文件图形安装包）**：从 [Releases](../../releases) 下载 **`LoomCSetup-v1.0.0-win64.exe`**（~339 KB），双击直接图形化安装（无需管理员权限、自动创建快捷方式、支持 Windows「应用和功能」卸载）。
+2. **方式 B（便携绿色版）**：下载 **`LoomC-v1.0.0-win64.zip`** 解压到任意目录，双击 **`install.cmd`** 初始化。
+3. 首次打开自动探测本机 AI 引擎并弹出 **Agent 接入向导**，勾选你正在使用的 Agent 平台并点击「应用」（自动注册 `loomc` MCP 并为支持的平台写入轻量路由规则，重启对应 Agent 后生效）。
 4. 之后在任意 Agent 里，只需在任务末尾加一句 **「调用 LoomC」** 即可自动分工并弹出可视化窗口。
    - 更多用法见 [docs/AGENT_PROMPT.md](docs/AGENT_PROMPT.md)。
 
@@ -118,7 +118,7 @@ py -3 -m unittest discover -s tests -p "test_*.py" -v
 # 编译原生控制台
 .\scripts\build.ps1
 
-# 打包 Windows 发布版 ZIP
+# 打包便携版 ZIP + 单文件图形安装器 (LoomCSetup-v1.0.0-win64.exe)
 .\scripts\package_release.ps1 -Version 1.0.0
 ```
 

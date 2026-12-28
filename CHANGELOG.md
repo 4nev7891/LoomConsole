@@ -13,6 +13,6 @@
   - 修复 `write_to_file` 在非零退出或 `BLOCKED`/`NEED_INPUT` 状态下误覆盖源码的风险。
   - 修复标准 OpenAI 接口因非标参数导致 HTTP 400/422 的兼容性问题（按需传递 `reasoning_effort`，自动回退 `stream_options`）。
   - 彻底清除全部硬编码个人路径、模型名与硬件常量，支持便携模式与 `%LOCALAPPDATA%` 标准模式。
-- **品牌定名与图标**：项目命名为 **LoomConsole**，桌面软件命名为 **LoomC**，启用多分辨率透明编织标志（`#0A64F3`）与圆角图标；修复 Antigravity 新版全局 MCP 路径（`~/.gemini/config/mcp_config.json`，兼容旧版路径）。
+- **原生单文件图形安装器（`LoomCSetup`）**：新增零依赖 WinForms 图形安装器（`LoomCSetup-v1.0.0-win64.exe`，~339 KB），支持自定义路径（默认当前用户无需管理员权限）、桌面/开始菜单快捷方式、自动探测本机引擎、Windows「应用和功能」标准卸载与 `--silent` 静默安装。
 - **一句话「调用 LoomC」与参与度调节**：MCP 服务名升级为 `loomc`，自动为支持的 Agent 平台写入轻量托管路由规则；新增 `loomc_guide` 动态分工向导与设置页「LoomC 参与度（轻量 / 均衡 / 深度）」三段切换。
 - **对话体验、多模态与轻量工具箱**：新增删除对话、撤回并回填、重新生成、拖拽导入图片/Office（`.docx/.xlsx/.pptx`）与 `Ctrl+V` 贴图、9 个分级权限联网与本机工具、全局滚轮与长内容内部滚动，并根治中文命令与 GBK 文件乱码。

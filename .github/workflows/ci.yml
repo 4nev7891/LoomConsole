@@ -36,7 +36,7 @@ jobs:
       - name: Check zero hardcoded personal paths
         shell: pwsh
         run: |
-          $hits = Select-String -Path "src\console\*.cs","src\console\plugins\*.cs","src\worker\*.py" -Pattern "C:\\Users\\[^\\]+\\|D:\\AI\\"
+          $hits = Select-String -Path "src\console\*.cs","src\console\plugins\*.cs","src\installer\*.cs","src\worker\*.py" -Pattern "C:\\Users\\[^\\]+\\|D:\\AI\\"
           if ($hits) {
             $hits | ForEach-Object { Write-Error "$($_.Filename):$($_.LineNumber): $($_.Line)" }
             exit 1

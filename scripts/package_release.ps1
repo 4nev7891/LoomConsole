@@ -35,3 +35,5 @@ $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
 $sizeKb = [Math]::Round((Get-Item $zipPath).Length / 1KB, 1)
 Write-Host "Packaged: $zipPath ($sizeKb KB)"
 Write-Host "SHA256:   $hash"
+
+& (Join-Path $PSScriptRoot "build_installer.ps1") -Version $Version
