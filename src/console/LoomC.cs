@@ -70,6 +70,7 @@ namespace LoomC
         public string Id;
         public string Title;
         public string UpdatedAt;
+        public long UpdatedAtUtcTicks;
         public List<ChatMessage> Messages;
         public SessionRecord() { Messages = new List<ChatMessage>(); }
     }
@@ -760,6 +761,7 @@ namespace LoomC
         private int _lastHttpStatus = 0;
         private System.Windows.Forms.Timer _pollTimer;
         private bool _polling = false;
+        private DateTime _lastRelTimeRefreshUtc = DateTime.UtcNow;
 
         public MainForm() : this("", "") { }
 
@@ -797,7 +799,15 @@ namespace LoomC
 
             _pollTimer = new System.Windows.Forms.Timer();
             _pollTimer.Interval = 2500;
-            _pollTimer.Tick += async delegate { await PollStatusAsync(); };
+            _pollTimer.Tick += async delegate
+            {
+                if (!_viewingJobsTab && _sessions.Count > 0 && (DateTime.UtcNow - _lastRelTimeRefreshUtc).TotalSeconds >= 60.0)
+                {
+                    _lastRelTimeRefreshUtc = DateTime.UtcNow;
+                    RebuildHistorySidebar();
+                }
+                await PollStatusAsync();
+            };
             SetupJobsWatcher();
             SetupFocusWatcher();
             Application.AddMessageFilter(this);
@@ -1285,7 +1295,8 @@ namespace LoomC
             _topUsagePill = new UsagePill();
             _topUsagePill.PreferAbove = false;
             _topUsagePill.Visible = _prefs.ShowUsage;
-            _topUsagePill.DataProvider = BuildGlobalUsageData;
+            _topUsagePill.DataProvider = null;
+            _topUsagePill.CustomPopoverFactory = delegate { return new DailySavingsPopoverForm(TokenSavingsSummary.Compute(_jobSummaries)); };
             _topBar.Controls.Add(_topUsagePill);
 
             _btnBackendSwitch = new PillButton();
@@ -1744,7 +1755,11 @@ namespace LoomC
         {
             if (_topUsagePill == null) return;
             _topUsagePill.Visible = _prefs.ShowUsage;
-            if (_prefs.ShowUsage) { TokenSavingsSummary s = TokenSavingsSummary.Compute(_jobSummaries); _topUsagePill.Text = "已省 " + TokenSavingsSummary.FormatK(s.TotalTokens) + " tok"; }
+            if (_prefs.ShowUsage)
+            {
+                TokenSavingsSummary s = TokenSavingsSummary.Compute(_jobSummaries);
+                _topUsagePill.Text = "今日已省 " + TokenSavingsSummary.FormatCompactK(s.TodayTokens) + " tok";
+            }
             LayoutTopBar();
         }
 
@@ -2078,7 +2093,11 @@ namespace LoomC
                     {
                         SessionRecord rec = _json.Deserialize<SessionRecord>(File.ReadAllText(files[i], Encoding.UTF8));
                         if (rec != null && !string.IsNullOrEmpty(rec.Id) && !_sessions.Exists(delegate(SessionRecord s) { return s.Id == rec.Id; }))
+                        {
+                            if (rec.UpdatedAtUtcTicks <= 0)
+                                rec.UpdatedAtUtcTicks = File.GetLastWriteTimeUtc(files[i]).Ticks;
                             _sessions.Add(rec);
+                        }
                     }
                     catch { }
                 }
@@ -2110,7 +2129,9 @@ namespace LoomC
             try
             {
                 _currentSession.UpdatedAt = DateTime.Now.ToString("MM-dd HH:mm");
+                _currentSession.UpdatedAtUtcTicks = DateTime.UtcNow.Ticks;
                 AppPaths.AtomicWriteText(Path.Combine(AppPaths.HistoryDir, _currentSession.Id + ".json"), _json.Serialize(_currentSession));
+                RebuildHistorySidebar();
             }
             catch { }
         }
@@ -2172,7 +2193,7 @@ namespace LoomC
                 return;
             }
             string mName = (_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "LoomC";
-            SessionRecord rec = new SessionRecord { Id = NewSessionId(), Title = "新对话", UpdatedAt = DateTime.Now.ToString("MM-dd HH:mm") };
+            SessionRecord rec = new SessionRecord { Id = NewSessionId(), Title = "新对话", UpdatedAt = DateTime.Now.ToString("MM-dd HH:mm"), UpdatedAtUtcTicks = DateTime.UtcNow.Ticks };
             rec.Messages.Add(new ChatMessage { Role = "assistant", TimeStr = DateTime.Now.ToString("HH:mm"), Content = BuildWelcomeMessage(), Meta = "", ModelName = mName });
             _sessions.Insert(0, rec);
             SelectSession(rec);
@@ -2189,11 +2210,34 @@ namespace LoomC
             RenderAllMessages(); RebuildHistorySidebar(); RefreshSendButtonLabel();
         }
 
+        private static string FormatRelativeTime(long utcTicks)
+        {
+            if (utcTicks <= 0) return "";
+            TimeSpan span = DateTime.UtcNow - new DateTime(utcTicks, DateTimeKind.Utc);
+            if (span.TotalMinutes < 2.0) return "1m";
+            if (span.TotalMinutes < 60.0) return ((int)span.TotalMinutes).ToString() + "m";
+            if (span.TotalHours < 24.0) return ((int)span.TotalHours).ToString() + "h";
+            if (span.TotalDays < 30.0) return ((int)span.TotalDays).ToString() + "d";
+            return Math.Max(1, (int)(span.TotalDays / 30.0)).ToString() + "mo";
+        }
+
         private void RebuildHistorySidebar()
         {
             List<TreeItem> items = new List<TreeItem>();
             foreach (SessionRecord rec in _sessions)
-                items.Add(new TreeItem { Id = rec.Id, Level = 0, Label = rec.Title, BoldText = (_currentSession != null && rec.Id == _currentSession.Id), Tag = rec });
+            {
+                string age = IsBlankSession(rec) ? "" : FormatRelativeTime(rec.UpdatedAtUtcTicks);
+                items.Add(new TreeItem
+                {
+                    Id = rec.Id,
+                    Level = 0,
+                    Label = rec.Title,
+                    BoldText = (_currentSession != null && rec.Id == _currentSession.Id),
+                    RightBadge = age,
+                    PillBadge = false,
+                    Tag = rec
+                });
+            }
             _historyTree.SetItems(items);
             if (_currentSession != null) _historyTree.SelectedId = _currentSession.Id;
         }

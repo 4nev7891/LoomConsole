@@ -1891,15 +1891,307 @@ namespace LoomC
         }
     }
 
+    class DailySavingsPopoverForm : Form
+    {
+        private readonly TokenSavingsSummary _summary;
+        private readonly List<DailySavingsPoint> _days;
+        private int _page = 0; // 0 = latest 7 days, 1 = prev 7, 2 = oldest 7 (21 days total)
+        private int _hoverBar = -1;
+        private int _hoverNav = 0; // -1 = prev (<), 1 = next (>)
+        private bool _closing = false;
+        private bool _dwmRounded = false;
+        private RectangleF _prevBtnRect = new RectangleF(294f, 57f, 24f, 22f);
+        private RectangleF _nextBtnRect = new RectangleF(336f, 57f, 24f, 22f);
+        private readonly RectangleF[] _barHitRects = new RectangleF[7];
+        public event Action PopoverDismissed;
+
+        protected override CreateParams CreateParams
+        {
+            get { CreateParams cp = base.CreateParams; cp.ClassStyle |= Native.CS_DROPSHADOW; return cp; }
+        }
+
+        public DailySavingsPopoverForm(TokenSavingsSummary summary)
+        {
+            _summary = summary ?? new TokenSavingsSummary();
+            _days = (_summary.Daily21 != null && _summary.Daily21.Count == 21)
+                ? _summary.Daily21
+                : TokenSavingsSummary.Compute(null).Daily21;
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Palette.CardBg;
+            TopMost = true;
+            KeyPreview = true;
+            Opacity = 0.0;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+            ClientSize = new Size(376, 278);
+        }
+
+        public void SetPage(int page)
+        {
+            int next = Math.Max(0, Math.Min(2, page));
+            if (next != _page) { _page = next; _hoverBar = -1; Invalidate(); }
+        }
+
+        private int PageStartIndex() { return Math.Max(0, 14 - _page * 7); }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); _dwmRounded = Native.TryApplyRoundedWindow(Handle, false); }
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            AnimClock.Run(this, 115, delegate(float t) { if (!IsDisposed) Opacity = t; }, null);
+        }
+        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+        protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Dismiss(); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { Dismiss(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Left) { SetPage(_page + 1); e.Handled = true; }
+            else if (e.KeyCode == Keys.Right) { SetPage(_page - 1); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (e.Delta > 0) SetPage(_page - 1);
+            else if (e.Delta < 0) SetPage(_page + 1);
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int hNav = 0;
+            if (_prevBtnRect.Contains(e.Location) && _page < 2) hNav = -1;
+            else if (_nextBtnRect.Contains(e.Location) && _page > 0) hNav = 1;
+
+            int hBar = -1;
+            if (hNav == 0)
+            {
+                for (int i = 0; i < 7; i++)
+                {
+                    if (_barHitRects[i].Contains(e.Location)) { hBar = i; break; }
+                }
+            }
+
+            if (hNav != _hoverNav || hBar != _hoverBar)
+            {
+                _hoverNav = hNav;
+                _hoverBar = hBar;
+                Cursor = (hNav != 0 || hBar >= 0) ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hoverNav != 0 || _hoverBar != -1) { _hoverNav = 0; _hoverBar = -1; Cursor = Cursors.Default; Invalidate(); }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                if (_prevBtnRect.Contains(e.Location) && _page < 2) { SetPage(_page + 1); return; }
+                if (_nextBtnRect.Contains(e.Location) && _page > 0) { SetPage(_page - 1); return; }
+            }
+            base.OnMouseDown(e);
+        }
+
+        private void Dismiss()
+        {
+            if (_closing) return;
+            _closing = true;
+            AnimClock.Cancel(this);
+            Action d = PopoverDismissed;
+            if (d != null) d();
+            Close();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Palette.CardBg);
+
+            if (!_dwmRounded)
+            {
+                using (GraphicsPath brd = Gfx.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 10f))
+                using (Pen bp = new Pen(Palette.Border, 1f))
+                    g.DrawPath(bp, brd);
+            }
+
+            // 1. Header: 今日已省 + 总量（近21天）
+            UiIcons.Draw(g, UiIcon.Database, new RectangleF(16f, 16f, 14f, 14f), Palette.Ink);
+            UiText.Draw(g, "今日已省", UiFonts.SmallBold, new RectangleF(36f, 0f, 66f, 46f),
+                Palette.Ink, StringAlignment.Near, StringAlignment.Center, true);
+            string todayStr = TokenSavingsSummary.FormatCompactK(_summary.TodayTokens) + " tok";
+            UiText.Draw(g, todayStr, UiFonts.Heading, new RectangleF(100f, 0f, 130f, 46f),
+                Palette.Ink, StringAlignment.Near, StringAlignment.Center, false);
+            string total21Str = "近21天 " + TokenSavingsSummary.FormatCompactK(_summary.Total21DaysTokens);
+            UiText.Draw(g, total21Str, UiFonts.Tiny, new RectangleF(220f, 0f, Width - 236f, 46f),
+                Palette.Muted, StringAlignment.Far, StringAlignment.Center, false);
+            using (Pen dp = new Pen(Palette.BorderSubtle, 1f)) g.DrawLine(dp, 16f, 46f, Width - 16f, 46f);
+
+            // 2. Pagination bar: Date range  |  < 1/3 >
+            int start = PageStartIndex();
+            DailySavingsPoint firstD = _days[start];
+            DailySavingsPoint lastD = _days[start + 6];
+            string rangeTxt = string.Format("{0} – {1}", firstD.Date.ToString("MM/dd"), lastD.Date.ToString("MM/dd"));
+            UiText.Draw(g, rangeTxt, UiFonts.Tiny, new RectangleF(16f, 56f, 180f, 24f),
+                Palette.Muted, StringAlignment.Near, StringAlignment.Center, true);
+
+            bool canOlder = (_page < 2);
+            bool canNewer = (_page > 0);
+            _prevBtnRect = new RectangleF(Width - 88f, 57f, 22f, 22f);
+            _nextBtnRect = new RectangleF(Width - 38f, 57f, 22f, 22f);
+
+            if (_hoverNav == -1 && canOlder)
+            {
+                using (GraphicsPath hp = Gfx.RoundRect(_prevBtnRect, 6f))
+                using (SolidBrush hb = new SolidBrush(Palette.Surface)) g.FillPath(hb, hp);
+            }
+            if (_hoverNav == 1 && canNewer)
+            {
+                using (GraphicsPath hp = Gfx.RoundRect(_nextBtnRect, 6f))
+                using (SolidBrush hb = new SolidBrush(Palette.Surface)) g.FillPath(hb, hp);
+            }
+            using (Pen chevPen = new Pen(canOlder ? Palette.Ink : Palette.BorderStrong, 1.5f))
+            {
+                chevPen.StartCap = LineCap.Round; chevPen.EndCap = LineCap.Round; chevPen.LineJoin = LineJoin.Round;
+                float cx = _prevBtnRect.X + 11f, cy = _prevBtnRect.Y + 11f;
+                g.DrawLines(chevPen, new PointF[] { new PointF(cx + 2f, cy - 3.5f), new PointF(cx - 2f, cy), new PointF(cx + 2f, cy + 3.5f) });
+            }
+            UiText.Draw(g, string.Format("{0}/3", _page + 1), UiFonts.Tiny,
+                new RectangleF(_prevBtnRect.Right, 57f, _nextBtnRect.Left - _prevBtnRect.Right, 22f),
+                Palette.Muted, StringAlignment.Center, StringAlignment.Center, false);
+            UiIcons.Draw(g, UiIcon.ChevronRight, new RectangleF(_nextBtnRect.X + 6f, _nextBtnRect.Y + 6f, 10f, 10f),
+                canNewer ? Palette.Ink : Palette.BorderStrong);
+
+            // 3. 7-day monochrome bar chart
+            float chartLeft = 18f;
+            float chartRight = Width - 18f;
+            float chartTop = 108f;
+            float chartBottom = 204f;
+            float chartH = chartBottom - chartTop;
+            float slotW = (chartRight - chartLeft) / 7f;
+            float barW = 24f;
+
+            long maxVal = 0;
+            long pageTokens = 0;
+            int pageJobs = 0;
+            double pageUsd = 0;
+            for (int i = 0; i < 7; i++)
+            {
+                DailySavingsPoint p = _days[start + i];
+                if (p.TotalTokens > maxVal) maxVal = p.TotalTokens;
+                pageTokens += p.TotalTokens;
+                pageJobs += p.JobCount;
+                pageUsd += p.EstUsdSaved;
+            }
+            long scaleMax = maxVal > 0 ? maxVal : 1;
+
+            // Midline guide & bottom axis
+            using (Pen midPen = new Pen(Palette.BorderSubtle, 1f))
+            {
+                midPen.DashStyle = DashStyle.Dot;
+                float midY = chartTop + chartH * 0.5f;
+                g.DrawLine(midPen, chartLeft, midY, chartRight, midY);
+            }
+            using (Pen axisPen = new Pen(Palette.Border, 1f))
+                g.DrawLine(axisPen, chartLeft, chartBottom, chartRight, chartBottom);
+
+            for (int i = 0; i < 7; i++)
+            {
+                DailySavingsPoint p = _days[start + i];
+                float sx = chartLeft + i * slotW;
+                float bx = sx + (slotW - barW) / 2f;
+                _barHitRects[i] = new RectangleF(sx, 86f, slotW, chartBottom - 86f + 22f);
+
+                bool isHov = (i == _hoverBar);
+                if (isHov)
+                {
+                    using (GraphicsPath hr = Gfx.RoundRect(new RectangleF(sx + 2f, 88f, slotW - 4f, 138f), 7f))
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(247, 247, 249)))
+                        g.FillPath(hb, hr);
+                }
+
+                long v = p.TotalTokens;
+                if (v > 0)
+                {
+                    float bh = Math.Max(6f, (float)((double)v / scaleMax) * chartH);
+                    RectangleF br = new RectangleF(bx, chartBottom - bh, barW, bh);
+                    Color bCol = (p.IsToday || isHov) ? Palette.Primary : Color.FromArgb(212, 212, 216);
+                    float r = Math.Min(5f, bh / 2f);
+                    using (GraphicsPath bp = new GraphicsPath())
+                    {
+                        float d = r * 2f;
+                        bp.AddArc(br.X, br.Y, d, d, 180, 90);
+                        bp.AddArc(br.Right - d, br.Y, d, d, 270, 90);
+                        bp.AddLine(br.Right, br.Bottom, br.X, br.Bottom);
+                        bp.CloseFigure();
+                        using (SolidBrush bb = new SolidBrush(bCol)) g.FillPath(bb, bp);
+                    }
+                    string valTxt = TokenSavingsSummary.FormatCompactK(v);
+                    UiText.Draw(g, valTxt, UiFonts.Tiny,
+                        new RectangleF(sx - 2f, br.Y - 17f, slotW + 4f, 15f),
+                        (p.IsToday || isHov) ? Palette.Ink : Palette.Muted,
+                        StringAlignment.Center, StringAlignment.Center, false);
+                }
+                else
+                {
+                    using (SolidBrush zb = new SolidBrush(Palette.Border))
+                        g.FillRectangle(zb, bx, chartBottom - 2f, barW, 2f);
+                }
+
+                Font df = p.IsToday ? UiFonts.TinyBold : UiFonts.Tiny;
+                Color dc = (p.IsToday || isHov) ? Palette.Ink : Palette.Subtle;
+                UiText.Draw(g, p.ShortDate, df,
+                    new RectangleF(sx - 2f, chartBottom + 5f, slotW + 4f, 16f),
+                    dc, StringAlignment.Center, StringAlignment.Center, false);
+            }
+
+            // 4. Footer summary capsule (switches to hovered day detail)
+            RectangleF foot = new RectangleF(16f, 232f, Width - 32f, 32f);
+            using (GraphicsPath fp = Gfx.RoundRect(foot, 8f))
+            using (SolidBrush fb = new SolidBrush(Palette.FlatSurface))
+                g.FillPath(fb, fp);
+
+            string footTxt;
+            if (_hoverBar >= 0 && _hoverBar < 7)
+            {
+                DailySavingsPoint hp = _days[start + _hoverBar];
+                footTxt = string.Format("{0} · {1} tok（入 {2} / 出 {3}）· {4} 单",
+                    hp.IsToday ? "今天" : hp.Date.ToString("MM/dd"),
+                    TokenSavingsSummary.FormatCompactK(hp.TotalTokens),
+                    TokenSavingsSummary.FormatCompactK(hp.InputTokens),
+                    TokenSavingsSummary.FormatCompactK(hp.OutputTokens),
+                    hp.JobCount);
+            }
+            else
+            {
+                footTxt = string.Format("本页 7 天 · {0} tok · {1} 单 · 约省 ${2:0.00}",
+                    TokenSavingsSummary.FormatCompactK(pageTokens), pageJobs, pageUsd);
+            }
+            UiText.Draw(g, footTxt, UiFonts.Tiny, foot,
+                Palette.InkBody, StringAlignment.Center, StringAlignment.Center, true);
+        }
+    }
+
     class UsagePill : Control
     {
         private bool _hover;
         private float _hoverT;
         private bool _open;
-        private UsagePopoverForm _popover;
+        private Form _popover;
         private DateTime _lastClosedUtc = DateTime.MinValue;
         public bool PreferAbove { get; set; }
         public Func<Tuple<string, string, List<UsageRow>>> DataProvider { get; set; }
+        public Func<Form> CustomPopoverFactory { get; set; }
 
         public UsagePill()
         {
@@ -1949,7 +2241,7 @@ namespace LoomC
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left || DataProvider == null) return;
+            if (e.Button != MouseButtons.Left || (DataProvider == null && CustomPopoverFactory == null)) return;
             if (_open) { if (_popover != null && !_popover.IsDisposed) _popover.Close(); return; }
             if ((DateTime.UtcNow - _lastClosedUtc).TotalMilliseconds < 220) return;
             OpenPopover();
@@ -1957,12 +2249,27 @@ namespace LoomC
 
         public void OpenPopover()
         {
-            if (_open || DataProvider == null) return;
-            Tuple<string, string, List<UsageRow>> data = DataProvider();
-            if (data == null) return;
-            _open = true; AnimateHover(1f);
+            if (_open || (DataProvider == null && CustomPopoverFactory == null)) return;
+            if (CustomPopoverFactory != null)
+            {
+                Form custom = CustomPopoverFactory();
+                if (custom == null) return;
+                _open = true; AnimateHover(1f);
+                _popover = custom;
+                DailySavingsPopoverForm ds = custom as DailySavingsPopoverForm;
+                if (ds != null) ds.PopoverDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
+                else custom.FormClosed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
+            }
+            else
+            {
+                Tuple<string, string, List<UsageRow>> data = DataProvider();
+                if (data == null) return;
+                _open = true; AnimateHover(1f);
+                UsagePopoverForm up = new UsagePopoverForm(data.Item1, data.Item2, data.Item3);
+                up.PopoverDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
+                _popover = up;
+            }
 
-            _popover = new UsagePopoverForm(data.Item1, data.Item2, data.Item3);
             Rectangle wa = Screen.FromControl(this).WorkingArea;
             Point bl = PointToScreen(new Point(0, Height + 6));
             Point tl = PointToScreen(new Point(0, -_popover.Height - 6));
@@ -1972,7 +2279,6 @@ namespace LoomC
             int py = (PreferAbove && tl.Y >= wa.Top + 8) ? tl.Y : (bl.Y + _popover.Height <= wa.Bottom - 8 ? bl.Y : Math.Max(wa.Top + 8, wa.Bottom - _popover.Height - 8));
 
             _popover.Location = new Point(px, py);
-            _popover.PopoverDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
             _popover.Show(FindForm());
         }
 
@@ -2344,7 +2650,8 @@ namespace LoomC
                 }
 
                 float badgeW = 0f;
-                if (!string.IsNullOrEmpty(item.RightBadge))
+                bool hideBadgeForDel = (ShowDeleteOnHover && hov);
+                if (!hideBadgeForDel && !string.IsNullOrEmpty(item.RightBadge))
                 {
                     if (item.PillBadge)
                     {

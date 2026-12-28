@@ -143,33 +143,105 @@ namespace LoomC
         }
     }
 
+    public class DailySavingsPoint
+    {
+        public DateTime Date;
+        public string DateKey;
+        public string ShortDate;
+        public long InputTokens;
+        public long OutputTokens;
+        public int JobCount;
+        public bool IsToday;
+
+        public long TotalTokens { get { return InputTokens + OutputTokens; } }
+        public double EstUsdSaved { get { return (InputTokens * 3.0 / 1000000.0) + (OutputTokens * 15.0 / 1000000.0); } }
+    }
+
     public class TokenSavingsSummary
     {
         public int TotalJobs;
         public int TodayJobs;
+        public long TodayTokens;
+        public long Total21DaysTokens;
         public long SavedOutputTokens;
         public long SavedInputTokens;
         public long CachedKvTokens;
         public double EstUsdSaved;
+        public List<DailySavingsPoint> Daily21;
 
         public long TotalTokens { get { return SavedInputTokens + SavedOutputTokens; } }
         public long UncachedInputTokens { get { return Math.Max(0, SavedInputTokens - CachedKvTokens); } }
         public double CacheHitPct { get { return SavedInputTokens > 0 ? (CachedKvTokens * 100.0 / SavedInputTokens) : 0.0; } }
 
+        public TokenSavingsSummary()
+        {
+            Daily21 = new List<DailySavingsPoint>(21);
+        }
+
         public static TokenSavingsSummary Compute(List<JobSummary> jobs)
         {
             TokenSavingsSummary s = new TokenSavingsSummary();
-            if (jobs == null) return s;
-            string today = DateTime.Now.ToString("yyyy-MM-dd");
-            foreach (JobSummary j in jobs)
+            DateTime today = DateTime.Today;
+            DateTime minDay = today.AddDays(-20);
+            Dictionary<string, DailySavingsPoint> byKey = new Dictionary<string, DailySavingsPoint>(21);
+            for (int i = 0; i < 21; i++)
             {
-                if (j == null) continue;
-                s.TotalJobs++;
-                if (!string.IsNullOrEmpty(j.StartedAt) && j.StartedAt.StartsWith(today)) s.TodayJobs++;
-                s.SavedOutputTokens += Math.Max(0, j.CompletionTokens);
-                s.SavedInputTokens += Math.Max(0, j.PromptTokens);
-                s.CachedKvTokens += Math.Max(0, j.CachedTokens);
+                DateTime d = minDay.AddDays(i);
+                string key = d.ToString("yyyy-MM-dd");
+                bool isToday = (i == 20);
+                DailySavingsPoint pt = new DailySavingsPoint
+                {
+                    Date = d,
+                    DateKey = key,
+                    ShortDate = isToday ? "今天" : d.ToString("MM/dd"),
+                    IsToday = isToday
+                };
+                s.Daily21.Add(pt);
+                byKey[key] = pt;
             }
+
+            if (jobs != null)
+            {
+                string todayKey = today.ToString("yyyy-MM-dd");
+                foreach (JobSummary j in jobs)
+                {
+                    if (j == null) continue;
+                    s.TotalJobs++;
+                    long inTok = Math.Max(0, j.PromptTokens);
+                    long outTok = Math.Max(0, j.CompletionTokens);
+                    long cacheTok = Math.Max(0, j.CachedTokens);
+                    s.SavedOutputTokens += outTok;
+                    s.SavedInputTokens += inTok;
+                    s.CachedKvTokens += cacheTok;
+
+                    DateTime jDay = DateTime.MinValue;
+                    if (j.LocalTime != DateTime.MinValue) jDay = j.LocalTime.Date;
+                    else if (!string.IsNullOrEmpty(j.StartedAt) && j.StartedAt.Length >= 10)
+                    {
+                        DateTime parsed;
+                        if (DateTime.TryParseExact(j.StartedAt.Substring(0, 10), "yyyy-MM-dd",
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            System.Globalization.DateTimeStyles.None, out parsed))
+                            jDay = parsed.Date;
+                    }
+
+                    string jKey = (jDay != DateTime.MinValue) ? jDay.ToString("yyyy-MM-dd") : "";
+                    if (jKey == todayKey) s.TodayJobs++;
+
+                    DailySavingsPoint bucket;
+                    if (jKey.Length > 0 && byKey.TryGetValue(jKey, out bucket))
+                    {
+                        bucket.InputTokens += inTok;
+                        bucket.OutputTokens += outTok;
+                        bucket.JobCount++;
+                    }
+                }
+            }
+
+            long sum21 = 0;
+            for (int i = 0; i < s.Daily21.Count; i++) sum21 += s.Daily21[i].TotalTokens;
+            s.Total21DaysTokens = sum21;
+            s.TodayTokens = s.Daily21.Count > 0 ? s.Daily21[s.Daily21.Count - 1].TotalTokens : 0;
             s.EstUsdSaved = (s.SavedInputTokens * 3.0 / 1000000.0) + (s.SavedOutputTokens * 15.0 / 1000000.0);
             return s;
         }
@@ -190,6 +262,14 @@ namespace LoomC
         {
             if (n >= 1000000) return string.Format("{0:0.0}M", n / 1000000.0);
             if (n >= 1000) return string.Format("{0:0.0}K", n / 1000.0);
+            return n.ToString();
+        }
+
+        public static string FormatCompactK(long n)
+        {
+            if (n >= 1000000) return string.Format("{0:0.#}M", n / 1000000.0);
+            if (n >= 100000) return string.Format("{0:0}k", Math.Round(n / 1000.0));
+            if (n >= 1000) return string.Format("{0:0.#}k", n / 1000.0);
             return n.ToString();
         }
     }
