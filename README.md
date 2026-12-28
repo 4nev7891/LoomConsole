@@ -64,11 +64,13 @@
 
 ## 30 秒快速开始
 
-1. **方式 A（推荐 · 单文件图形安装包）**：从 [Releases](../../releases) 下载 **`LoomCSetup-v1.0.0-win64.exe`**（~339 KB），双击直接图形化安装（无需管理员权限、自动创建快捷方式、支持 Windows「应用和功能」卸载）。
-2. **方式 B（便携绿色版）**：下载 **`LoomC-v1.0.0-win64.zip`** 解压到任意目录，双击 **`install.cmd`** 初始化。
+1. **方式 A（推荐 · 单文件图形安装包）**：从 [Releases](../../releases) 下载 **`LoomCSetup-v1.0.1-win64.exe`**（~344 KB），双击直接图形化安装（无需管理员权限、自动创建快捷方式、支持 Windows「应用和功能」卸载）。
+2. **方式 B（便携绿色版）**：下载 **`LoomC-v1.0.1-win64.zip`** 解压到任意目录，双击 **`install.cmd`** 初始化。
 3. 首次打开自动探测本机 AI 引擎并弹出 **Agent 接入向导**，勾选你正在使用的 Agent 平台并点击「应用」（自动注册 `loomc` MCP 并为支持的平台写入轻量路由规则，重启对应 Agent 后生效）。
 4. 之后在任意 Agent 里，只需在任务末尾加一句 **「调用 LoomC」** 即可自动分工并弹出可视化窗口。
    - 更多用法见 [docs/AGENT_PROMPT.md](docs/AGENT_PROMPT.md)。
+
+> **关于 Windows SmartScreen 安全提示**：由于本项目为个人开源发布，安装包未使用付费商业代码签名证书，Windows 首次运行时可能提示「Windows 已保护你的电脑（未知发布者）」。点击 **「更多信息」→「仍要运行」** 即可正常安装；每个版本的安装包均附带 **SHA256 校验值** 且支持通过 GitHub Actions 公开构建或本地 `.\scripts\build.ps1` 自行编译验证。
 
 > **提示**：即使电脑没有安装 Python，控制台的**直接对话、多模态识图、Office 解析、联网与本机工具**仍可 100% 独立运行；安装 [Python 3.10+](https://www.python.org/downloads/) 后即可解锁自动发现与 MCP 多 Agent 协同。
 
@@ -118,8 +120,9 @@ py -3 -m unittest discover -s tests -p "test_*.py" -v
 # 编译原生控制台
 .\scripts\build.ps1
 
-# 打包便携版 ZIP + 单文件图形安装器 (LoomCSetup-v1.0.0-win64.exe)
-.\scripts\package_release.ps1 -Version 1.0.0
+# 打包便携版 ZIP + 单文件图形安装器 (LoomCSetup-v1.0.1-win64.exe)
+.\scripts\package_release.ps1 -Version 1.0.1
+.\scripts\build_installer.ps1 -Version 1.0.1
 ```
 
 ## 开源协议
