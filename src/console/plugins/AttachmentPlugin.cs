@@ -40,7 +40,7 @@ namespace LoomC
     {
         private static readonly string[] ImageExtensions = new string[]
         {
-            ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"
+            ".png", ".jpg", ".jpeg", ".bmp", ".gif"
         };
 
         private static readonly string[] OfficeExtensions = new string[]
@@ -300,7 +300,7 @@ namespace LoomC
         private static string ExtractDocxText(string path)
         {
             StringBuilder sb = new StringBuilder();
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (ZipArchive archive = new ZipArchive(fs, ZipArchiveMode.Read))
             {
                 ZipArchiveEntry entry = archive.GetEntry("word/document.xml");
@@ -337,7 +337,7 @@ namespace LoomC
         private static string ExtractXlsxText(string path)
         {
             StringBuilder sb = new StringBuilder();
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (ZipArchive archive = new ZipArchive(fs, ZipArchiveMode.Read))
             {
                 List<string> sharedStrings = new List<string>();
@@ -362,9 +362,21 @@ namespace LoomC
                     }
                 }
 
+                List<ZipArchiveEntry> sheetEntries = new List<ZipArchiveEntry>();
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
                     if (entry.FullName.StartsWith("xl/worksheets/sheet") && entry.FullName.EndsWith(".xml"))
+                    {
+                        sheetEntries.Add(entry);
+                    }
+                }
+                sheetEntries.Sort(delegate(ZipArchiveEntry a, ZipArchiveEntry b)
+                {
+                    return ExtractEntryIndex(a.FullName).CompareTo(ExtractEntryIndex(b.FullName));
+                });
+
+                foreach (ZipArchiveEntry entry in sheetEntries)
+                {
                     {
                         using (Stream sheetStream = entry.Open())
                         {
@@ -427,10 +439,22 @@ namespace LoomC
             return sb.ToString();
         }
 
+        private static int ExtractEntryIndex(string name)
+        {
+            int end = name.LastIndexOf(".xml", StringComparison.OrdinalIgnoreCase);
+            if (end <= 0) return int.MaxValue;
+            int start = end - 1;
+            while (start >= 0 && char.IsDigit(name[start])) start--;
+            int num;
+            if (start + 1 < end && int.TryParse(name.Substring(start + 1, end - start - 1), out num))
+                return num;
+            return int.MaxValue;
+        }
+
         private static string ExtractPptxText(string path)
         {
             StringBuilder sb = new StringBuilder();
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (ZipArchive archive = new ZipArchive(fs, ZipArchiveMode.Read))
             {
                 List<ZipArchiveEntry> slideEntries = new List<ZipArchiveEntry>();
@@ -444,7 +468,7 @@ namespace LoomC
 
                 slideEntries.Sort(delegate(ZipArchiveEntry a, ZipArchiveEntry b)
                 {
-                    return string.Compare(a.FullName, b.FullName, StringComparison.Ordinal);
+                    return ExtractEntryIndex(a.FullName).CompareTo(ExtractEntryIndex(b.FullName));
                 });
 
                 foreach (ZipArchiveEntry entry in slideEntries)
@@ -477,27 +501,31 @@ namespace LoomC
 
         private static string TryReadAsText(string path)
         {
-            byte[] header = new byte[2048];
+            const int maxReadBytes = 256 * 1024;
+            byte[] buf;
             int bytesRead;
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
-                bytesRead = fs.Read(header, 0, 2048);
-                for (int i = 0; i < bytesRead; i++)
+                int toRead = (int)Math.Min(fs.Length, maxReadBytes);
+                buf = new byte[toRead];
+                bytesRead = fs.Read(buf, 0, toRead);
+            }
+            int probeLen = Math.Min(bytesRead, 2048);
+            for (int i = 0; i < probeLen; i++)
+            {
+                if (buf[i] == 0)
                 {
-                    if (header[i] == 0)
-                    {
-                        return null;
-                    }
+                    return null;
                 }
             }
-
             try
             {
-                return File.ReadAllText(path, Encoding.UTF8);
+                return new UTF8Encoding(false, true).GetString(buf, 0, bytesRead);
             }
             catch
             {
-                return null;
+                try { return Encoding.GetEncoding(936).GetString(buf, 0, bytesRead); }
+                catch { return Encoding.UTF8.GetString(buf, 0, bytesRead); }
             }
         }
 

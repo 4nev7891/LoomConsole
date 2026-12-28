@@ -254,7 +254,7 @@ namespace LoomCSetup
 
     public static class InstallEngine
     {
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.0.1";
 
         public static void RunInstall(InstallOptions opts, Action<float, string> onProgress)
         {
@@ -323,6 +323,7 @@ namespace LoomCSetup
             using (Stream s = asm.GetManifestResourceStream("LoomC.payload.zip"))
             {
                 if (s == null) throw new InvalidOperationException("安装包内缺少嵌入式程序载荷 (LoomC.payload.zip)。");
+                string destRoot = Path.GetFullPath(destDir).TrimEnd('\\') + "\\";
                 using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
                 {
                     foreach (ZipArchiveEntry entry in zip.Entries)
@@ -330,7 +331,7 @@ namespace LoomCSetup
                         string rel = entry.FullName.Replace('/', '\\').TrimStart('\\');
                         if (string.IsNullOrEmpty(rel)) continue;
                         string outPath = Path.GetFullPath(Path.Combine(destDir, rel));
-                        if (!outPath.StartsWith(Path.GetFullPath(destDir), StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!outPath.StartsWith(destRoot, StringComparison.OrdinalIgnoreCase)) continue;
                         if (rel.EndsWith("\\")) { Directory.CreateDirectory(outPath); continue; }
                         Directory.CreateDirectory(Path.GetDirectoryName(outPath));
                         using (Stream es = entry.Open())
@@ -379,7 +380,7 @@ namespace LoomCSetup
             sb.AppendLine("if exist \"" + smDir + "\" rmdir /S /Q \"" + smDir + "\" >nul 2>&1");
             sb.AppendLine("reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LoomC\" /f >nul 2>&1");
             sb.AppendLine("echo 已移除快捷方式与卸载注册信息。");
-            sb.AppendLine("start \"\" /b cmd /c \"timeout /t 2 /nobreak >nul & rmdir /S /Q \\\"" + installDir + "\\\"\"");
+            sb.AppendLine("start \"\" /b cmd /c \"ping 127.0.0.1 -n 3 >nul & rmdir /S /Q \"\"" + installDir.TrimEnd('\\') + "\"\"\"");
             sb.AppendLine("echo 卸载完成，用户对话与工单数据仍保留在 %%LOCALAPPDATA%%\\LoomC。");
             File.WriteAllText(uninstCmd, sb.ToString(), new UTF8Encoding(false));
 
@@ -427,12 +428,13 @@ namespace LoomCSetup
                 Dictionary<string, object> found = new Dictionary<string, object>();
                 string firstId = "";
                 object lockObj = new object();
+                using (System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(1200))
                 using (HttpClientHandler h = new HttpClientHandler())
                 {
                     h.UseProxy = false; h.Proxy = null;
                     using (HttpClient hc = new HttpClient(h))
                     {
-                        hc.Timeout = TimeSpan.FromMilliseconds(550);
+                        hc.Timeout = TimeSpan.FromMilliseconds(900);
                         Task[] tasks = new Task[known.Length];
                         for (int i = 0; i < known.Length; i++)
                         {
@@ -441,7 +443,7 @@ namespace LoomCSetup
                             {
                                 try
                                 {
-                                    using (HttpResponseMessage r = hc.GetAsync(spec[2] + spec[3]).GetAwaiter().GetResult())
+                                    using (HttpResponseMessage r = hc.GetAsync(spec[2] + spec[3], cts.Token).GetAwaiter().GetResult())
                                     {
                                         if ((int)r.StatusCode >= 200 && (int)r.StatusCode < 500)
                                         {
@@ -465,14 +467,21 @@ namespace LoomCSetup
                                 catch { }
                             });
                         }
-                        try { Task.WaitAll(tasks, 1400); } catch { }
+                        try { Task.WaitAll(tasks, 1600); } catch { }
                     }
                 }
-                if (found.Count > 0)
+                Dictionary<string, object> foundSnapshot;
+                string activeSnapshot;
+                lock (lockObj)
+                {
+                    foundSnapshot = new Dictionary<string, object>(found);
+                    activeSnapshot = firstId;
+                }
+                if (foundSnapshot.Count > 0)
                 {
                     Directory.CreateDirectory(dataDir);
                     Dictionary<string, object> root = new Dictionary<string, object>();
-                    root["version"] = 1; root["active"] = firstId; root["backends"] = found;
+                    root["version"] = 1; root["active"] = activeSnapshot; root["backends"] = foundSnapshot;
                     File.WriteAllText(backendJson, new JavaScriptSerializer().Serialize(root), new UTF8Encoding(false));
                 }
             }
@@ -520,7 +529,9 @@ namespace LoomCSetup
             try
             {
                 using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("LoomC.mark.png"))
-                    if (s != null) _markImg = Image.FromStream(s);
+                    if (s != null)
+                        using (Image tmp = Image.FromStream(s))
+                            _markImg = new Bitmap(tmp);
                 Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             }
             catch { }
@@ -575,7 +586,14 @@ namespace LoomCSetup
                 using (FolderBrowserDialog fbd = new FolderBrowserDialog())
                 {
                     fbd.SelectedPath = _txtDir.Text;
-                    if (fbd.ShowDialog(this) == DialogResult.OK) _txtDir.Text = Path.Combine(fbd.SelectedPath, "LoomC");
+                    if (fbd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        string picked = (fbd.SelectedPath ?? "").TrimEnd('\\');
+                        string leaf = Path.GetFileName(picked);
+                        _txtDir.Text = string.Equals(leaf, "LoomC", StringComparison.OrdinalIgnoreCase)
+                            ? picked
+                            : Path.Combine(picked, "LoomC");
+                    }
                 }
             };
             Controls.Add(_btnBrowse);

@@ -514,8 +514,9 @@ namespace LoomC
             box.Width = width;
             int len = box.TextLength;
             if (len == 0) return 22;
-            Point pt = box.GetPositionFromCharIndex(len - 1);
-            return Math.Max(22, pt.Y + (int)Math.Ceiling(box.Font.GetHeight()) + 9);
+            Point pt0 = box.GetPositionFromCharIndex(0);
+            Point ptEnd = box.GetPositionFromCharIndex(len - 1);
+            return Math.Max(22, (ptEnd.Y - pt0.Y) + (int)Math.Ceiling(box.Font.GetHeight()) + 9);
         }
 
         public void LayoutForWidth(int containerWidth)
@@ -870,8 +871,9 @@ namespace LoomC
                 base.WndProc(ref m);
                 if (WindowState == FormWindowState.Normal)
                 {
-                    int x = (short)((int)m.LParam & 0xFFFF);
-                    int y = (short)(((int)m.LParam >> 16) & 0xFFFF);
+                    long lp = m.LParam.ToInt64();
+                    int x = (short)(lp & 0xFFFF);
+                    int y = (short)((lp >> 16) & 0xFFFF);
                     Point pt = PointToClient(new Point(x, y));
                     const int grip = 6;
                     bool l = pt.X < grip, r = pt.X >= ClientSize.Width - grip;
@@ -914,12 +916,12 @@ namespace LoomC
                     FileSystemEventHandler trig = delegate
                     {
                         if (IsDisposed || !IsHandleCreated) return;
-                        try { BeginInvoke((MethodInvoker)delegate { if (_focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Start(); } }); } catch { }
+                        try { BeginInvoke((MethodInvoker)delegate { if (!IsDisposed && _focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Start(); } }); } catch { }
                     };
                     RenamedEventHandler rtrig = delegate
                     {
                         if (IsDisposed || !IsHandleCreated) return;
-                        try { BeginInvoke((MethodInvoker)delegate { if (_focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Start(); } }); } catch { }
+                        try { BeginInvoke((MethodInvoker)delegate { if (!IsDisposed && _focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Start(); } }); } catch { }
                     };
                     _focusWatcher.Created += trig; _focusWatcher.Changed += trig; _focusWatcher.Renamed += rtrig;
                     _focusWatcher.EnableRaisingEvents = true;
@@ -981,12 +983,12 @@ namespace LoomC
                 FileSystemEventHandler trig = delegate
                 {
                     if (IsDisposed || !IsHandleCreated) return;
-                    try { BeginInvoke((MethodInvoker)delegate { if (_jobsDebounceTimer != null) { _jobsDebounceTimer.Stop(); _jobsDebounceTimer.Start(); } }); } catch { }
+                    try { BeginInvoke((MethodInvoker)delegate { if (!IsDisposed && _jobsDebounceTimer != null) { _jobsDebounceTimer.Stop(); _jobsDebounceTimer.Start(); } }); } catch { }
                 };
                 RenamedEventHandler rtrig = delegate
                 {
                     if (IsDisposed || !IsHandleCreated) return;
-                    try { BeginInvoke((MethodInvoker)delegate { if (_jobsDebounceTimer != null) { _jobsDebounceTimer.Stop(); _jobsDebounceTimer.Start(); } }); } catch { }
+                    try { BeginInvoke((MethodInvoker)delegate { if (!IsDisposed && _jobsDebounceTimer != null) { _jobsDebounceTimer.Stop(); _jobsDebounceTimer.Start(); } }); } catch { }
                 };
                 _jobsWatcher.Created += trig; _jobsWatcher.Changed += trig; _jobsWatcher.Deleted += trig; _jobsWatcher.Renamed += rtrig;
                 _jobsWatcher.EnableRaisingEvents = true;
@@ -1507,15 +1509,17 @@ namespace LoomC
                     if (r != DialogResult.Yes) { e.Cancel = true; return; }
                     if (_cts != null) _cts.Cancel();
                 }
-                if (_pollTimer != null) { _pollTimer.Stop(); _pollTimer.Dispose(); }
-                if (_jobsDebounceTimer != null) { _jobsDebounceTimer.Stop(); _jobsDebounceTimer.Dispose(); }
-                if (_jobsActiveFallbackTimer != null) { _jobsActiveFallbackTimer.Stop(); _jobsActiveFallbackTimer.Dispose(); }
-                if (_focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Dispose(); }
-                if (_jobsWatcher != null) { _jobsWatcher.EnableRaisingEvents = false; _jobsWatcher.Dispose(); }
-                if (_focusWatcher != null) { _focusWatcher.EnableRaisingEvents = false; _focusWatcher.Dispose(); }
+                if (_pollTimer != null) { _pollTimer.Stop(); _pollTimer.Dispose(); _pollTimer = null; }
+                if (_jobsDebounceTimer != null) { _jobsDebounceTimer.Stop(); _jobsDebounceTimer.Dispose(); _jobsDebounceTimer = null; }
+                if (_jobsActiveFallbackTimer != null) { _jobsActiveFallbackTimer.Stop(); _jobsActiveFallbackTimer.Dispose(); _jobsActiveFallbackTimer = null; }
+                if (_focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Dispose(); _focusDebounceTimer = null; }
+                if (_jobsWatcher != null) { _jobsWatcher.EnableRaisingEvents = false; _jobsWatcher.Dispose(); _jobsWatcher = null; }
+                if (_focusWatcher != null) { _focusWatcher.EnableRaisingEvents = false; _focusWatcher.Dispose(); _focusWatcher = null; }
+                for (int i = 0; i < _attachments.Count; i++) DeleteTempAttachment(_attachments[i]);
+                _attachments.Clear();
                 SaveCurrentSession();
                 if (_prefs.StopOnClose && !string.IsNullOrEmpty(StopCmd)) StopBasaltSync();
-                if (_http != null) { try { _http.Dispose(); } catch { } }
+                if (_http != null) { try { _http.Dispose(); } catch { } _http = null; }
             };
         }
 
@@ -1639,6 +1643,14 @@ namespace LoomC
             };
         }
 
+        private static void DeleteTempAttachment(ChatAttachment att)
+        {
+            if (att != null && att.IsTemp && !string.IsNullOrEmpty(att.Path))
+            {
+                try { if (File.Exists(att.Path)) File.Delete(att.Path); } catch { }
+            }
+        }
+
         private void AddAttachmentPaths(IEnumerable<string> paths)
         {
             if (paths == null) return;
@@ -1649,8 +1661,15 @@ namespace LoomC
                 for (int i = 0; i < _attachments.Count; i++)
                     if (string.Equals(_attachments[i].Path, f, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
                 if (dup) continue;
-                ChatAttachment att = AttachmentProcessor.CreateFromPath(f);
-                if (att != null) _attachments.Add(att);
+                try
+                {
+                    ChatAttachment att = AttachmentProcessor.CreateFromPath(f);
+                    if (att != null) _attachments.Add(att);
+                }
+                catch (Exception ex)
+                {
+                    if (_lblFootStatus != null) _lblFootStatus.Text = "无法导入 " + Path.GetFileName(f) + "：" + ex.Message;
+                }
             }
             RefreshAttachmentStrip();
         }
@@ -1690,7 +1709,7 @@ namespace LoomC
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
                 dlg.Title = "选择图片、文档或代码文件"; dlg.Multiselect = true;
-                dlg.Filter = "图片、文档与代码|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.py;*.cs;*.ts;*.tsx;*.js;*.md;*.txt;*.json;*.docx;*.xlsx;*.pptx;*.csv;*.log;*.ps1;*.cmd;*.sh|所有文件|*.*";
+                dlg.Filter = "图片、文档与代码|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.py;*.cs;*.ts;*.tsx;*.js;*.md;*.txt;*.json;*.docx;*.xlsx;*.pptx;*.csv;*.log;*.ps1;*.cmd;*.sh|所有文件|*.*";
                 if (dlg.ShowDialog() == DialogResult.OK) AddAttachmentPaths(dlg.FileNames);
             }
         }
@@ -2128,17 +2147,21 @@ namespace LoomC
             if (_isGenerating || _currentSession == null || assistantMsg == null) return;
             int idx = _currentSession.Messages.IndexOf(assistantMsg);
             if (idx <= 0) return;
+            if (!_serverLoaded) { _lblFootStatus.Text = "后端未就绪，请先连接本地模型"; return; }
             int userIdx = idx - 1;
             while (userIdx >= 0 && _currentSession.Messages[userIdx].Role != "user") userIdx--;
             if (userIdx < 0) return;
             ChatMessage uMsg = _currentSession.Messages[userIdx];
             string prompt = uMsg.Content ?? "";
             List<string> attPaths = uMsg.AttachmentPaths != null ? new List<string>(uMsg.AttachmentPaths) : null;
+            for (int i = 0; i < _attachments.Count; i++) DeleteTempAttachment(_attachments[i]);
+            _attachments.Clear();
+            _pendingPlanText = null; _pendingPlanTask = null;
             _currentSession.Messages.RemoveRange(userIdx, _currentSession.Messages.Count - userIdx);
             RenderAllMessages();
             if (attPaths != null && attPaths.Count > 0) AddAttachmentPaths(attPaths);
             _inputBox.Text = prompt;
-            await HandleSendOrStopAsync();
+            try { await HandleSendOrStopAsync(); } catch { }
         }
 
         private void RenderAllMessages()
@@ -2188,9 +2211,9 @@ namespace LoomC
             if (_pollTimer != null) _pollTimer.Interval = 2500;
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c \"" + StartCmd + "\"");
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/s /c \"" + StartCmd + "\"");
                 psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.WindowStyle = ProcessWindowStyle.Hidden;
-                Process.Start(psi);
+                using (Process p = Process.Start(psi)) { }
             }
             catch (Exception ex) { _booting = false; _lblFootStatus.Text = "启动失败：" + ex.Message; }
         }
@@ -2200,9 +2223,9 @@ namespace LoomC
             if (string.IsNullOrEmpty(StopCmd)) return;
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c \"" + StopCmd + "\"");
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/s /c \"" + StopCmd + "\"");
                 psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.WindowStyle = ProcessWindowStyle.Hidden;
-                Process p = Process.Start(psi); if (p != null) p.WaitForExit(8000);
+                using (Process p = Process.Start(psi)) { if (p != null) p.WaitForExit(8000); }
             }
             catch { }
         }
@@ -2304,49 +2327,54 @@ namespace LoomC
 
         private async Task PollStatusAsync()
         {
-            if (_polling) return; _polling = true;
+            if (_polling || IsDisposed || _http == null) return; _polling = true;
             try
             {
                 bool isBasalt = (_backend != null && _backend.Engine == "basalt");
                 string cleanBase = BaseUrl.TrimEnd('/');
                 if (cleanBase.EndsWith("/v1")) cleanBase = cleanBase.Substring(0, cleanBase.Length - 3).TrimEnd('/');
-                HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, cleanBase + (isBasalt ? "/v1/status" : "/v1/models"));
-                if (!string.IsNullOrEmpty(_apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
-                using (CancellationTokenSource cts = new CancellationTokenSource(1800))
-                using (HttpResponseMessage resp = await _http.SendAsync(req, cts.Token))
+                using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, cleanBase + (isBasalt ? "/v1/status" : "/v1/models")))
                 {
-                    if (resp.IsSuccessStatusCode)
+                    if (!string.IsNullOrEmpty(_apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+                    using (CancellationTokenSource cts = new CancellationTokenSource(1800))
+                    using (HttpResponseMessage resp = await _http.SendAsync(req, cts.Token))
                     {
-                        string body = await resp.Content.ReadAsStringAsync();
-                        if (isBasalt) ApplyStatusDict(_json.Deserialize<Dictionary<string, object>>(body));
-                        else
+                        if (IsDisposed) return;
+                        if (resp.IsSuccessStatusCode)
                         {
-                            _serverLoaded = true; _booting = false;
-                            try
+                            string body = await resp.Content.ReadAsStringAsync();
+                            if (IsDisposed) return;
+                            if (isBasalt) ApplyStatusDict(_json.Deserialize<Dictionary<string, object>>(body));
+                            else
                             {
-                                Dictionary<string, object> md = _json.Deserialize<Dictionary<string, object>>(body);
-                                IList arr = (md != null && md.ContainsKey("data")) ? md["data"] as IList : null;
-                                if (arr != null && arr.Count > 0 && arr[0] is Dictionary<string, object>)
+                                _serverLoaded = true; _booting = false;
+                                try
                                 {
-                                    Dictionary<string, object> m0 = (Dictionary<string, object>)arr[0];
-                                    if (m0.ContainsKey("id") && m0["id"] != null) _liveModelName = m0["id"].ToString();
+                                    Dictionary<string, object> md = _json.Deserialize<Dictionary<string, object>>(body);
+                                    IList arr = (md != null && md.ContainsKey("data")) ? md["data"] as IList : null;
+                                    if (arr != null && arr.Count > 0 && arr[0] is Dictionary<string, object>)
+                                    {
+                                        Dictionary<string, object> m0 = (Dictionary<string, object>)arr[0];
+                                        if (m0.ContainsKey("id") && m0["id"] != null) _liveModelName = m0["id"].ToString();
+                                    }
                                 }
+                                catch { }
+                                if (_lblBrandSub != null) _lblBrandSub.Text = FormatBrandSubtitle();
+                                SetStatusIndicator("就绪", Palette.GreenDot);
+                                UpdatePowerButton(true);
+                                UpdateUniversalRamTelemetry();
+                                await UpdateUniversalVramTelemetryAsync();
                             }
-                            catch { }
-                            if (_lblBrandSub != null) _lblBrandSub.Text = FormatBrandSubtitle();
-                            SetStatusIndicator("就绪", Palette.GreenDot);
-                            UpdatePowerButton(true);
-                            UpdateUniversalRamTelemetry();
-                            await UpdateUniversalVramTelemetryAsync();
+                            if (!IsDisposed && _pollTimer != null) _pollTimer.Interval = 2500;
+                            return;
                         }
-                        if (_pollTimer != null) _pollTimer.Interval = 2500;
-                        return;
                     }
                 }
             }
             catch { }
             finally { _polling = false; }
 
+            if (IsDisposed) return;
             _serverLoaded = false;
             UpdateUniversalRamTelemetry();
             if (_booting) { SetStatusIndicator("加载中", Palette.AmberDot); UpdatePowerButton(true); if (_pollTimer != null) _pollTimer.Interval = 2500; }
@@ -2556,86 +2584,89 @@ namespace LoomC
                     }
                     Dictionary<string, object> sopt = new Dictionary<string, object>(); sopt["include_usage"] = true; payload["stream_options"] = sopt;
 
-                    HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, cleanBase + "/v1/chat/completions");
-                    req.Content = new StringContent(_json.Serialize(payload), Encoding.UTF8, "application/json");
-                    if (!string.IsNullOrEmpty(_apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
-                    req.Headers.Add("x-session-id", _currentSession.Id);
-
                     StringBuilder roundContentSb = new StringBuilder();
                     Dictionary<int, PendingToolCall> tcMap = new Dictionary<int, PendingToolCall>();
                     long lastUiMs = 0;
 
-                    using (HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _cts.Token))
+                    using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, cleanBase + "/v1/chat/completions"))
                     {
-                        if (!resp.IsSuccessStatusCode) throw new Exception("HTTP " + (int)resp.StatusCode + ": " + await resp.Content.ReadAsStringAsync());
-                        using (Stream stream = await resp.Content.ReadAsStreamAsync())
-                        using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
-                        {
-                            string line;
-                            while ((line = await reader.ReadLineAsync()) != null)
-                            {
-                                if (_cts.IsCancellationRequested) break;
-                                if (!line.StartsWith("data:")) continue;
-                                string data = line.Substring(5).Trim();
-                                if (data == "[DONE]" || data.Length == 0) continue;
-                                Dictionary<string, object> chunk = null;
-                                try { chunk = _json.Deserialize<Dictionary<string, object>>(data); } catch { continue; }
-                                if (chunk == null) continue;
-                                if (chunk.ContainsKey("usage") && chunk["usage"] is Dictionary<string, object>)
-                                {
-                                    Dictionary<string, object> u = (Dictionary<string, object>)chunk["usage"];
-                                    promptTok = (int)GetNum(u, "prompt_tokens", promptTok); compTok = (int)GetNum(u, "completion_tokens", compTok);
-                                    Dictionary<string, object> pd = u.ContainsKey("prompt_tokens_details") ? u["prompt_tokens_details"] as Dictionary<string, object> : null;
-                                    if (pd != null) cachedTok = (int)GetNum(pd, "cached_tokens", cachedTok);
-                                }
-                                if (chunk.ContainsKey("timings") && chunk["timings"] is Dictionary<string, object>)
-                                {
-                                    Dictionary<string, object> tm = (Dictionary<string, object>)chunk["timings"];
-                                    finalTps = GetNum(tm, "predicted_per_second", finalTps);
-                                    if (cachedTok == 0) cachedTok = (int)GetNum(tm, "cache_n", 0);
-                                }
-                                IList choices = chunk.ContainsKey("choices") ? chunk["choices"] as IList : null;
-                                if (choices != null && choices.Count > 0)
-                                {
-                                    Dictionary<string, object> c0 = choices[0] as Dictionary<string, object>;
-                                    Dictionary<string, object> delta = (c0 != null && c0.ContainsKey("delta")) ? c0["delta"] as Dictionary<string, object> : null;
-                                    if (delta != null)
-                                    {
-                                        string rPart = delta.ContainsKey("reasoning_content") ? delta["reasoning_content"] as string : null;
-                                        if (rPart == null && delta.ContainsKey("reasoning")) rPart = delta["reasoning"] as string;
-                                        string cPart = delta.ContainsKey("content") ? delta["content"] as string : null;
-                                        if (!string.IsNullOrEmpty(rPart)) { if (!ttftSec.HasValue) ttftSec = sw.Elapsed.TotalSeconds; allReasonSb.Append(rPart); }
-                                        if (!string.IsNullOrEmpty(cPart)) { if (!ttftSec.HasValue) ttftSec = sw.Elapsed.TotalSeconds; roundContentSb.Append(cPart); }
+                        req.Content = new StringContent(_json.Serialize(payload), Encoding.UTF8, "application/json");
+                        if (!string.IsNullOrEmpty(_apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+                        req.Headers.Add("x-session-id", _currentSession.Id);
 
-                                        IList tcs = delta.ContainsKey("tool_calls") ? delta["tool_calls"] as IList : null;
-                                        if (tcs != null)
+                        using (HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _cts.Token))
+                        using (_cts.Token.Register(delegate { try { resp.Dispose(); } catch { } }))
+                        {
+                            if (!resp.IsSuccessStatusCode) throw new Exception("HTTP " + (int)resp.StatusCode + ": " + await resp.Content.ReadAsStringAsync());
+                            using (Stream stream = await resp.Content.ReadAsStreamAsync())
+                            using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                            {
+                                string line;
+                                while ((line = await reader.ReadLineAsync()) != null)
+                                {
+                                    if (_cts.IsCancellationRequested || IsDisposed) break;
+                                    if (!line.StartsWith("data:")) continue;
+                                    string data = line.Substring(5).Trim();
+                                    if (data == "[DONE]" || data.Length == 0) continue;
+                                    Dictionary<string, object> chunk = null;
+                                    try { chunk = _json.Deserialize<Dictionary<string, object>>(data); } catch { continue; }
+                                    if (chunk == null) continue;
+                                    if (chunk.ContainsKey("usage") && chunk["usage"] is Dictionary<string, object>)
+                                    {
+                                        Dictionary<string, object> u = (Dictionary<string, object>)chunk["usage"];
+                                        promptTok = (int)GetNum(u, "prompt_tokens", promptTok); compTok = (int)GetNum(u, "completion_tokens", compTok);
+                                        Dictionary<string, object> pd = u.ContainsKey("prompt_tokens_details") ? u["prompt_tokens_details"] as Dictionary<string, object> : null;
+                                        if (pd != null) cachedTok = (int)GetNum(pd, "cached_tokens", cachedTok);
+                                    }
+                                    if (chunk.ContainsKey("timings") && chunk["timings"] is Dictionary<string, object>)
+                                    {
+                                        Dictionary<string, object> tm = (Dictionary<string, object>)chunk["timings"];
+                                        finalTps = GetNum(tm, "predicted_per_second", finalTps);
+                                        if (cachedTok == 0) cachedTok = (int)GetNum(tm, "cache_n", 0);
+                                    }
+                                    IList choices = chunk.ContainsKey("choices") ? chunk["choices"] as IList : null;
+                                    if (choices != null && choices.Count > 0)
+                                    {
+                                        Dictionary<string, object> c0 = choices[0] as Dictionary<string, object>;
+                                        Dictionary<string, object> delta = (c0 != null && c0.ContainsKey("delta")) ? c0["delta"] as Dictionary<string, object> : null;
+                                        if (delta != null)
                                         {
-                                            for (int ti = 0; ti < tcs.Count; ti++)
+                                            string rPart = delta.ContainsKey("reasoning_content") ? delta["reasoning_content"] as string : null;
+                                            if (rPart == null && delta.ContainsKey("reasoning")) rPart = delta["reasoning"] as string;
+                                            string cPart = delta.ContainsKey("content") ? delta["content"] as string : null;
+                                            if (!string.IsNullOrEmpty(rPart)) { if (!ttftSec.HasValue) ttftSec = sw.Elapsed.TotalSeconds; allReasonSb.Append(rPart); }
+                                            if (!string.IsNullOrEmpty(cPart)) { if (!ttftSec.HasValue) ttftSec = sw.Elapsed.TotalSeconds; roundContentSb.Append(cPart); }
+
+                                            IList tcs = delta.ContainsKey("tool_calls") ? delta["tool_calls"] as IList : null;
+                                            if (tcs != null)
                                             {
-                                                Dictionary<string, object> tcd = tcs[ti] as Dictionary<string, object>;
-                                                if (tcd == null) continue;
-                                                int idx = (int)GetNum(tcd, "index", ti);
-                                                PendingToolCall ptc;
-                                                if (!tcMap.TryGetValue(idx, out ptc)) { ptc = new PendingToolCall(); tcMap[idx] = ptc; }
-                                                if (tcd.ContainsKey("id") && tcd["id"] != null) ptc.Id = tcd["id"].ToString();
-                                                Dictionary<string, object> fn = tcd.ContainsKey("function") ? tcd["function"] as Dictionary<string, object> : null;
-                                                if (fn != null)
+                                                for (int ti = 0; ti < tcs.Count; ti++)
                                                 {
-                                                    if (fn.ContainsKey("name") && fn["name"] != null) ptc.Name += fn["name"].ToString();
-                                                    if (fn.ContainsKey("arguments") && fn["arguments"] != null) ptc.Args.Append(fn["arguments"].ToString());
+                                                    Dictionary<string, object> tcd = tcs[ti] as Dictionary<string, object>;
+                                                    if (tcd == null) continue;
+                                                    int idx = (int)GetNum(tcd, "index", ti);
+                                                    PendingToolCall ptc;
+                                                    if (!tcMap.TryGetValue(idx, out ptc)) { ptc = new PendingToolCall(); tcMap[idx] = ptc; }
+                                                    if (tcd.ContainsKey("id") && tcd["id"] != null) ptc.Id = tcd["id"].ToString();
+                                                    Dictionary<string, object> fn = tcd.ContainsKey("function") ? tcd["function"] as Dictionary<string, object> : null;
+                                                    if (fn != null)
+                                                    {
+                                                        if (fn.ContainsKey("name") && fn["name"] != null) ptc.Name += fn["name"].ToString();
+                                                        if (fn.ContainsKey("arguments") && fn["arguments"] != null) ptc.Args.Append(fn["arguments"].ToString());
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                                long nowMs = sw.ElapsedMilliseconds;
-                                if (nowMs - lastUiMs >= 45)
-                                {
-                                    lastUiMs = nowMs;
-                                    aMsg.Reasoning = allReasonSb.ToString();
-                                    aMsg.Content = roundContentSb.ToString();
-                                    aMsg.Meta = string.Format("输出中 {0:0.0}s", Math.Max(0.1, sw.Elapsed.TotalSeconds));
-                                    aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                                    long nowMs = sw.ElapsedMilliseconds;
+                                    if (nowMs - lastUiMs >= 45 && !IsDisposed)
+                                    {
+                                        lastUiMs = nowMs;
+                                        aMsg.Reasoning = allReasonSb.ToString();
+                                        aMsg.Content = roundContentSb.ToString();
+                                        aMsg.Meta = string.Format("输出中 {0:0.0}s", Math.Max(0.1, sw.Elapsed.TotalSeconds));
+                                        aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                                    }
                                 }
                             }
                         }
@@ -2737,6 +2768,16 @@ namespace LoomC
                     }
                 }
 
+                if (_cts.IsCancellationRequested)
+                {
+                    aMsg.Reasoning = allReasonSb.ToString();
+                    aMsg.Content = finalContentSb.ToString();
+                    throw new OperationCanceledException();
+                }
+
+                if (finalContentSb.Length == 0 && aMsg.ToolCalls != null && aMsg.ToolCalls.Count > 0)
+                    finalContentSb.Append("（已达到工具调用轮次上限，以上工具结果可供参考。）");
+
                 aMsg.Reasoning = allReasonSb.ToString(); aMsg.Content = finalContentSb.ToString();
                 double totalSec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
                 if (finalTps <= 0 && compTok > 0) finalTps = compTok / Math.Max(0.05, totalSec - (ttftSec ?? 0));
@@ -2745,22 +2786,43 @@ namespace LoomC
                 if (smMatch.Success) aMsg.StatusBadge = smMatch.Groups[1].Value.ToUpperInvariant();
                 if (isPlanStage) { _pendingPlanText = aMsg.Content; _pendingPlanTask = userText; }
                 aMsg.Meta = finalTps > 0 ? string.Format("{0:0.0} tok/s", finalTps) : "";
-                aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
-                _lblFootStatus.Text = isPlanStage ? "计划已生成，点击「批准」执行" : "";
+                if (!IsDisposed)
+                {
+                    aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                    _lblFootStatus.Text = isPlanStage ? "计划已生成，点击「批准」执行" : "";
+                }
                 SaveCurrentSession();
             }
             catch (OperationCanceledException)
             {
-                aMsg.Meta = "已中止"; aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); _lblFootStatus.Text = "已中止";
+                aMsg.Meta = "已中止";
+                if (!IsDisposed) { aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); _lblFootStatus.Text = "已中止"; }
+                SaveCurrentSession();
             }
             catch (Exception ex)
             {
-                aMsg.Content = "请求失败：" + ex.Message; aMsg.StatusBadge = "BLOCKED"; aMsg.Meta = "";
-                aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); _lblFootStatus.Text = "错误：" + ex.Message;
+                if (_cts != null && _cts.IsCancellationRequested)
+                {
+                    aMsg.Meta = "已中止";
+                    if (!IsDisposed) { aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); _lblFootStatus.Text = "已中止"; }
+                    SaveCurrentSession();
+                }
+                else
+                {
+                    aMsg.Content = "请求失败：" + ex.Message; aMsg.StatusBadge = "BLOCKED"; aMsg.Meta = "";
+                    if (!IsDisposed) { aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); _lblFootStatus.Text = "错误：" + ex.Message; }
+                }
             }
-            finally { _isGenerating = false; if (_cts != null) { _cts.Dispose(); _cts = null; } RefreshSendButtonLabel(); }
+            finally
+            {
+                for (int i = 0; i < turnAtts.Count; i++) DeleteTempAttachment(turnAtts[i]);
+                _isGenerating = false;
+                if (_cts != null) { _cts.Dispose(); _cts = null; }
+                if (!IsDisposed) RefreshSendButtonLabel();
+            }
+            if (IsDisposed) return;
             if (_pendingRestartForCtx) { _pendingRestartForCtx = false; await RestartBasaltForConfigAsync(ContextConfig.FormatCtxShort(_ctxCfg.MaxContext)); }
-            await PollStatusAsync();
+            if (!IsDisposed) await PollStatusAsync();
         }
 
         private MessageView AddMessageView(ChatMessage m)

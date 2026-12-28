@@ -57,15 +57,51 @@ STATUS_RE = re.compile(r"(?im)^\s*[\*#>\-\s]*STATUS\s*\**\s*[:：]\s*\**\s*(DONE
 FIELD_KEYS = ("SUMMARY", "CHANGES", "CHECKS", "UNCERTAINTY")
 
 
+_FENCE_LINE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def _strip_fenced_blocks(text: str) -> str:
+    """移除闭合的围栏代码块，避免代码内容干扰末尾回执解析。"""
+    out: List[str] = []
+    in_block = False
+    fence_char = ""
+    fence_len = 0
+    for line in (text or "").splitlines():
+        if not in_block:
+            m = _FENCE_LINE_RE.match(line)
+            if m:
+                in_block = True
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+            else:
+                out.append(line)
+        else:
+            if re.match(rf"^\s*{re.escape(fence_char)}{{{fence_len},}}\s*$", line):
+                in_block = False
+    return "\n".join(out)
+
+
 def parse_receipt(text: str) -> Tuple[Optional[str], Dict[str, str]]:
-    body = text or ""
-    m = STATUS_RE.search(body)
-    status = m.group(1) if m else None
+    cleaned = _strip_fenced_blocks(text or "")
+    matches = list(STATUS_RE.finditer(cleaned))
+    if not matches:
+        return None, {k.lower(): "" for k in FIELD_KEYS}
+    last = matches[-1]
+    status = last.group(1).upper()
+    tail = cleaned[last.start():]
     fields: Dict[str, str] = {}
     for key in FIELD_KEYS:
-        fm = re.search(r"(?im)^\s*[\*#>\-\s]*" + key + r"\s*\**\s*[:：]\s*(.*)$", body)
+        fm = re.search(r"(?im)^\s*[\*#>\-\s]*" + key + r"\s*\**\s*[:：]\s*(.*)$", tail)
         fields[key.lower()] = fm.group(1).strip().rstrip("*").strip() if fm else ""
     return status, fields
+
+
+def _coerce_text_piece(val: Any) -> str:
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        return "".join(str(p.get("text", "")) for p in val if isinstance(p, dict))
+    return ""
 
 
 def _build_context_block(paths: List[str]) -> str:
@@ -178,7 +214,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("ERROR: empty task", file=sys.stderr)
         return 2
 
-    raw_base = os.environ.get("LOCAL_WORKER_URL") or args.url or str(backend_cfg.get("base_url") or "http://127.0.0.1:11434")
+    raw_base = args.url or os.environ.get("LOCAL_WORKER_URL") or str(backend_cfg.get("base_url") or "http://127.0.0.1:11434")
     endpoint_url = _normalize_completions_url(raw_base)
     api_key = wb.load_api_key(backend_cfg)
     engine = str(backend_cfg.get("engine") or "openai")
@@ -215,20 +251,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     recorder.set_step("context", "in_progress", f"加载 {len(args.context_files or [])} 个参考文件")
 
     system_prompt = SYSTEM_PROMPT
-    if args.context_files:
-        system_prompt += _build_context_block(args.context_files)
-
     user_content = task
-    if args.stage == "plan":
-        system_prompt += PLAN_SUFFIX
-    elif args.approved_plan_file:
-        with open(args.approved_plan_file, "r", encoding="utf-8") as fh:
-            plan_text = fh.read().strip()
-        user_content = (
-            "The orchestrator has reviewed and approved the following plan:\n<<<PLAN\n" + plan_text + "\nPLAN>>>\n\n"
-            "Now execute the ORIGINAL TASK below according to the approved plan. "
-            "Then deliver the final result followed by the structured receipt.\n\nORIGINAL TASK:\n" + task
-        )
+    try:
+        if args.context_files:
+            system_prompt += _build_context_block(args.context_files)
+        if args.stage == "plan":
+            system_prompt += PLAN_SUFFIX
+        elif args.approved_plan_file:
+            with open(args.approved_plan_file, "r", encoding="utf-8") as fh:
+                plan_text = fh.read().strip()
+            user_content = (
+                "The orchestrator has reviewed and approved the following plan:\n<<<PLAN\n" + plan_text + "\nPLAN>>>\n\n"
+                "Now execute the ORIGINAL TASK below according to the approved plan. "
+                "Then deliver the final result followed by the structured receipt.\n\nORIGINAL TASK:\n" + task
+            )
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {exc}"
+        recorder.set_step("context", "failed", err[:160], flush=False)
+        recorder.finish("failed", error=err)
+        print("ERROR: " + err, file=sys.stderr)
+        return 1
 
     use_stream = not args.no_stream
     headers = {"Content-Type": "application/json"}
@@ -280,6 +322,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     usage = data.get("usage", {}) or {}
                     timings = data.get("timings", {}) or {}
                 else:
+                    stream_done = False
                     for raw_line in resp:
                         if recorder.is_cancel_requested():
                             cancelled = True
@@ -288,12 +331,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                         if not line.startswith("data:"):
                             continue
                         data_str = line[5:].strip()
-                        if not data_str or data_str == "[DONE]":
+                        if not data_str:
                             continue
+                        if data_str == "[DONE]":
+                            stream_done = True
+                            break
                         try:
                             chunk = json.loads(data_str)
                         except ValueError:
                             continue
+                        if isinstance(chunk, dict) and chunk.get("error"):
+                            raise RuntimeError(f"SSE stream error: {chunk['error']}")
                         if isinstance(chunk.get("usage"), dict):
                             usage = chunk["usage"]
                         if isinstance(chunk.get("timings"), dict):
@@ -304,8 +352,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             if fr:
                                 finish_reason = str(fr)
                             delta = (choices[0] or {}).get("delta") or {}
-                            r_part = delta.get("reasoning_content") or delta.get("reasoning")
-                            c_part = delta.get("content")
+                            r_part = _coerce_text_piece(delta.get("reasoning_content") or delta.get("reasoning"))
+                            c_part = _coerce_text_piece(delta.get("content"))
                             if r_part:
                                 if ttft is None:
                                     ttft = round(time.time() - t0, 2)
@@ -321,6 +369,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             state="running",
                             min_interval=0.12,
                         )
+                    if not cancelled and not stream_done and not finish_reason and not content_parts:
+                        raise RuntimeError("SSE stream closed prematurely without content or [DONE]")
             break
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")[:2000]

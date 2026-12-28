@@ -10,12 +10,26 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+
+_SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _safe_job_file(live_dir: str, job_id: str, suffix: str) -> str:
+    jid = str(job_id or "").strip()
+    if not _SAFE_JOB_ID_RE.match(jid) or ".." in jid:
+        raise ValueError(f"invalid job_id: {job_id!r}")
+    base = os.path.abspath(live_dir)
+    target = os.path.abspath(os.path.join(base, f"{jid}{suffix}"))
+    if os.path.commonpath([base, target]) != base:
+        raise ValueError(f"job_id escapes live_dir: {job_id!r}")
+    return target
 
 # ---------------------------------------------------------------------------
 # Portable path resolution
@@ -272,7 +286,7 @@ def generate_job_id(prefix: str = "J") -> str:
     return f"{prefix}-{now.strftime('%Y%m%d')}-{now.strftime('%H%M%S')}-{rand}"
 
 
-def atomic_write_json(path: str, data: Any) -> None:
+def atomic_write_json(path: str, data: Any, do_fsync: bool = True) -> None:
     """Atomically write UTF-8 JSON with retry backoff against Windows NTFS reader locks."""
     path = os.path.abspath(str(path))
     parent = os.path.dirname(path)
@@ -284,10 +298,11 @@ def atomic_write_json(path: str, data: Any) -> None:
         with open(tmp_path, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
             fh.flush()
-            try:
-                os.fsync(fh.fileno())
-            except OSError:
-                pass
+            if do_fsync:
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
 
         last_err: Optional[OSError] = None
         for attempt in range(len(_RETRY_DELAYS) + 1):
@@ -474,8 +489,8 @@ class JobRecorder:
     ) -> None:
         self.job_id = job_id or generate_job_id()
         self.live_dir = live_dir or default_live_dir()
-        self.job_path = os.path.join(self.live_dir, f"{self.job_id}.json")
-        self.cancel_path = os.path.join(self.live_dir, f"{self.job_id}.cancel")
+        self.job_path = _safe_job_file(self.live_dir, self.job_id, ".json")
+        self.cancel_path = _safe_job_file(self.live_dir, self.job_id, ".cancel")
 
         preview = _clean_preview(prompt_preview)
         resolved_title = (title or "").strip() or preview[:40] or self.job_id
@@ -551,7 +566,7 @@ class JobRecorder:
         now = time.monotonic()
         if now - self._last_flush >= min_interval:
             self._last_flush = now
-            self.flush()
+            self.flush(do_fsync=False)
 
     def is_cancel_requested(self) -> bool:
         return os.path.exists(self.cancel_path)
@@ -588,9 +603,9 @@ class JobRecorder:
                 pass
         self.flush()
 
-    def flush(self) -> None:
+    def flush(self, do_fsync: bool = True) -> None:
         self.data["updated_at"] = _now_iso()
-        atomic_write_json(self.job_path, self.data)
+        atomic_write_json(self.job_path, self.data, do_fsync=do_fsync)
 
 
 # ---------------------------------------------------------------------------
@@ -604,7 +619,7 @@ def record_verify(live_dir: str, job_id: str, result: str, note: str = "") -> di
             f"invalid verify result: {result!r}, expected one of {VALID_VERIFY_RESULTS}"
         )
 
-    job_path = os.path.join(live_dir, f"{job_id}.json")
+    job_path = _safe_job_file(live_dir, job_id, ".json")
     if not os.path.exists(job_path):
         raise FileNotFoundError(job_path)
 
@@ -636,7 +651,7 @@ def record_verify(live_dir: str, job_id: str, result: str, note: str = "") -> di
 
 
 def request_cancel(live_dir: str, job_id: str) -> str:
-    cancel_path = os.path.join(live_dir, f"{job_id}.cancel")
+    cancel_path = _safe_job_file(live_dir, job_id, ".cancel")
     parent = os.path.dirname(cancel_path)
     if parent:
         os.makedirs(parent, exist_ok=True)

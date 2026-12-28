@@ -50,10 +50,18 @@ DEFAULT_SLUG_MAX_LEN = 32
 # 1. git 可执行文件定位
 # --------------------------------------------------------------------------- #
 def _version_key(path: str):
-    """从形如 ``app-3.4.12`` 的路径中提取版本号元组，用于倒序排序。"""
-    name = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))
-    nums = tuple(int(p) for p in re.findall(r"\d+", name))
-    return nums or (0,)
+    """从路径任意层级的 app-X.Y.Z 段中提取版本号元组，用于倒序排序。"""
+    m = re.search(r"(?:^|[\\/])app-(\d+(?:\.\d+)*)(?:[\\/]|$)", str(path), re.IGNORECASE)
+    if not m:
+        return (0,)
+    return tuple(int(p) for p in m.group(1).split("."))
+
+
+def _validate_ref(ref: str) -> str:
+    val = str(ref or "").strip()
+    if not val or val.startswith("-"):
+        raise ValueError(f"invalid git ref: {ref!r}")
+    return val
 
 
 def _local_app_data() -> str:
@@ -228,6 +236,7 @@ def create_worktree(
     if not os.path.isdir(abs_repo):
         raise FileNotFoundError(f"repo_dir not found: {abs_repo}")
 
+    safe_base = _validate_ref(base_ref)
     agent = sanitize_slug(agent_name)
     slug = sanitize_slug(task_slug)
     tag = uuid.uuid4().hex[:4]
@@ -246,7 +255,7 @@ def create_worktree(
 
     run_git(
         abs_repo,
-        ["worktree", "add", "-b", branch, wt_path, base_ref],
+        ["worktree", "add", "-b", branch, wt_path, safe_base],
         git_exe=git_exe,
     )
 
@@ -254,7 +263,7 @@ def create_worktree(
         "repo_dir": abs_repo,
         "worktree_path": os.path.abspath(wt_path),
         "branch": branch,
-        "base_ref": base_ref,
+        "base_ref": safe_base,
         "agent": agent,
     }
 
@@ -290,11 +299,10 @@ def diff_worktree(
     if not os.path.isdir(abs_wt):
         raise FileNotFoundError(f"worktree_path not found: {abs_wt}")
 
-    status_short = (run_git(abs_wt, ["status", "--short"], git_exe=git_exe).stdout or "").rstrip("\r\n")
+    status_short = (run_git(abs_wt, ["-c", "core.quotepath=false", "status", "--short"], git_exe=git_exe).stdout or "").rstrip("\r\n")
 
-    diff_args = ["diff", "--stat"]
-    if base_ref:
-        diff_args.append(str(base_ref))
+    diff_target = _validate_ref(base_ref) if base_ref else "HEAD"
+    diff_args = ["-c", "core.quotepath=false", "diff", "--stat", diff_target]
     diff_stat = (run_git(abs_wt, diff_args, git_exe=git_exe).stdout or "").strip()
 
     changed_files = _parse_status_paths(status_short)
@@ -321,14 +329,21 @@ def remove_worktree(
     """移除 worktree；仅当分支以 ``agent/`` 开头时才允许自动删除分支。"""
     abs_repo = os.path.abspath(os.path.expanduser(str(repo_dir)))
     abs_wt = os.path.abspath(os.path.expanduser(str(worktree_path)))
+    if _norm_path(abs_wt) == _norm_path(abs_repo):
+        raise ValueError(f"refusing to remove main repository worktree: {abs_wt}")
 
-    branch = branch_name
-    if not branch:
-        target = _norm_path(abs_wt)
-        for wt in list_worktrees(abs_repo, git_exe=git_exe):
-            if _norm_path(wt.get("path", "")) == target:
-                branch = wt.get("branch") or None
-                break
+    bound_branch: Optional[str] = None
+    target = _norm_path(abs_wt)
+    for wt in list_worktrees(abs_repo, git_exe=git_exe):
+        if _norm_path(wt.get("path", "")) == target:
+            bound_branch = wt.get("branch") or None
+            break
+
+    branch = bound_branch
+    if branch_name and bound_branch and branch_name == bound_branch:
+        branch = branch_name
+    elif branch_name and bound_branch and branch_name != bound_branch:
+        branch = None
 
     remove_args = ["worktree", "remove"]
     if force:

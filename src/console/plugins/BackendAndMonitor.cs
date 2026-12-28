@@ -370,12 +370,13 @@ namespace LoomC
                 string firstId = "";
                 object lockObj = new object();
 
+                using (System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(1200))
                 using (System.Net.Http.HttpClientHandler h = new System.Net.Http.HttpClientHandler())
                 {
                     h.UseProxy = false; h.Proxy = null;
                     using (System.Net.Http.HttpClient hc = new System.Net.Http.HttpClient(h))
                     {
-                        hc.Timeout = TimeSpan.FromMilliseconds(550);
+                        hc.Timeout = TimeSpan.FromMilliseconds(900);
                         System.Threading.Tasks.Task[] tasks = new System.Threading.Tasks.Task[known.Length];
                         for (int i = 0; i < known.Length; i++)
                         {
@@ -384,7 +385,7 @@ namespace LoomC
                             {
                                 try
                                 {
-                                    using (System.Net.Http.HttpResponseMessage r = hc.GetAsync(spec[2] + spec[3]).GetAwaiter().GetResult())
+                                    using (System.Net.Http.HttpResponseMessage r = hc.GetAsync(spec[2] + spec[3], cts.Token).GetAwaiter().GetResult())
                                     {
                                         if ((int)r.StatusCode >= 200 && (int)r.StatusCode < 500)
                                         {
@@ -408,16 +409,23 @@ namespace LoomC
                                 catch { }
                             });
                         }
-                        try { System.Threading.Tasks.Task.WaitAll(tasks, 1400); } catch { }
+                        try { System.Threading.Tasks.Task.WaitAll(tasks, 1600); } catch { }
                     }
                 }
 
-                if (found.Count > 0)
+                Dictionary<string, object> foundSnapshot;
+                string activeSnapshot;
+                lock (lockObj)
+                {
+                    foundSnapshot = new Dictionary<string, object>(found);
+                    activeSnapshot = firstId;
+                }
+                if (foundSnapshot.Count > 0)
                 {
                     Dictionary<string, object> root = new Dictionary<string, object>();
                     root["version"] = 1;
-                    root["active"] = firstId;
-                    root["backends"] = found;
+                    root["active"] = activeSnapshot;
+                    root["backends"] = foundSnapshot;
                     AppPaths.AtomicWriteText(RegistryPath, MakeJson().Serialize(root));
                 }
             }
@@ -648,26 +656,31 @@ namespace LoomC
                 {
                     string fp = files[i];
                     if (Path.GetFileName(fp).Contains(".tmp.")) continue;
-                    seen.Add(fp);
-
-                    FileInfo fi = new FileInfo(fp);
-                    long ticks = fi.LastWriteTimeUtc.Ticks;
-                    long len = fi.Length;
-
-                    CacheEntry ce;
-                    if (_cache.TryGetValue(fp, out ce) && ce.LastWriteTicks == ticks && ce.Length == len && ce.Summary != null)
+                    try
                     {
-                        res.Add(ce.Summary);
-                        continue;
-                    }
+                        FileInfo fi = new FileInfo(fp);
+                        if (!fi.Exists) continue;
+                        long ticks = fi.LastWriteTimeUtc.Ticks;
+                        long len = fi.Length;
+                        seen.Add(fp);
 
-                    JobSummary parsed = ParseSummary(fp, fi.LastWriteTime);
-                    if (parsed != null)
-                    {
-                        _cache[fp] = new CacheEntry { LastWriteTicks = ticks, Length = len, Summary = parsed };
-                        res.Add(parsed);
-                        changed = true;
+                        CacheEntry ce;
+                        if (_cache.TryGetValue(fp, out ce) && ce.LastWriteTicks == ticks && ce.Length == len && ce.Summary != null)
+                        {
+                            res.Add(ce.Summary);
+                            continue;
+                        }
+
+                        JobSummary parsed = ParseSummary(fp, fi.LastWriteTime);
+                        if (parsed != null)
+                        {
+                            _cache[fp] = new CacheEntry { LastWriteTicks = ticks, Length = len, Summary = parsed };
+                            res.Add(parsed);
+                            changed = true;
+                        }
                     }
+                    catch (IOException) { continue; }
+                    catch (UnauthorizedAccessException) { continue; }
                 }
 
                 List<string> stale = new List<string>();
@@ -752,8 +765,12 @@ namespace LoomC
         {
             try
             {
+                if (string.IsNullOrWhiteSpace(jobId)) return;
+                string safeId = jobId.Trim();
+                if (safeId.Contains("..") || safeId.IndexOfAny(new char[] { '\\', '/', ':' }) >= 0 || Path.GetFileName(safeId) != safeId)
+                    return;
                 Directory.CreateDirectory(liveDir);
-                File.WriteAllText(Path.Combine(liveDir, jobId + ".cancel"), "cancel\n", Encoding.ASCII);
+                File.WriteAllText(Path.Combine(liveDir, safeId + ".cancel"), "cancel\n", Encoding.ASCII);
             }
             catch { }
         }
@@ -1300,7 +1317,7 @@ namespace LoomC
             {
                 if (_job != null && !string.IsNullOrEmpty(_job.Content))
                 {
-                    Clipboard.SetText(_job.Content);
+                    try { Clipboard.SetText(_job.Content); } catch { return; }
                     _btnCopy.LeftIcon = UiIcon.Check; _btnCopy.IconColor = Palette.Ink; _btnCopy.Invalidate();
                     _copyResetTimer.Stop(); _copyResetTimer.Start();
                 }
@@ -1438,6 +1455,17 @@ namespace LoomC
 
         public RichTextBox OutputBox { get { return _outputBox; } }
         public RichTextBox ThinkBox { get { return _thinkBox; } }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _copyResetTimer != null)
+            {
+                _copyResetTimer.Stop();
+                _copyResetTimer.Dispose();
+                _copyResetTimer = null;
+            }
+            base.Dispose(disposing);
+        }
 
         public void SetUsageVisible(bool visible) { _showUsage = visible; UpdateUsagePill(); }
 

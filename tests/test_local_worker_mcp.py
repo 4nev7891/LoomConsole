@@ -46,9 +46,7 @@ class LocalWorkerMcpTest(unittest.TestCase):
                 "verify_cwd": repo,
                 "context_files": [ctx],
             }, {})
-            self.assertIn("--project", cmd)
-            idx = cmd.index("--project")
-            self.assertEqual(cmd[idx + 1], "my-cool-repo")
+            self.assertIn("--project=my-cool-repo", cmd)
 
     def test_write_to_file_refuses_overwrite_on_blocked_or_error(self):
         with tempfile.TemporaryDirectory() as td:

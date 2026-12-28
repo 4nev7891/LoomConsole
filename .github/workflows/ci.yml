@@ -28,10 +28,11 @@ jobs:
         run: |
           ./scripts/build.ps1 -OutDir dist/LoomC
 
-      - name: Package release zip
+      - name: Package release zip & installer
         shell: pwsh
         run: |
           ./scripts/package_release.ps1 -Version "ci"
+          ./scripts/build_installer.ps1 -Version "ci"
 
       - name: Check zero hardcoded personal paths
         shell: pwsh

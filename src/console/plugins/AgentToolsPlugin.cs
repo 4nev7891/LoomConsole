@@ -399,7 +399,7 @@ namespace LoomC
 
                 for (int i = 0; i < Math.Min(titleMatches.Count, maxResults); i++)
                 {
-                    string link = WebUtility.HtmlDecode(titleMatches[i].Groups[1].Value);
+                    string link = UnwrapDuckDuckGoUrl(WebUtility.HtmlDecode(titleMatches[i].Groups[1].Value));
                     string title = WebUtility.HtmlDecode(Regex.Replace(titleMatches[i].Groups[2].Value, @"<[^>]+>", "")).Trim();
                     string snippet = "";
                     if (i < snippetMatches.Count)
@@ -465,6 +465,19 @@ namespace LoomC
             }
         }
 
+        private static string UnwrapDuckDuckGoUrl(string rawUrl)
+        {
+            if (string.IsNullOrEmpty(rawUrl)) return "";
+            string u = rawUrl.Trim();
+            if (u.StartsWith("//")) u = "https:" + u;
+            Match m = Regex.Match(u, @"[?&]uddg=([^&]+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                try { return Uri.UnescapeDataString(m.Groups[1].Value); } catch { }
+            }
+            return u;
+        }
+
         private static string ReadFile(Dictionary<string, object> args)
         {
             string path = GetArgString(args, "path", "");
@@ -473,13 +486,24 @@ namespace LoomC
                 return "错误: 文件不存在 - " + path;
             }
 
-            int startLine = GetArgInt(args, "start_line", 1);
+            int startLine = Math.Max(1, GetArgInt(args, "start_line", 1));
             int endLine = GetArgInt(args, "end_line", int.MaxValue);
+            if (endLine < startLine) endLine = startLine;
 
             try
             {
-                byte[] rawBytes = File.ReadAllBytes(path);
-                string textAll = DecodeBytesSmart(rawBytes, rawBytes.Length, "");
+                const int maxReadBytes = 4 * 1024 * 1024;
+                byte[] rawBytes;
+                int bytesRead;
+                bool fileTruncated = false;
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    fileTruncated = fs.Length > maxReadBytes;
+                    int toRead = (int)Math.Min(fs.Length, maxReadBytes);
+                    rawBytes = new byte[toRead];
+                    bytesRead = fs.Read(rawBytes, 0, toRead);
+                }
+                string textAll = DecodeBytesSmart(rawBytes, bytesRead, "");
                 string[] lines = textAll.Replace("\r\n", "\n").Split('\n');
                 var sb = new StringBuilder();
                 int charCount = 0;
@@ -496,6 +520,8 @@ namespace LoomC
                     sb.AppendLine(line);
                     charCount += line.Length;
                 }
+                if (fileTruncated && sb.Length < maxChars)
+                    sb.AppendLine("... (文件超过 4 MB，仅读取前 4 MB)");
 
                 return sb.ToString();
             }
@@ -750,17 +776,24 @@ namespace LoomC
                             if (ev.Data != null) lock (ioLock) { if (errSb.Length < 6000) errSb.AppendLine(ev.Data); }
                         };
                         process.Start();
-                        try { process.StandardInput.Close(); } catch { }
-                        process.BeginOutputReadLine();
-                        process.BeginErrorReadLine();
-
-                        bool exited = process.WaitForExit(timeoutSec * 1000);
-                        if (!exited)
+                        using (ct.Register(delegate { try { if (!process.HasExited) process.Kill(); } catch { } }))
                         {
-                            try { if (!process.HasExited) process.Kill(); } catch { }
-                            return "错误: 命令超时 (" + timeoutSec + "秒)";
+                            try { process.StandardInput.Close(); } catch { }
+                            process.BeginOutputReadLine();
+                            process.BeginErrorReadLine();
+
+                            bool exited = process.WaitForExit(timeoutSec * 1000);
+                            if (ct.IsCancellationRequested)
+                            {
+                                return "错误: 命令已中止";
+                            }
+                            if (!exited)
+                            {
+                                try { if (!process.HasExited) process.Kill(); } catch { }
+                                return "错误: 命令超时 (" + timeoutSec + "秒)";
+                            }
+                            process.WaitForExit();
                         }
-                        process.WaitForExit();
                     }
 
                     string output = outSb.ToString().TrimEnd();

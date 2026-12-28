@@ -78,14 +78,27 @@ AGENT_GUIDE_PROMPT = (
 )
 
 _BUILTIN = [
-    ("antigravity", "Google Antigravity", "json", r".gemini\config\mcp_config.json", r".gemini\config"),
-    ("codex", "OpenAI Codex CLI", "toml", r".codex\config.toml", r".codex"),
-    ("claude-code", "Claude Code", "json", r".claude.json", r".claude"),
-    ("cursor", "Cursor IDE", "json", r".cursor\mcp.json", r".cursor"),
-    ("windsurf", "Windsurf IDE", "json", r".codeium\windsurf\mcp_config.json", r".codeium\windsurf"),
-    ("dsh", "DeepSeek Harness", "json", r".dsh\mcp_config.json", r".dsh"),
-    ("gemini-cli", "Gemini CLI", "json", r".gemini\settings.json", r".gemini"),
+    ("antigravity", "Google Antigravity", "json", (".gemini", "config", "mcp_config.json"), (".gemini", "config")),
+    ("codex", "OpenAI Codex CLI", "toml", (".codex", "config.toml"), (".codex",)),
+    ("claude-code", "Claude Code", "json", (".claude.json",), (".claude",)),
+    ("cursor", "Cursor IDE", "json", (".cursor", "mcp.json"), (".cursor",)),
+    ("windsurf", "Windsurf IDE", "json", (".codeium", "windsurf", "mcp_config.json"), (".codeium", "windsurf")),
+    ("dsh", "DeepSeek Harness", "json", (".dsh", "mcp_config.json"), (".dsh",)),
+    ("gemini-cli", "Gemini CLI", "json", (".gemini", "settings.json"), (".gemini",)),
 ]
+
+_TOML_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+_TOML_SERVER_RE = re.compile(
+    r"^mcp_servers\.(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_-]+))(?:\..+)?$"
+)
+
+
+def _antigravity_root(home: Path) -> Path:
+    cfg_dir = home / ".gemini" / "config"
+    legacy_dir = home / ".gemini" / "antigravity"
+    if not cfg_dir.exists() and legacy_dir.exists():
+        return legacy_dir
+    return cfg_dir
 
 
 def detect_python_cmd() -> Tuple[str, List[str]]:
@@ -116,33 +129,35 @@ def _p(*parts: str) -> str:
 
 
 def mask_home(path: str) -> str:
-    """Replace user's home directory prefix with ~ for cleaner, privacy-safe display."""
+    """Replace user's home directory prefix with ~ respecting directory boundaries."""
     if not path:
         return ""
-    home = os.path.expanduser("~")
-    if home and path.lower().startswith(home.lower()):
-        return "~" + path[len(home):]
+    home = os.path.normpath(os.path.expanduser("~"))
+    norm = os.path.normpath(path)
+    if norm.lower() == home.lower():
+        return "~"
+    prefix = home + os.sep
+    if norm.lower().startswith(prefix.lower()):
+        return "~" + norm[len(home):]
     return path
 
 
 def get_builtin_agents(user_home: Optional[str] = None) -> List[dict]:
     home = _home(user_home)
     out = []
-    for aid, name, fmt, cfg, det in _BUILTIN:
-        cfg_path = _p(str(home), cfg)
-        det_path = _p(str(home), det)
-        # Fallback to legacy Antigravity path when ~/.gemini/config is absent
-        if aid == "antigravity" and not Path(det_path).exists():
-            legacy_det = _p(str(home), r".gemini\antigravity")
-            if Path(legacy_det).exists():
-                det_path = legacy_det
-                cfg_path = _p(str(home), r".gemini\antigravity\mcp_config.json")
+    for aid, name, fmt, cfg_parts, det_parts in _BUILTIN:
+        if aid == "antigravity":
+            det_path = _antigravity_root(home)
+            cfg_path = det_path / "mcp_config.json"
+        else:
+            det_path = home.joinpath(*det_parts)
+            cfg_path = home.joinpath(*cfg_parts)
         out.append({
             "id": aid,
             "name": name,
             "format": fmt,
-            "config_path": cfg_path,
-            "detect_dir": det_path,
+            "config_path": str(cfg_path),
+            "detect_dir": str(det_path),
             "installed": False,
             "connected": False,
             "is_custom": False,
@@ -241,12 +256,81 @@ def _json_connected(data: dict) -> bool:
     return isinstance(servers, dict) and any(_is_server_key(k) for k in servers)
 
 
-def _toml_section_re(name: str) -> re.Pattern:
-    return re.compile(r"^\[mcp_servers\." + re.escape(name) + r"\]\s*$", re.MULTILINE)
+def _advance_multiline_state(line: str, ml_quote: Optional[str]) -> Optional[str]:
+    """Track TOML multiline string state (\"\"\" / ''') so [ inside text isn't treated as a table header."""
+    i, n = 0, len(line)
+    in_single: Optional[str] = None
+    while i < n:
+        ch = line[i]
+        if ml_quote is not None:
+            if ml_quote == '"""' and ch == "\\":
+                i += 2
+                continue
+            if line.startswith(ml_quote, i):
+                ml_quote = None
+                i += 3
+                continue
+            i += 1
+        elif in_single is not None:
+            if in_single == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == in_single:
+                in_single = None
+            i += 1
+        else:
+            if ch == "#":
+                break
+            if line.startswith('"""', i) or line.startswith("'''", i):
+                ml_quote = line[i : i + 3]
+                i += 3
+                continue
+            if ch in ('"', "'"):
+                in_single = ch
+            i += 1
+    return ml_quote
+
+
+def _is_target_toml_header(header_body: str) -> bool:
+    m = _TOML_SERVER_RE.match(header_body.strip())
+    if not m:
+        return False
+    name = m.group(1) or m.group(2) or m.group(3) or ""
+    return _is_server_key(name)
 
 
 def _toml_connected(text: str) -> bool:
-    return any(_toml_section_re(k).search(text) for k in SERVER_KEYS)
+    ml_quote: Optional[str] = None
+    for line in text.splitlines():
+        if ml_quote is None:
+            hm = _TOML_HEADER_RE.match(line)
+            if hm and _is_target_toml_header(hm.group(1)):
+                return True
+        ml_quote = _advance_multiline_state(line, ml_quote)
+    return False
+
+
+def _remove_toml_server_sections(text: str) -> Tuple[str, bool]:
+    """Safely remove all loomc/local_worker TOML tables and subtables without breaking multiline strings."""
+    out_lines: List[str] = []
+    skipping = False
+    removed = False
+    ml_quote: Optional[str] = None
+
+    for line in text.splitlines(keepends=True):
+        if ml_quote is None:
+            hm = _TOML_HEADER_RE.match(line.rstrip("\r\n"))
+            if hm:
+                if _is_target_toml_header(hm.group(1)):
+                    skipping = True
+                    removed = True
+                    continue
+                skipping = False
+        ml_quote = _advance_multiline_state(line, ml_quote)
+        if not skipping:
+            out_lines.append(line)
+
+    return "".join(out_lines), removed
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -299,23 +383,28 @@ def scan_agents(user_home: Optional[str] = None, prefs_path: Optional[str] = Non
 
 
 def _backup(config_path: str) -> Optional[str]:
+    """Preserve original .bak on first modification so subsequent runs never overwrite the clean backup."""
     src = Path(config_path)
     if not src.exists():
         return None
     bak = Path(str(src) + ".bak")
-    bak.write_bytes(src.read_bytes())
+    if not bak.exists():
+        bak.write_bytes(src.read_bytes())
     return str(bak)
+
+
+def _toml_escape(s: str) -> str:
+    return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def _toml_block(mcp_script: str, py_cmd: Optional[str] = None, py_args: Optional[List[str]] = None) -> str:
     if py_cmd is None or py_args is None:
         py_cmd, py_args = detect_python_cmd()
-    esc_cmd = py_cmd.replace("\\", "\\\\")
     all_args = list(py_args) + [mcp_script]
-    args_str = ", ".join('"' + a.replace("\\", "\\\\") + '"' for a in all_args)
+    args_str = ", ".join(f'"{_toml_escape(a)}"' for a in all_args)
     return (
         f"\n[mcp_servers.{MCP_SERVER_NAME}]\n"
-        f'command = "{esc_cmd}"\n'
+        f'command = "{_toml_escape(py_cmd)}"\n'
         f"args = [{args_str}]\n"
     )
 
@@ -350,19 +439,9 @@ def install_agent(
             wb.atomic_write_json(str(path), data)
         else:
             text = path.read_text(encoding="utf-8") if path.exists() else ""
-            block = _toml_block(mcp_script, py_cmd, py_args)
-            for key in SERVER_KEYS:
-                pat = _toml_section_re(key)
-                while True:
-                    m = pat.search(text)
-                    if not m:
-                        break
-                    start = m.start()
-                    nxt = text.find("\n[", m.end())
-                    end = len(text) if nxt == -1 else nxt + 1
-                    text = text[:start] + text[end:]
+            text, _ = _remove_toml_server_sections(text)
             text = text.rstrip("\n")
-            text = (text + "\n" if text else "") + block
+            text = (text + "\n" if text else "") + _toml_block(mcp_script, py_cmd, py_args)
             _atomic_write_text(path, text)
         return {"ok": True, "config_path": str(path), "backup_path": backup_path}
     except (OSError, ValueError) as exc:
@@ -376,40 +455,33 @@ def uninstall_agent(config_path: str, fmt: str) -> dict:
     if not path.exists():
         return {"ok": False, "error": f"config not found: {path}", "config_path": str(path)}
     try:
-        backup_path = _backup(str(path))
         if fmt == "json":
             data = _read_json(path)
             removed = False
             for root in ("mcpServers", "mcp_servers"):
                 servers = data.get(root)
                 if isinstance(servers, dict):
-                    for key in [k for k in servers if _is_server_key(k)]:
+                    for key in [k for k in list(servers.keys()) if _is_server_key(k)]:
                         servers.pop(key, None)
                         removed = True
-            wb.atomic_write_json(str(path), data)
+            backup_path = _backup(str(path)) if removed else None
+            if removed:
+                wb.atomic_write_json(str(path), data)
         else:
             text = path.read_text(encoding="utf-8")
-            removed = False
-            for key in SERVER_KEYS:
-                pat = _toml_section_re(key)
-                m = pat.search(text)
-                if not m:
-                    continue
-                start = m.start()
-                nxt = text.find("\n[", m.end())
-                end = len(text) if nxt == -1 else nxt + 1
-                text = text[:start] + text[end:]
-                removed = True
-            _atomic_write_text(path, text)
+            cleaned, removed = _remove_toml_server_sections(text)
+            backup_path = _backup(str(path)) if removed else None
+            if removed:
+                _atomic_write_text(path, cleaned)
         return {"ok": True, "removed": removed, "config_path": str(path), "backup_path": backup_path}
     except (OSError, ValueError) as exc:
         return {"ok": False, "error": str(exc), "config_path": str(path)}
 
 
 _MANAGED_RULE_FILES = {
-    "codex": r".codex\AGENTS.md",
-    "claude-code": r".claude\CLAUDE.md",
-    "gemini-cli": r".gemini\GEMINI.md",
+    "codex": (".codex", "AGENTS.md"),
+    "claude-code": (".claude", "CLAUDE.md"),
+    "gemini-cli": (".gemini", "GEMINI.md"),
 }
 
 
@@ -436,7 +508,7 @@ def install_agent_rule(
     body = build_agent_rule_body(level=level, prefs_path=prefs_path)
     try:
         if agent_id == "antigravity":
-            plugin_dir = home / ".gemini" / "config" / "plugins" / "loomc-router"
+            plugin_dir = _antigravity_root(home) / "plugins" / "loomc-router"
             rules_dir = plugin_dir / "rules"
             rules_dir.mkdir(parents=True, exist_ok=True)
             manifest = {
@@ -453,7 +525,7 @@ def install_agent_rule(
         if not rel:
             return {"ok": True, "skipped": True}
 
-        rule_path = home / rel
+        rule_path = home.joinpath(*rel)
         rule_path.parent.mkdir(parents=True, exist_ok=True)
         existing = rule_path.read_text(encoding="utf-8-sig") if rule_path.exists() else ""
         if rule_path.exists():
@@ -476,7 +548,7 @@ def uninstall_agent_rule(agent_id: str, user_home: Optional[str] = None) -> dict
     home = _home(user_home)
     try:
         if agent_id == "antigravity":
-            plugin_dir = home / ".gemini" / "config" / "plugins" / "loomc-router"
+            plugin_dir = _antigravity_root(home) / "plugins" / "loomc-router"
             if plugin_dir.exists():
                 shutil.rmtree(plugin_dir)
                 return {"ok": True, "removed": True, "rule_path": str(plugin_dir)}
@@ -486,7 +558,7 @@ def uninstall_agent_rule(agent_id: str, user_home: Optional[str] = None) -> dict
         if not rel:
             return {"ok": True, "skipped": True}
 
-        rule_path = home / rel
+        rule_path = home.joinpath(*rel)
         if not rule_path.exists():
             return {"ok": True, "removed": False}
         existing = rule_path.read_text(encoding="utf-8-sig")
@@ -592,6 +664,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             if match is None:
                 _emit({"ok": False, "error": f"unknown agent id: {args.id}"})
                 return 2
+            if match.get("is_custom") and not Path(os.path.expanduser(match["config_path"])).exists():
+                removed_custom = remove_custom_agent(match["id"])
+                _emit({"ok": True, "removed": False, "custom_removed": removed_custom, "config_path": match["config_path"]})
+                return 0
             result = uninstall_agent(match["config_path"], match["format"])
             if result.get("ok") and not match.get("is_custom"):
                 result["rule"] = uninstall_agent_rule(match["id"])

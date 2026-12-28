@@ -881,7 +881,9 @@ namespace LoomC
                 System.IO.Stream s = typeof(BrandAvatarBox).Assembly.GetManifestResourceStream("LoomC.mark.png");
                 if (s != null)
                 {
-                    using (s) _markImg = Image.FromStream(s);
+                    using (s)
+                    using (Image tmp = Image.FromStream(s))
+                        _markImg = new Bitmap(tmp);
                 }
             }
             catch { _markImg = null; }
@@ -1745,7 +1747,15 @@ namespace LoomC
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; AnimateHover(1f); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; AnimateHover(_open ? 1f : 0f); base.OnMouseLeave(e); }
-        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                AnimClock.Cancel(this);
+                if (_popup != null && !_popup.IsDisposed) { try { _popup.Close(); } catch { } }
+            }
+            base.Dispose(disposing);
+        }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -1767,7 +1777,7 @@ namespace LoomC
             if (scr.Y + _popup.Height > wa.Bottom - 6) scr.Y = Math.Max(wa.Top + 6, PointToScreen(new Point(0, -_popup.Height - 4)).Y);
             _popup.Location = scr;
             _popup.ItemPicked += delegate(int idx) { SelectedIndex = idx; };
-            _popup.PopupDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; AnimateHover(_hover ? 1f : 0f); };
+            _popup.PopupDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
             _popup.Show(FindForm());
         }
 
@@ -1926,7 +1936,15 @@ namespace LoomC
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; AnimateHover(1f); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; AnimateHover(_open ? 1f : 0f); base.OnMouseLeave(e); }
-        protected override void Dispose(bool disposing) { if (disposing) AnimClock.Cancel(this); base.Dispose(disposing); }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                AnimClock.Cancel(this);
+                if (_popover != null && !_popover.IsDisposed) { try { _popover.Close(); } catch { } }
+            }
+            base.Dispose(disposing);
+        }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -1954,7 +1972,7 @@ namespace LoomC
             int py = (PreferAbove && tl.Y >= wa.Top + 8) ? tl.Y : (bl.Y + _popover.Height <= wa.Bottom - 8 ? bl.Y : Math.Max(wa.Top + 8, wa.Bottom - _popover.Height - 8));
 
             _popover.Location = new Point(px, py);
-            _popover.PopoverDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; AnimateHover(_hover ? 1f : 0f); };
+            _popover.PopoverDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
             _popover.Show(FindForm());
         }
 
@@ -2416,6 +2434,7 @@ namespace LoomC
         public void SetSegments(List<BreadcrumbSegment> segments)
         {
             _segments = segments ?? new List<BreadcrumbSegment>();
+            _hitRects.Clear();
             _hoverIdx = -1;
             Invalidate();
         }
@@ -2423,7 +2442,8 @@ namespace LoomC
         protected override void OnMouseMove(MouseEventArgs e)
         {
             int hit = -1;
-            for (int i = 0; i < _hitRects.Count - 1; i++) if (_hitRects[i].Contains(e.Location)) { hit = i; break; }
+            int limit = Math.Min(_hitRects.Count - 1, _segments.Count - 1);
+            for (int i = 0; i < limit; i++) if (_hitRects[i].Contains(e.Location)) { hit = i; break; }
             if (_hoverIdx != hit) { _hoverIdx = hit; Invalidate(); }
             Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
             base.OnMouseMove(e);
@@ -2433,7 +2453,8 @@ namespace LoomC
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
-            for (int i = 0; i < _hitRects.Count - 1; i++)
+            int limit = Math.Min(_hitRects.Count - 1, _segments.Count - 1);
+            for (int i = 0; i < limit; i++)
             {
                 if (_hitRects[i].Contains(e.Location))
                 {

@@ -12,14 +12,17 @@ Pure Python 3.10+ standard library.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -193,36 +196,56 @@ def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, st
     return (False, f"backend not ready after {timeout}s")
 
 
-def extract_code_block_checked(text: str) -> Tuple[str, bool]:
-    """Extract the longest fenced code block; return (code, unclosed_fence)."""
+_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def _extract_code_block_detail(text: str) -> Tuple[str, bool, bool]:
+    """Return (code, unclosed_fence, has_fenced_block), matching nested fences by fence length."""
     if not text:
-        return "", False
+        return "", False, False
+
     blocks: List[str] = []
-    lines = text.split("\n")
     in_block = False
     saw_fence = False
+    fence_char = ""
+    fence_len = 0
     current: List[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("```") and not in_block:
-            in_block = True
-            saw_fence = True
-            current = []
-        elif stripped.startswith("```") and in_block:
-            in_block = False
-            blocks.append("\n".join(current))
-        elif in_block:
-            current.append(line)
-    if blocks:
-        return max(blocks, key=len), False
+
+    for line in text.splitlines():
+        if not in_block:
+            m = _FENCE_OPEN_RE.match(line)
+            if m:
+                in_block = True
+                saw_fence = True
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                current = []
+        else:
+            close_pat = rf"^\s*{re.escape(fence_char)}{{{fence_len},}}\s*$"
+            if re.match(close_pat, line):
+                in_block = False
+                blocks.append("\n".join(current))
+                current = []
+            else:
+                current.append(line)
+
+    # Even if an earlier short block closed, a trailing unclosed fence means truncation.
     if saw_fence and in_block:
-        return "\n".join(current).rstrip(), True
+        return "\n".join(current).rstrip(), True, True
+    if blocks:
+        return max(blocks, key=len), False, True
+
     result_lines: List[str] = []
-    for line in lines:
+    for line in text.splitlines():
         if line.strip().startswith("STATUS:"):
             break
         result_lines.append(line)
-    return "\n".join(result_lines).rstrip(), False
+    return "\n".join(result_lines).rstrip(), False, False
+
+
+def extract_code_block_checked(text: str) -> Tuple[str, bool]:
+    code, unclosed, _ = _extract_code_block_detail(text)
+    return code, unclosed
 
 
 def extract_code_block(text: str) -> str:
@@ -230,8 +253,16 @@ def extract_code_block(text: str) -> str:
     return code
 
 
+def _opt_int(val: Any, default: int) -> int:
+    return default if val is None else int(val)
+
+
+def _opt_float(val: Any, default: float) -> float:
+    return default if val is None else float(val)
+
+
 def summarize_token_savings(live_dir: str) -> dict:
-    jobs = wb.list_jobs(live_dir, limit=500)
+    jobs = wb.list_jobs(live_dir, limit=0)
     today_str = datetime.now().strftime("%Y-%m-%d")
     total_jobs = len(jobs)
     today_jobs = 0
@@ -409,23 +440,22 @@ def _run_local_worker(
 def _build_worker_cmd(args: Dict[str, Any], cfg: dict) -> List[str]:
     cmd = [
         sys.executable, "-X", "utf8", LOCAL_WORKER_PY,
-        "--caller", str(args.get("caller") or "mcp"),
-        "--title", str(args.get("title") or ""),
-        "--reasoning-effort", str(args.get("reasoning_effort") or "low"),
-        "--temperature", str(args.get("temperature", 0.3)),
-        "--max-tokens", str(int(args.get("max_tokens", 8192))),
-        "--stage", str(args.get("stage") or "execute"),
+        f"--caller={args.get('caller') or 'mcp'}",
+        f"--title={args.get('title') or ''}",
+        f"--reasoning-effort={args.get('reasoning_effort') or 'low'}",
+        f"--temperature={_opt_float(args.get('temperature'), 0.3)}",
+        f"--max-tokens={_opt_int(args.get('max_tokens'), 8192)}",
+        f"--stage={args.get('stage') or 'execute'}",
     ]
     if args.get("open_console", True) is False:
         cmd.append("--no-auto-open")
     if args.get("context_files"):
         cmd += ["--context-files"] + [str(p) for p in args["context_files"]]
     if args.get("out_file"):
-        cmd += ["--out-file", str(args["out_file"])]
+        cmd.append(f"--out-file={args['out_file']}")
     if args.get("session_id"):
-        cmd += ["--session-id", str(args["session_id"])]
+        cmd.append(f"--session-id={args['session_id']}")
 
-    # Fix precedence bug: explicitly parenthesize conditional path lists
     path_hints: List[str] = []
     if args.get("write_to_file"):
         path_hints.append(str(args["write_to_file"]))
@@ -436,16 +466,16 @@ def _build_worker_cmd(args: Dict[str, Any], cfg: dict) -> List[str]:
 
     inferred_proj = wb.infer_project_name(str(args.get("project") or ""), path_hints)
     if inferred_proj:
-        cmd += ["--project", inferred_proj]
+        cmd.append(f"--project={inferred_proj}")
 
     conv_id = str(args.get("conversation_id") or args.get("session_id") or "").strip()
     if conv_id:
-        cmd += ["--conversation-id", conv_id]
+        cmd.append(f"--conversation-id={conv_id}")
     conv_title = str(args.get("conversation_title") or "").strip()
     if conv_title:
-        cmd += ["--conversation-title", conv_title]
+        cmd.append(f"--conversation-title={conv_title}")
     if args.get("backend"):
-        cmd += ["--backend", str(args["backend"])]
+        cmd.append(f"--backend={args['backend']}")
     return cmd
 
 
@@ -474,12 +504,6 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
     live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
 
-    if args.get("open_console", True) is not False:
-        try:
-            wb.notify_console_dispatch("", data_dir=wb.resolve_data_dir())
-        except Exception:
-            pass
-
     if args.get("auto_start", True):
         ready, reason = ensure_backend_ready(cfg)
         if not ready:
@@ -488,7 +512,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     write_to_file = str(args.get("write_to_file") or "").strip()
     verify_cmd = str(args.get("verify_cmd") or "").strip()
     verify_cwd = str(args.get("verify_cwd") or "").strip()
-    auto_retry = max(0, min(int(args.get("auto_retry", 0)), 2))
+    auto_retry = max(0, min(_opt_int(args.get("auto_retry"), 0), 2))
     return_content = args.get("return_content")
     if return_content is None:
         return_content = not bool(write_to_file)
@@ -505,28 +529,35 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     written_file = ""
     lines_written = 0
     rc = 0
+    write_error = ""
 
     for attempt in range(auto_retry + 1):
+        passed = None
+        verify_tail = ""
+        written_file = ""
+        lines_written = 0
+        write_error = ""
+
         rc, content, stderr_text, metrics = _run_local_worker(cmd_base, current_task, [])
         job_id = metrics.get("job_id", "")
         worker_status = str(metrics.get("status") or ("DONE" if rc == 0 else "ERROR")).upper()
 
-        # Safety guard: NEVER overwrite target file on non-zero exit, BLOCKED, or NEED_INPUT
         if rc != 0:
-            if not content and stderr_text:
-                return json.dumps({
-                    "ok": False,
-                    "job_id": job_id,
-                    "returncode": rc,
-                    "error": stderr_text[-1200:],
-                }, ensure_ascii=False)
+            return json.dumps({
+                "ok": False,
+                "job_id": job_id,
+                "status": worker_status,
+                "returncode": rc,
+                "error": (stderr_text or content)[-1200:],
+            }, ensure_ascii=False)
 
-        code, unclosed_fence = extract_code_block_checked(content)
+        code, unclosed_fence, has_fence = _extract_code_block_detail(content)
         truncated = unclosed_fence or (str(metrics.get("finish_reason") or "").lower() == "length")
 
-        if write_to_file and rc == 0 and truncated:
+        if write_to_file and truncated:
             passed = False
             verify_tail = "Output truncated before closing code fence (hit max_tokens); keep output concise or raise max_tokens"
+            write_error = verify_tail
             if attempt < auto_retry:
                 retries_used += 1
                 if job_id:
@@ -538,9 +569,24 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                 continue
             break
 
+        if write_to_file and not has_fence:
+            passed = False
+            write_error = "No fenced code block found in worker output; refused to overwrite target file"
+            verify_tail = write_error
+            if attempt < auto_retry:
+                retries_used += 1
+                if job_id:
+                    try:
+                        wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: missing code fence")
+                    except Exception:
+                        pass
+                current_task = task + "\n\n--- FORMAT ERROR ---\nWrap the complete deliverable in a fenced code block."
+                continue
+            break
+
         safe_to_write = (
             bool(write_to_file)
-            and rc == 0
+            and has_fence
             and not truncated
             and worker_status not in ("BLOCKED", "NEED_INPUT", "ERROR")
         )
@@ -552,6 +598,8 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                     fh.write(code)
                 written_file = target
                 lines_written = code.count("\n") + (1 if code else 0)
+            else:
+                write_error = "Extracted code block is empty"
 
         if verify_cmd and written_file:
             cwd = verify_cwd or os.path.dirname(written_file)
@@ -597,27 +645,38 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
 
     saved_out = int(metrics.get("completion_tokens") or 0)
     cur_level = load_participation_level()
+    receipt_summary = ((metrics.get("receipt") or {}).get("summary") or "").strip()
+    ok_flag = (
+        rc == 0
+        and (not write_to_file or (bool(written_file) and not write_error))
+        and (passed is not False)
+    )
+
     if not return_content and write_to_file:
         return json.dumps({
-            "ok": rc == 0,
+            "ok": ok_flag,
             "job_id": job_id,
             "status": metrics.get("status", "DONE" if rc == 0 else "ERROR"),
             "written_file": written_file,
             "lines_written": lines_written,
             "verify_passed": passed,
             "verify_tail": verify_tail,
+            "error": write_error or (verify_tail if passed is False else ""),
             "retries_used": retries_used,
-            "summary": (extract_code_block(content)[:200] if written_file else content[:300]),
+            "summary": receipt_summary or content[:300],
             "saved_output_tokens": saved_out,
             "participation_level": cur_level,
         }, ensure_ascii=False)
 
     return json.dumps({
-        "ok": rc == 0,
+        "ok": ok_flag,
         "job_id": job_id,
         "status": metrics.get("status", "DONE" if rc == 0 else "ERROR"),
         "content": content,
         "metrics": metrics,
+        "written_file": written_file,
+        "verify_passed": passed,
+        "error": write_error or (verify_tail if passed is False else ""),
         "saved_output_tokens": saved_out,
         "participation_level": cur_level,
     }, ensure_ascii=False)
@@ -632,11 +691,6 @@ def _tool_local_digest(args: Dict[str, Any]) -> str:
         raise ValueError("question is required")
 
     cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
-    if args.get("open_console", True) is not False:
-        try:
-            wb.notify_console_dispatch("", data_dir=wb.resolve_data_dir())
-        except Exception:
-            pass
     if args.get("auto_start", True):
         ready, reason = ensure_backend_ready(cfg)
         if not ready:
@@ -644,26 +698,26 @@ def _tool_local_digest(args: Dict[str, Any]) -> str:
 
     cmd_base = [
         sys.executable, "-X", "utf8", LOCAL_WORKER_PY,
-        "--caller", str(args.get("caller") or "mcp"),
-        "--title", str(args.get("title") or ""),
-        "--reasoning-effort", str(args.get("reasoning_effort") or "none"),
-        "--temperature", "0.1",
-        "--max-tokens", str(int(args.get("max_tokens", 1024))),
-        "--stage", "execute",
+        f"--caller={args.get('caller') or 'mcp'}",
+        f"--title={args.get('title') or ''}",
+        f"--reasoning-effort={args.get('reasoning_effort') or 'none'}",
+        "--temperature=0.1",
+        f"--max-tokens={_opt_int(args.get('max_tokens'), 1024)}",
+        "--stage=execute",
         "--context-files",
     ] + [str(f) for f in files]
     if args.get("open_console", True) is False:
         cmd_base.append("--no-auto-open")
     if args.get("backend"):
-        cmd_base += ["--backend", str(args["backend"])]
+        cmd_base.append(f"--backend={args['backend']}")
 
     inferred_proj = wb.infer_project_name(str(args.get("project") or ""), [str(f) for f in files])
     if inferred_proj:
-        cmd_base += ["--project", inferred_proj]
+        cmd_base.append(f"--project={inferred_proj}")
     if args.get("conversation_id"):
-        cmd_base += ["--conversation-id", str(args["conversation_id"])]
+        cmd_base.append(f"--conversation-id={args['conversation_id']}")
     if args.get("conversation_title"):
-        cmd_base += ["--conversation-title", str(args["conversation_title"])]
+        cmd_base.append(f"--conversation-title={args['conversation_title']}")
 
     t0 = time.monotonic()
     rc, content, stderr_text, metrics = _run_local_worker(cmd_base, question, [])
@@ -703,14 +757,14 @@ def _tool_record_worker_verify(args: Dict[str, Any]) -> str:
 def _tool_local_worker_status(args: Dict[str, Any]) -> str:
     cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
     live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
-    limit = int(args.get("limit", 10))
+    limit = _opt_int(args.get("limit"), 10)
     base_url = str(cfg.get("base_url") or "").rstrip("/")
     api_key = wb.load_api_key(cfg)
     engine = str(cfg.get("engine") or "")
     health = _probe_health(base_url, api_key=api_key, engine=engine) if base_url else None
 
     summary_keys = ("job_id", "caller", "project", "title", "state", "status_badge", "verify", "updated_at")
-    recent = [{k: job.get(k) for k in summary_keys} for job in wb.list_jobs(live_dir, limit)]
+    recent = [] if limit <= 0 else [{k: job.get(k) for k in summary_keys} for job in wb.list_jobs(live_dir, limit)]
     out: Dict[str, Any] = {
         "backend": {k: cfg.get(k) for k in ("id", "display_name", "engine", "base_url", "model_alias")},
         "healthy": health is not None,
@@ -739,11 +793,17 @@ def _tool_manage_worktree(args: Dict[str, Any]) -> str:
     elif action == "list":
         result = wm.list_worktrees(str(args.get("repo_dir") or "."))
     elif action == "diff":
-        result = wm.diff_worktree(str(args.get("worktree_path") or ""), args.get("base_ref") or None)
+        wt_path = str(args.get("worktree_path") or "").strip()
+        if not wt_path:
+            raise ValueError("worktree_path is required")
+        result = wm.diff_worktree(wt_path, args.get("base_ref") or None)
     elif action == "remove":
+        wt_path = str(args.get("worktree_path") or "").strip()
+        if not wt_path:
+            raise ValueError("worktree_path is required")
         result = wm.remove_worktree(
             str(args.get("repo_dir") or "."),
-            str(args.get("worktree_path") or ""),
+            wt_path,
             force=bool(args.get("force", False)),
             delete_branch=bool(args.get("delete_branch", False)),
         )
@@ -896,24 +956,52 @@ def _log(text: str) -> None:
 
 def main() -> int:
     _log(f"[loomc-mcp] v3.0 started pid={os.getpid()}")
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except ValueError as exc:
-            sys.stdout.write(json.dumps(_error(-32700, f"Parse error: {exc}"), ensure_ascii=False) + "\n")
+    write_lock = threading.Lock()
+    active_lock = threading.Lock()
+    active_futures: Set[concurrent.futures.Future] = set()
+
+    def _emit_rpc(payload: dict) -> None:
+        line_out = json.dumps(payload, ensure_ascii=False) + "\n"
+        with write_lock:
+            sys.stdout.write(line_out)
             sys.stdout.flush()
-            continue
+
+    def _dispatch_async(msg: dict) -> None:
         try:
             resp = handle_rpc_message(msg)
         except Exception as exc:
             _log(f"[loomc-mcp] internal error: {exc}")
             resp = _error(-32603, f"Internal error: {exc}", msg.get("id") if isinstance(msg, dict) else None)
         if resp is not None:
-            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+            _emit_rpc(resp)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError as exc:
+                _emit_rpc(_error(-32700, f"Parse error: {exc}"))
+                continue
+
+            if isinstance(msg, dict) and msg.get("method") == "tools/call":
+                fut = pool.submit(_dispatch_async, msg)
+                with active_lock:
+                    active_futures.add(fut)
+                def _cleanup(f: concurrent.futures.Future) -> None:
+                    with active_lock:
+                        active_futures.discard(f)
+                fut.add_done_callback(_cleanup)
+            else:
+                _dispatch_async(msg)
+
+        with active_lock:
+            pending = list(active_futures)
+        if pending:
+            concurrent.futures.wait(pending)
+
     _log("[loomc-mcp] stdin closed, exiting")
     return 0
 

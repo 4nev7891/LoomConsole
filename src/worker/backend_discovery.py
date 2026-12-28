@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -38,6 +39,30 @@ KNOWN_ENDPOINTS: List[Tuple[str, str, str, str]] = [
     ("jan", "Jan Local Server", "jan", "http://127.0.0.1:1337"),
     ("tabby", "TabbyAPI", "tabby", "http://127.0.0.1:5000"),
 ]
+
+
+def _normalize_base_url(raw_url: str) -> str:
+    clean = (raw_url or "").strip().rstrip("/")
+    if clean.endswith("/v1/chat/completions"):
+        clean = clean[: -len("/v1/chat/completions")].rstrip("/")
+    if clean.endswith("/v1"):
+        clean = clean[:-3].rstrip("/")
+    return clean
+
+
+def _validate_http_url(url: str) -> str:
+    clean = _normalize_base_url(url)
+    parsed = urlparse(clean)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"invalid http(s) base_url: {url!r}")
+    return clean
+
+
+def _redact_profile(profile: dict) -> dict:
+    out = dict(profile)
+    if out.get("api_key"):
+        out["api_key"] = "***"
+    return out
 
 
 def _http_get(
@@ -119,7 +144,10 @@ def probe_backend(
         "status_info": None,
         "http_status": None,
     }
-    if not clean_url:
+    clean_url = _normalize_base_url(base_url)
+    parsed = urlparse(clean_url)
+    result["base_url"] = clean_url
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return result
 
     # 1) Standard OpenAI-compatible GET /v1/models
@@ -135,7 +163,7 @@ def probe_backend(
             result["loaded"] = True
 
     # 2) Ollama native /api/tags fallback or enrichment
-    if (engine_hint == "ollama" or ":11434" in clean_url) and (not result["models"]):
+    if (engine_hint == "ollama" or parsed.port == 11434) and (not result["models"]):
         ot_st, ot_body = _http_get(f"{clean_url}/api/tags", api_key=api_key, timeout=timeout)
         if ot_st == 200:
             result["reachable"] = True
@@ -146,8 +174,8 @@ def probe_backend(
                 result["active_model"] = models[0]
                 result["loaded"] = True
 
-    # 3) Basalt rich /v1/status detection
-    if engine_hint == "basalt" or ":8001" in clean_url or result["reachable"]:
+    # 3) Basalt rich /v1/status detection (only when explicitly hinted or port 8001)
+    if engine_hint == "basalt" or parsed.port == 8001:
         bs_st, bs_body = _http_get(f"{clean_url}/v1/status", api_key=api_key, timeout=min(timeout, 0.8))
         if bs_st == 200 and bs_body:
             try:
@@ -205,7 +233,7 @@ def _detect_installed_local(bid: str) -> bool:
     return False
 
 
-def _load_registry(backend_file: str) -> dict:
+def _load_registry(backend_file: str, strict: bool = False) -> dict:
     if backend_file and os.path.isfile(backend_file):
         try:
             with open(backend_file, "r", encoding="utf-8-sig") as fh:
@@ -215,8 +243,11 @@ def _load_registry(backend_file: str) -> dict:
                 if not isinstance(data.get("backends"), dict):
                     data["backends"] = {}
                 return data
+            if strict:
+                raise ValueError(f"invalid backend registry format in {backend_file}")
         except (OSError, ValueError):
-            pass
+            if strict:
+                raise
     return {
         "version": 1,
         "active": "",
@@ -254,10 +285,14 @@ def discover_local_backends(
             "installed": True,
         }
 
-    # Add well-known local endpoints if URL not already covered
-    existing_urls = {v["base_url"].rstrip("/").lower() for v in targets.values() if v.get("base_url")}
+    # Add well-known local endpoints if neither id nor normalized URL is already covered
+    existing_urls = {
+        _normalize_base_url(v["base_url"]).lower()
+        for v in targets.values()
+        if v.get("base_url")
+    }
     for bid, name, engine, url in KNOWN_ENDPOINTS:
-        if url.lower() in existing_urls:
+        if bid in targets or _normalize_base_url(url).lower() in existing_urls:
             continue
         targets[bid] = {
             "id": bid,
@@ -339,26 +374,33 @@ def upsert_backend(
     config_path: str = "",
     activate: bool = False,
 ) -> Dict[str, Any]:
-    reg = _load_registry(backend_file)
-    clean_url = (base_url or "").strip().rstrip("/")
-    if clean_url.endswith("/v1"):
-        clean_url = clean_url[:-3].rstrip("/")
-    subtitle = f"{engine} · {model_alias}" if model_alias and model_alias != "auto" else engine
-    profile: Dict[str, Any] = {
-        "display_name": display_name or bid,
+    reg = _load_registry(backend_file, strict=True)
+    clean_url = _validate_http_url(base_url)
+    existing = reg["backends"].get(bid)
+    profile: Dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
+
+    resolved_engine = engine or profile.get("engine") or "openai"
+    resolved_model = model_alias or profile.get("model_alias") or "auto"
+    subtitle = f"{resolved_engine} · {resolved_model}" if resolved_model != "auto" else resolved_engine
+
+    profile.setdefault("api_key", "")
+    profile.setdefault("api_key_file", "")
+    profile.setdefault("default_max_tokens", 8192)
+    profile.setdefault("default_temperature", 0.3)
+    profile.update({
+        "display_name": display_name or profile.get("display_name") or bid,
         "subtitle": subtitle,
-        "engine": engine or "openai",
+        "engine": resolved_engine,
         "base_url": clean_url,
-        "model_alias": model_alias or "auto",
-        "api_key": api_key or "",
-        "api_key_file": "",
-        "start_cmd": start_cmd or "",
-        "stop_cmd": stop_cmd or "",
-        "config_path": config_path or "",
+        "model_alias": resolved_model,
+        "start_cmd": start_cmd if start_cmd else profile.get("start_cmd", ""),
+        "stop_cmd": stop_cmd if stop_cmd else profile.get("stop_cmd", ""),
+        "config_path": config_path if config_path else profile.get("config_path", ""),
         "supports_reasoning_effort": bool(supports_reasoning_effort),
-        "default_max_tokens": 8192,
-        "default_temperature": 0.3,
-    }
+    })
+    if api_key:
+        profile["api_key"] = api_key
+
     reg["backends"][bid] = profile
     if activate or not reg.get("active"):
         reg["active"] = bid
@@ -424,6 +466,7 @@ def bootstrap_default_backend(
     found = discover_local_backends(cfg_path, timeout=timeout)
     reachable = [b for b in found if b.get("reachable")]
     if reachable:
+        reachable.sort(key=lambda b: (0 if b.get("loaded") else 1, b["display_name"].lower()))
         best = reachable[0]
         res = upsert_backend(
             cfg_path,
@@ -501,14 +544,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             _emit({"ok": True, "probe": probe_backend(args.url, args.api_key, args.engine, args.timeout)})
             return 0
         if args.cmd == "select":
-            _emit(select_backend(cfg_path, args.id, args.model))
+            res = select_backend(cfg_path, args.id, args.model)
+            if isinstance(res.get("profile"), dict):
+                res = dict(res, profile=_redact_profile(res["profile"]))
+            _emit(res)
             return 0
         if args.cmd == "upsert":
-            _emit(upsert_backend(
+            res = upsert_backend(
                 cfg_path, args.id, args.name, args.engine, args.url,
                 args.model, args.api_key, args.reasoning,
                 args.start_cmd, args.stop_cmd, args.config_path, args.activate,
-            ))
+            )
+            if isinstance(res.get("profile"), dict):
+                res = dict(res, profile=_redact_profile(res["profile"]))
+            _emit(res)
             return 0
         if args.cmd == "remove":
             _emit(remove_backend(cfg_path, args.id))
