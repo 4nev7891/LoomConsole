@@ -338,7 +338,7 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
     try:
         tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, path)
+        wb.atomic_replace_with_retry(str(tmp), str(path))
     except BaseException:
         try:
             if tmp.exists():

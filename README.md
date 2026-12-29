@@ -49,6 +49,34 @@
 
 ---
 
+## 📊 v1.0.1 实测指标
+
+> 测试日期：`2026-12-29` · 版本：`v1.0.1` · 系统：`Windows 11 家庭版 中文版 (Build 26100)` · 显卡：`NVIDIA GeForce RTX 5080 Laptop GPU (Driver 616.92)` · 本地后端：`Basalt (qwen4-worker)`
+
+### 二进制体积、原生资源占用与内置工具延迟
+
+| 指标 | 实测值 | 备注 |
+| :--- | :--- | :--- |
+| `LoomC.exe` 体积 | **355.5 KB** (`364,032 B`) | 原生单 EXE（零第三方 DLL） |
+| `LoomCSetup-v1.0.1-win64.exe` | **360.5 KB** (`369,152 B`) | 单文件免管理员安装器（重打包后 360.0 KB） |
+| `LoomC-v1.0.1-win64.zip` | **274.0 KB** (`280,613 B`) | 便携绿色版 ZIP（重打包后 273.9 KB） |
+| 启动内存（T+3s） | Private WS **16.54 MB** / Total WS **63.13 MB** | GDI `49` · USER `121` |
+| 静置稳态（T+60s） | Private WS **19.57 MB** / Total WS **66.63 MB** | GDI `49` · USER `134` |
+| GPU 显存占用 | **0 MiB** | `nvidia-smi` 核验（0 GPU 上下文） |
+| `system_info` 工具耗时 | 冷启动 **1 ms** / 热态 **<1 ms** | 3 次热态均值 `0.0 ms`（输出 211 字符） |
+| `.docx` 解析耗时 | 冷启动 **25.43 ms** / 热态 **0.18 ms** | 纯 .NET OOXML 解析（15 段中英文，提取 1,017 字符） |
+| `.xlsx` 解析耗时 | 冷启动 **3.29 ms** / 热态 **0.26 ms** | 纯 .NET OOXML 解析（30 行 × 5 列，提取 2,443 字符） |
+
+> 内存说明：**Private WorkingSet** 为任务管理器默认口径的进程活动私有工作集；**Total WorkingSet** 包含系统共享 DLL 页（如 .NET Framework / GDI+）。
+
+### 真实 `loomc` MCP 协同省流实测
+
+| 任务 | 本地模型 | 输出规模 | 节省云端输入 / 输出 | KV 缓存命中 | 推理耗时 / 吞吐 | 验收状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 编写 `tests/test_atomic_replace.py`（6 个单测 + 并发压测，无 `max_tokens` 上限 + 300s 超时） | `qwen4-worker` | 186 行 | **7,062** / **3,543** tok | 0 tok（首次冷加载 `worker_bus.py`） | **11.71 s**（首字 1.22 s · **336.3 tok/s**） | ✅ 一次跑通（6/6 OK，0.462 s） |
+
+---
+
 ## 30 秒快速开始
 
 1. **方式 A（推荐 · 单文件图形安装包）**：从 [Releases](../../releases) 下载 **`LoomCSetup-v1.0.1-win64.exe`**，双击直接图形化安装（无需管理员权限、自动创建快捷方式、支持 Windows「应用和功能」卸载）。

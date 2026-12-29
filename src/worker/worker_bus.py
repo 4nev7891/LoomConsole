@@ -286,6 +286,24 @@ def generate_job_id(prefix: str = "J") -> str:
     return f"{prefix}-{now.strftime('%Y%m%d')}-{now.strftime('%H%M%S')}-{rand}"
 
 
+def atomic_replace_with_retry(
+    src: str,
+    dst: str,
+    delays: tuple = _RETRY_DELAYS,
+) -> None:
+    """Replace dst with src, retrying transient Windows NTFS locks (WinError 5/32/33)."""
+    for attempt in range(len(delays) + 1):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            win_err = getattr(exc, "winerror", None)
+            is_transient = isinstance(exc, PermissionError) or win_err in (5, 32, 33)
+            if not is_transient or attempt >= len(delays):
+                raise
+            time.sleep(delays[attempt])
+
+
 def atomic_write_json(path: str, data: Any, do_fsync: bool = True) -> None:
     """Atomically write UTF-8 JSON with retry backoff against Windows NTFS reader locks."""
     path = os.path.abspath(str(path))
@@ -304,20 +322,7 @@ def atomic_write_json(path: str, data: Any, do_fsync: bool = True) -> None:
                 except OSError:
                     pass
 
-        last_err: Optional[OSError] = None
-        for attempt in range(len(_RETRY_DELAYS) + 1):
-            try:
-                os.replace(tmp_path, path)
-                return
-            except OSError as exc:
-                last_err = exc
-                win_err = getattr(exc, "winerror", None)
-                is_transient = isinstance(exc, PermissionError) or win_err in (5, 32, 33)
-                if not is_transient or attempt >= len(_RETRY_DELAYS):
-                    raise
-                time.sleep(_RETRY_DELAYS[attempt])
-        if last_err is not None:
-            raise last_err
+        atomic_replace_with_retry(tmp_path, path)
     except BaseException:
         try:
             if os.path.exists(tmp_path):
@@ -706,6 +711,7 @@ __all__ = [
     "load_backend_config",
     "load_api_key",
     "generate_job_id",
+    "atomic_replace_with_retry",
     "atomic_write_json",
     "infer_project_name",
     "notify_console_dispatch",
