@@ -26,6 +26,37 @@ namespace LoomC
         public bool Ok;
     }
 
+    public class ToolExecutionPolicy
+    {
+        public string PermissionMode;
+        public string WorkspaceRoot;
+        public bool StrictWorkspaceNoShell;
+
+        public ToolExecutionPolicy()
+        {
+            PermissionMode = "workspace";
+            WorkspaceRoot = "";
+            StrictWorkspaceNoShell = false;
+        }
+
+        public bool IsWorkspaceMode
+        {
+            get { return !string.Equals(PermissionMode, "full", StringComparison.OrdinalIgnoreCase); }
+        }
+
+        public static ToolExecutionPolicy FromPrefs(ConsolePrefs prefs)
+        {
+            ToolExecutionPolicy p = new ToolExecutionPolicy();
+            if (prefs != null)
+            {
+                p.PermissionMode = string.Equals(prefs.PermissionMode, "full", StringComparison.OrdinalIgnoreCase) ? "full" : "workspace";
+                p.WorkspaceRoot = prefs.WorkspaceRoot ?? "";
+                p.StrictWorkspaceNoShell = prefs.StrictWorkspaceNoShell;
+            }
+            return p;
+        }
+    }
+
     public static class AgentToolRegistry
     {
         private static readonly HttpClient _httpClient;
@@ -304,7 +335,66 @@ namespace LoomC
             return result;
         }
 
-        public static async Task<ToolCallRecord> ExecuteToolAsync(string id, string name, Dictionary<string, object> args, CancellationToken ct)
+        public static string PrecheckPolicy(string name, Dictionary<string, object> args, ToolExecutionPolicy policy)
+        {
+            if (policy == null) return null;
+            bool wsMode = policy.IsWorkspaceMode;
+
+            if (name == "read_file" || name == "list_dir" || name == "search_files" || name == "write_file" || name == "open_target")
+            {
+                string key = (name == "search_files") ? "root" : (name == "open_target" ? "target" : "path");
+                string rawPath = GetArgString(args, key, "");
+                if (name == "open_target" && (rawPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || rawPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return null;
+                }
+                bool isWrite = (name == "write_file");
+                if (wsMode)
+                {
+                    if (string.IsNullOrEmpty(policy.WorkspaceRoot) || !Directory.Exists(policy.WorkspaceRoot))
+                    {
+                        return PathGuardResult.Deny("工作区模式未绑定有效目录，请先在权限胶囊选择或拖入工作区文件夹").ToAccessDeniedJson();
+                    }
+                    PathGuardResult pr = WorkspacePathGuard.ValidatePath(policy.WorkspaceRoot, rawPath, isWrite);
+                    if (!pr.Allowed) return pr.ToAccessDeniedJson();
+                }
+                else
+                {
+                    PathGuardResult pr = WorkspacePathGuard.ValidateStaticPathOnly(rawPath, isWrite);
+                    if (!pr.Allowed) return pr.ToAccessDeniedJson();
+                }
+            }
+            else if (name == "run_command")
+            {
+                string cmd = GetArgString(args, "command", "");
+                if (wsMode && policy.StrictWorkspaceNoShell)
+                {
+                    return PathGuardResult.Deny("已开启严格工作区模式，禁止执行 run_command").ToAccessDeniedJson();
+                }
+                if (wsMode)
+                {
+                    if (string.IsNullOrEmpty(policy.WorkspaceRoot) || !Directory.Exists(policy.WorkspaceRoot))
+                    {
+                        return PathGuardResult.Deny("工作区模式未绑定有效目录，请先选择或拖入工作区文件夹").ToAccessDeniedJson();
+                    }
+                    CommandCheckResult cc = CommandSafetyGuard.CheckWorkspaceCommand(cmd, policy.WorkspaceRoot);
+                    if (!cc.Allowed) return PathGuardResult.Deny(cc.Reason).ToAccessDeniedJson();
+                }
+                else
+                {
+                    CommandCheckResult cc = CommandSafetyGuard.CheckDisasterDeny(cmd);
+                    if (!cc.Allowed) return PathGuardResult.Deny(cc.Reason).ToAccessDeniedJson();
+                }
+            }
+            return null;
+        }
+
+        public static Task<ToolCallRecord> ExecuteToolAsync(string id, string name, Dictionary<string, object> args, CancellationToken ct)
+        {
+            return ExecuteToolAsync(id, name, args, null, ct);
+        }
+
+        public static async Task<ToolCallRecord> ExecuteToolAsync(string id, string name, Dictionary<string, object> args, ToolExecutionPolicy policy, CancellationToken ct)
         {
             var sw = Stopwatch.StartNew();
             var record = new ToolCallRecord();
@@ -314,35 +404,72 @@ namespace LoomC
 
             try
             {
+                string preDeny = PrecheckPolicy(name, args, policy);
+                if (preDeny != null)
+                {
+                    record.Output = preDeny;
+                    record.Summary = preDeny.Length > 200 ? preDeny.Substring(0, 200) + "..." : preDeny;
+                    record.Ok = false;
+                    sw.Stop();
+                    record.ElapsedMs = sw.ElapsedMilliseconds;
+                    return record;
+                }
+
+                Dictionary<string, object> effArgs = args;
+                if (policy != null && policy.IsWorkspaceMode && !string.IsNullOrEmpty(policy.WorkspaceRoot))
+                {
+                    if (name == "read_file" || name == "list_dir" || name == "search_files" || name == "write_file" || name == "open_target")
+                    {
+                        string key = (name == "search_files") ? "root" : (name == "open_target" ? "target" : "path");
+                        string rawPath = GetArgString(args, key, "");
+                        bool isUrl = (name == "open_target" && (rawPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || rawPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase)));
+                        if (!isUrl)
+                        {
+                            PathGuardResult pr = WorkspacePathGuard.ValidatePath(policy.WorkspaceRoot, rawPath, name == "write_file");
+                            if (!pr.Allowed)
+                            {
+                                record.Output = pr.ToAccessDeniedJson();
+                                record.Summary = record.Output;
+                                record.Ok = false;
+                                sw.Stop();
+                                record.ElapsedMs = sw.ElapsedMilliseconds;
+                                return record;
+                            }
+                            effArgs = new Dictionary<string, object>(args ?? new Dictionary<string, object>());
+                            effArgs[key] = pr.ResolvedPath;
+                        }
+                    }
+                }
+
                 string output;
                 switch (name)
                 {
                     case "web_search":
-                        output = await WebSearchAsync(args, ct).ConfigureAwait(false);
+                        output = await WebSearchAsync(effArgs, ct).ConfigureAwait(false);
                         break;
                     case "web_fetch":
-                        output = await WebFetchAsync(args, ct).ConfigureAwait(false);
+                        output = await WebFetchAsync(effArgs, ct).ConfigureAwait(false);
                         break;
                     case "read_file":
-                        output = ReadFile(args);
+                        output = ReadFile(effArgs);
                         break;
                     case "list_dir":
-                        output = ListDir(args);
+                        output = ListDir(effArgs);
                         break;
                     case "search_files":
-                        output = SearchFiles(args);
+                        output = SearchFiles(effArgs);
                         break;
                     case "system_info":
                         output = GetSystemInfo();
                         break;
                     case "write_file":
-                        output = WriteFile(args);
+                        output = WriteFile(effArgs);
                         break;
                     case "run_command":
-                        output = await RunCommandAsync(args, ct).ConfigureAwait(false);
+                        output = await RunCommandAsync(effArgs, policy, ct).ConfigureAwait(false);
                         break;
                     case "open_target":
-                        output = OpenTarget(args);
+                        output = OpenTarget(effArgs);
                         break;
                     default:
                         output = "未知工具: " + name;
@@ -352,7 +479,7 @@ namespace LoomC
 
                 record.Output = output;
                 record.Summary = output.Length > 200 ? output.Substring(0, 200) + "..." : output;
-                if (record.Output == null || !record.Output.StartsWith("错误"))
+                if (record.Output == null || (!record.Output.StartsWith("错误") && record.Output.IndexOf("ACCESS_DENIED", StringComparison.Ordinal) < 0))
                 {
                     record.Ok = true;
                 }
@@ -724,7 +851,7 @@ namespace LoomC
             }
         }
 
-        private static async Task<string> RunCommandAsync(Dictionary<string, object> args, CancellationToken ct)
+        private static async Task<string> RunCommandAsync(Dictionary<string, object> args, ToolExecutionPolicy policy, CancellationToken ct)
         {
             string command = GetArgString(args, "command", "");
             string cwd = GetArgString(args, "cwd", "");
@@ -737,11 +864,15 @@ namespace LoomC
                 return "错误: command 参数为空";
             }
 
+            if (policy != null && policy.IsWorkspaceMode && !string.IsNullOrEmpty(policy.WorkspaceRoot))
+            {
+                cwd = WorkspacePathGuard.NormalizeWorkspaceRoot(policy.WorkspaceRoot).TrimEnd('\\');
+            }
+
             return await Task.Run(delegate
             {
                 try
                 {
-                    // Force UTF-8 output and suppress CLIXML progress noise
                     string wrappedCmd = "$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + command;
                     string encodedCmd = Convert.ToBase64String(Encoding.Unicode.GetBytes(wrappedCmd));
 
@@ -760,44 +891,18 @@ namespace LoomC
                         psi.WorkingDirectory = cwd;
                     }
 
-                    StringBuilder outSb = new StringBuilder();
-                    StringBuilder errSb = new StringBuilder();
-                    object ioLock = new object();
-
-                    using (var process = new Process())
+                    ManagedProcessResult mpr = ManagedProcessRunner.Run(psi, timeoutSec * 1000, ct, 14000, 6000);
+                    if (mpr.Cancelled)
                     {
-                        process.StartInfo = psi;
-                        process.OutputDataReceived += delegate(object s, DataReceivedEventArgs ev)
-                        {
-                            if (ev.Data != null) lock (ioLock) { if (outSb.Length < 14000) outSb.AppendLine(ev.Data); }
-                        };
-                        process.ErrorDataReceived += delegate(object s, DataReceivedEventArgs ev)
-                        {
-                            if (ev.Data != null) lock (ioLock) { if (errSb.Length < 6000) errSb.AppendLine(ev.Data); }
-                        };
-                        process.Start();
-                        using (ct.Register(delegate { try { if (!process.HasExited) process.Kill(); } catch { } }))
-                        {
-                            try { process.StandardInput.Close(); } catch { }
-                            process.BeginOutputReadLine();
-                            process.BeginErrorReadLine();
-
-                            bool exited = process.WaitForExit(timeoutSec * 1000);
-                            if (ct.IsCancellationRequested)
-                            {
-                                return "错误: 命令已中止";
-                            }
-                            if (!exited)
-                            {
-                                try { if (!process.HasExited) process.Kill(); } catch { }
-                                return "错误: 命令超时 (" + timeoutSec + "秒)";
-                            }
-                            process.WaitForExit();
-                        }
+                        return "错误: 命令已中止（进程树已由 JobObject 回收）";
+                    }
+                    if (mpr.TimedOut)
+                    {
+                        return "错误: 命令超时 (" + timeoutSec + "秒，进程树已由 JobObject 回收)";
                     }
 
-                    string output = outSb.ToString().TrimEnd();
-                    string stderr = errSb.ToString().TrimEnd();
+                    string output = (mpr.Stdout ?? "").TrimEnd();
+                    string stderr = (mpr.Stderr ?? "").TrimEnd();
                     if (!string.IsNullOrEmpty(stderr))
                     {
                         output = string.IsNullOrEmpty(output) ? ("[STDERR]\n" + stderr) : (output + "\n[STDERR]\n" + stderr);
@@ -937,21 +1042,28 @@ namespace LoomC
         private PillButton _btnAllow;
 
         public ToolConfirmDialog(string toolName, string argsDetail)
+            : this(toolName, argsDetail, false)
+        {
+        }
+
+        public ToolConfirmDialog(string toolName, string argsDetail, bool isWorkspaceMode)
         {
             this.Approved = false;
             this.AutoApproveSession = false;
+
+            bool isWorkspaceShell = isWorkspaceMode && string.Equals(toolName, "run_command", StringComparison.OrdinalIgnoreCase);
 
             this.Text = "操作确认";
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.CenterParent;
-            this.ClientSize = new Size(440, 304);
+            this.ClientSize = new Size(440, isWorkspaceShell ? 324 : 304);
             this.BackColor = Palette.CanvasBg;
             this.ShowInTaskbar = false;
 
             var titleLabel = new CleanLabel();
-            titleLabel.Text = "电脑操作权限确认";
+            titleLabel.Text = isWorkspaceShell ? "工作区 Shell 命令确认" : "电脑操作权限确认";
             titleLabel.Font = UiFonts.Heading;
             titleLabel.ForeColor = Palette.Ink;
             titleLabel.Location = new Point(22, 16);
@@ -959,7 +1071,7 @@ namespace LoomC
             this.Controls.Add(titleLabel);
 
             var toolNameLabel = new CleanLabel();
-            toolNameLabel.Text = "工具: " + toolName;
+            toolNameLabel.Text = "工具: " + toolName + (isWorkspaceMode ? "（工作区内模式）" : "（完全权限模式）");
             toolNameLabel.Font = UiFonts.Small;
             toolNameLabel.ForeColor = Palette.Muted;
             toolNameLabel.Location = new Point(22, 44);
@@ -990,23 +1102,42 @@ namespace LoomC
             _autoApproveCheck = new ModernCheckBox();
             _autoApproveCheck.Location = new Point(22, 210);
             _autoApproveCheck.Size = new Size(18, 18);
-            this.Controls.Add(_autoApproveCheck);
 
-            var autoLbl = new CleanLabel();
-            autoLbl.Text = "本会话自动允许操作电脑";
-            autoLbl.Font = UiFonts.Small;
-            autoLbl.ForeColor = Palette.Muted;
-            autoLbl.Cursor = Cursors.Hand;
-            autoLbl.Location = new Point(46, 208);
-            autoLbl.Size = new Size(220, 22);
-            autoLbl.Click += delegate { _autoApproveCheck.Checked = !_autoApproveCheck.Checked; };
-            this.Controls.Add(autoLbl);
+            if (isWorkspaceShell)
+            {
+                var warnLbl = new CleanLabel();
+                warnLbl.Text = "提示：Shell 不受内核级路径隔离，请确认安全（JobObject 托管）";
+                warnLbl.Font = UiFonts.Tiny;
+                warnLbl.ForeColor = Palette.AmberText;
+                warnLbl.Location = new Point(22, 206);
+                warnLbl.Size = new Size(396, 36);
+                this.Controls.Add(warnLbl);
+                _autoApproveCheck.Visible = false;
+            }
+            else if (!isWorkspaceMode)
+            {
+                this.Controls.Add(_autoApproveCheck);
+                var autoLbl = new CleanLabel();
+                autoLbl.Text = "本会话免确认自动执行（仅本次运行有效，重启自动关闭）";
+                autoLbl.Font = UiFonts.Tiny;
+                autoLbl.ForeColor = Palette.Muted;
+                autoLbl.Cursor = Cursors.Hand;
+                autoLbl.Location = new Point(46, 209);
+                autoLbl.Size = new Size(368, 22);
+                autoLbl.Click += delegate { _autoApproveCheck.Checked = !_autoApproveCheck.Checked; };
+                this.Controls.Add(autoLbl);
+            }
+            else
+            {
+                _autoApproveCheck.Visible = false;
+            }
 
+            int btnY = isWorkspaceShell ? 268 : 250;
             _btnReject = new PillButton();
             _btnReject.Text = "拒绝";
             _btnReject.Font = UiFonts.Small;
             _btnReject.Radius = 9;
-            _btnReject.Location = new Point(226, 250);
+            _btnReject.Location = new Point(226, btnY);
             _btnReject.Size = new Size(88, 34);
             _btnReject.FillColor = Palette.FlatSurface;
             _btnReject.HoverColor = Palette.SurfaceHover;
@@ -1020,7 +1151,7 @@ namespace LoomC
             _btnAllow.Text = "允许一次";
             _btnAllow.Font = UiFonts.SmallBold;
             _btnAllow.Radius = 9;
-            _btnAllow.Location = new Point(324, 250);
+            _btnAllow.Location = new Point(324, btnY);
             _btnAllow.Size = new Size(94, 34);
             _btnAllow.FillColor = Palette.Primary;
             _btnAllow.HoverColor = Palette.PrimaryHover;

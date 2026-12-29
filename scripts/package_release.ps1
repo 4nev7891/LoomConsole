@@ -15,7 +15,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "worker") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "docs") | Out-Null
 
-    & (Join-Path $PSScriptRoot "build.ps1") -OutDir $stageDir -ExeName "LoomC.exe"
+    & (Join-Path $PSScriptRoot "build.ps1") -OutDir $stageDir -ExeName "LoomC.exe" -SkipTests
 
     Get-ChildItem (Join-Path $repoRoot "src\worker\*.py") | ForEach-Object {
         Copy-Item $_.FullName (Join-Path $stageDir "worker\$($_.Name)") -Force

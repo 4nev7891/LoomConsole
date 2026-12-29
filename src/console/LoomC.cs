@@ -9,6 +9,7 @@ using System.Drawing;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -719,6 +720,7 @@ namespace LoomC
         private PillButton _btnBackendSwitch;
 
         // Composer toolbar & attachments
+        private PillButton _permPill;
         private AttachmentStripControl _attachStrip;
         private PillButton _btnAttach;
         private IconButton _btnTpl;
@@ -1318,6 +1320,15 @@ namespace LoomC
             _composerHost.Resize += delegate { LayoutComposer(); };
             _sheet.Controls.Add(_composerHost);
 
+            _permPill = new PillButton();
+            _permPill.Font = UiFonts.TinyBold;
+            _permPill.Radius = 11;
+            _permPill.Height = 22;
+            _permPill.AllowDrop = true;
+            _permPill.Click += delegate { ShowPermissionMenu(); };
+            WireFileDrop(_permPill);
+            _composerHost.Controls.Add(_permPill);
+
             _composerCard = new RoundPanel();
             _composerCard.Radius = 14;
             _composerCard.FillColor = Palette.FlatSurface;
@@ -1617,14 +1628,20 @@ namespace LoomC
         {
             if (_composerHost == null || _composerCard == null || _inputBox == null || _sendBtn == null || _lblFootStatus == null) return;
             int stripH = (_attachStrip != null && _attachStrip.Visible) ? _attachStrip.DesiredHeight : 0;
-            int wantHostH = 116 + stripH;
+            int permH = 26;
+            int wantHostH = 116 + permH + stripH;
             if (_composerHost.Height != wantHostH) _composerHost.Height = wantHostH;
 
             int w = _composerHost.ClientSize.Width;
             int cardW = Math.Min(760, Math.Max(420, w - 56));
             int left = Math.Max(24, (w - cardW) / 2);
+            if (_permPill != null)
+            {
+                RefreshPermissionPill();
+                _permPill.Location = new Point(left, 2);
+            }
             int cardH = 96 + stripH;
-            _composerCard.Location = new Point(left, 2);
+            _composerCard.Location = new Point(left, 2 + permH);
             _composerCard.Size = new Size(cardW, cardH);
 
             int inputTop = 12;
@@ -1646,7 +1663,123 @@ namespace LoomC
             if (_btnCtxPlugin != null && _btnCtxPlugin.Visible) { _btnCtxPlugin.Location = new Point(tx, barY); }
 
             _sendBtn.Location = new Point(cardW - _sendBtn.Width - 10, cardH - 38);
-            _lblFootStatus.Location = new Point(left, cardH + 4); _lblFootStatus.Size = new Size(cardW, 15);
+            _lblFootStatus.Location = new Point(left, _composerCard.Bottom + 4); _lblFootStatus.Size = new Size(cardW, 15);
+        }
+
+        private void RefreshPermissionPill()
+        {
+            if (_permPill == null || _prefs == null) return;
+            bool isFull = string.Equals(_prefs.PermissionMode, "full", StringComparison.OrdinalIgnoreCase);
+            string text;
+            if (!isFull)
+            {
+                string ws = (_prefs.WorkspaceRoot ?? "").Trim();
+                string dirName = (!string.IsNullOrEmpty(ws) && Directory.Exists(ws))
+                    ? Path.GetFileName(ws.TrimEnd('\\', '/'))
+                    : "";
+                if (string.IsNullOrEmpty(dirName) && !string.IsNullOrEmpty(ws)) dirName = ws;
+                text = string.IsNullOrEmpty(dirName)
+                    ? "工作区 · 未绑定（点击或拖入目录）"
+                    : ("工作区 · " + dirName + (_prefs.StrictWorkspaceNoShell ? " · 禁Shell" : ""));
+                _permPill.FillColor = Palette.FlatSurface;
+                _permPill.HoverColor = Palette.SurfaceHover;
+                _permPill.BorderColor = Palette.Border;
+                _permPill.TextColor = Palette.InkBody;
+            }
+            else if (_sessionAutoApproveTools)
+            {
+                text = "完全权限 · ● 本会话免确认";
+                _permPill.FillColor = Color.FromArgb(254, 242, 242);
+                _permPill.HoverColor = Color.FromArgb(254, 226, 226);
+                _permPill.BorderColor = Color.FromArgb(239, 68, 68);
+                _permPill.TextColor = Color.FromArgb(185, 28, 28);
+            }
+            else
+            {
+                text = "完全权限 · 需确认";
+                _permPill.FillColor = Palette.FlatSurface;
+                _permPill.HoverColor = Palette.SurfaceHover;
+                _permPill.BorderColor = Palette.BorderStrong;
+                _permPill.TextColor = Palette.Ink;
+            }
+            _permPill.Text = text;
+            int w = Math.Min(420, Math.Max(110, TextRenderer.MeasureText(text, _permPill.Font).Width + 24));
+            _permPill.Size = new Size(w, 22);
+            _permPill.Invalidate();
+        }
+
+        private void BindWorkspaceFolder(string folder)
+        {
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return;
+            try
+            {
+                string norm = WorkspacePathGuard.NormalizeWorkspaceRoot(folder).TrimEnd('\\');
+                _prefs.WorkspaceRoot = norm;
+                _prefs.PermissionMode = "workspace";
+                _sessionAutoApproveTools = false;
+                ConsolePrefs.Save(_prefs);
+                RefreshPermissionPill();
+                if (_lblFootStatus != null) _lblFootStatus.Text = "已绑定工作区：" + norm;
+            }
+            catch (Exception ex)
+            {
+                if (_lblFootStatus != null) _lblFootStatus.Text = "工作区绑定失败：" + ex.Message;
+            }
+        }
+
+        private void ShowPermissionMenu()
+        {
+            if (_permPill == null || _prefs == null) return;
+            ContextMenuStrip menu = new ContextMenuStrip();
+            bool isFull = string.Equals(_prefs.PermissionMode, "full", StringComparison.OrdinalIgnoreCase);
+
+            ToolStripMenuItem miPick = new ToolStripMenuItem("选择工作区目录…");
+            miPick.Click += delegate
+            {
+                using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+                {
+                    fbd.Description = "选择 LoomC 工作区根目录";
+                    if (!string.IsNullOrEmpty(_prefs.WorkspaceRoot) && Directory.Exists(_prefs.WorkspaceRoot))
+                        fbd.SelectedPath = _prefs.WorkspaceRoot;
+                    if (fbd.ShowDialog(this) == DialogResult.OK)
+                        BindWorkspaceFolder(fbd.SelectedPath);
+                }
+            };
+            menu.Items.Add(miPick);
+            menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem miWs = new ToolStripMenuItem((!isFull ? "✓ " : "   ") + "工作区内模式（推荐 · 防路径逃逸）");
+            miWs.Click += delegate
+            {
+                _prefs.PermissionMode = "workspace";
+                _sessionAutoApproveTools = false;
+                ConsolePrefs.Save(_prefs);
+                RefreshPermissionPill();
+            };
+            menu.Items.Add(miWs);
+
+            ToolStripMenuItem miFull = new ToolStripMenuItem((isFull ? "✓ " : "   ") + "完全权限模式（保留灾难命令拦截）");
+            miFull.Click += delegate
+            {
+                _prefs.PermissionMode = "full";
+                ConsolePrefs.Save(_prefs);
+                RefreshPermissionPill();
+            };
+            menu.Items.Add(miFull);
+
+            if (isFull)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem miAuto = new ToolStripMenuItem((_sessionAutoApproveTools ? "✓ " : "   ") + "本会话免确认自动执行（重启自动关闭）");
+                miAuto.Click += delegate
+                {
+                    _sessionAutoApproveTools = !_sessionAutoApproveTools;
+                    RefreshPermissionPill();
+                };
+                menu.Items.Add(miAuto);
+            }
+
+            menu.Show(_permPill, new Point(0, _permPill.Height + 2));
         }
 
         private void WireFileDrop(Control c)
@@ -1670,7 +1803,18 @@ namespace LoomC
                 if (_composerCard != null) { _composerCard.BorderColor = _inputBox.Focused ? Palette.BorderStrong : Palette.Border; _composerCard.Invalidate(); }
                 if (_lblFootStatus != null && _lblFootStatus.Text == "松开以导入文件或图片…") _lblFootStatus.Text = "";
                 string[] files = e.Data != null ? (e.Data.GetData(DataFormats.FileDrop) as string[]) : null;
-                if (files != null) AddAttachmentPaths(files);
+                if (files != null)
+                {
+                    List<string> regularFiles = new List<string>();
+                    for (int fi = 0; fi < files.Length; fi++)
+                    {
+                        if (!string.IsNullOrEmpty(files[fi]) && Directory.Exists(files[fi]))
+                            BindWorkspaceFolder(files[fi]);
+                        else if (!string.IsNullOrEmpty(files[fi]))
+                            regularFiles.Add(files[fi]);
+                    }
+                    if (regularFiles.Count > 0) AddAttachmentPaths(regularFiles);
+                }
             };
         }
 
@@ -2893,25 +3037,42 @@ namespace LoomC
                         _lblFootStatus.Text = "正在执行：" + ptc.Name + "(" + brief + ")";
                         aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
 
-                        bool allowed = true;
-                        if (AgentToolRegistry.NeedsConfirmation(ptc.Name) && !_sessionAutoApproveTools)
-                        {
-                            using (ToolConfirmDialog dlg = new ToolConfirmDialog(ptc.Name, ptc.Args.ToString()))
-                            {
-                                dlg.ShowDialog(this);
-                                allowed = dlg.Approved;
-                                if (dlg.AutoApproveSession) _sessionAutoApproveTools = true;
-                            }
-                        }
-
+                        ToolExecutionPolicy policy = ToolExecutionPolicy.FromPrefs(_prefs);
+                        string preDeny = AgentToolRegistry.PrecheckPolicy(ptc.Name, parsedArgs, policy);
                         ToolCallRecord rec;
-                        if (!allowed)
+                        if (preDeny != null)
                         {
-                            rec = new ToolCallRecord { Id = ptc.Id, Name = ptc.Name, ArgsBrief = brief, Ok = false, Summary = "用户拒绝执行", Output = "Error: User denied permission to execute " + ptc.Name, ElapsedMs = 0 };
+                            rec = new ToolCallRecord { Id = ptc.Id, Name = ptc.Name, ArgsBrief = brief, Ok = false, Summary = "权限边界拦截 (ACCESS_DENIED)", Output = preDeny, ElapsedMs = 0 };
                         }
                         else
                         {
-                            rec = await AgentToolRegistry.ExecuteToolAsync(ptc.Id, ptc.Name, parsedArgs, _cts.Token);
+                            bool allowed = true;
+                            bool mustConfirm = AgentToolRegistry.NeedsConfirmation(ptc.Name) &&
+                                (policy.IsWorkspaceMode
+                                    ? (ptc.Name == "run_command" || ptc.Name == "open_target")
+                                    : !_sessionAutoApproveTools);
+                            if (mustConfirm)
+                            {
+                                using (ToolConfirmDialog dlg = new ToolConfirmDialog(ptc.Name, ptc.Args.ToString(), policy.IsWorkspaceMode))
+                                {
+                                    dlg.ShowDialog(this);
+                                    allowed = dlg.Approved;
+                                    if (!policy.IsWorkspaceMode && dlg.AutoApproveSession)
+                                    {
+                                        _sessionAutoApproveTools = true;
+                                        RefreshPermissionPill();
+                                    }
+                                }
+                            }
+
+                            if (!allowed)
+                            {
+                                rec = new ToolCallRecord { Id = ptc.Id, Name = ptc.Name, ArgsBrief = brief, Ok = false, Summary = "用户拒绝执行", Output = "Error: User denied permission to execute " + ptc.Name, ElapsedMs = 0 };
+                            }
+                            else
+                            {
+                                rec = await AgentToolRegistry.ExecuteToolAsync(ptc.Id, ptc.Name, parsedArgs, policy, _cts.Token);
+                            }
                         }
                         aMsg.ToolCalls.Add(rec);
                         aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
@@ -2997,6 +3158,17 @@ namespace LoomC
 
         [STAThread]
         static void Main(string[] args)
+        {
+            if (McpEntry.ShouldRunMcp(args))
+            {
+                Environment.ExitCode = McpEntry.Run(args);
+                return;
+            }
+            RunGui(args);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RunGui(string[] args)
         {
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
             {

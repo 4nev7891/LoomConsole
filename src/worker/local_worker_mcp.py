@@ -36,6 +36,7 @@ if _HERE not in sys.path:
 
 import backend_discovery as bd
 import worker_bus as wb
+import workspace_guard as wg
 
 LOCAL_WORKER_PY = os.path.join(_HERE, "local_worker.py")
 SERVER_INFO = {"name": "loomc", "version": "3.0.0"}
@@ -100,6 +101,22 @@ def load_worker_timeout_sec(data_dir: Optional[str] = None) -> int:
     except (OSError, ValueError, TypeError):
         pass
     return timeout_sec
+
+
+def load_worker_reasoning_effort(data_dir: Optional[str] = None) -> str:
+    """Return default worker reasoning_effort from console_prefs.json (default 'low')."""
+    prefs_path = wb.default_prefs_path(data_dir)
+    try:
+        if os.path.isfile(prefs_path):
+            with open(prefs_path, "r", encoding="utf-8-sig") as fh:
+                prefs = json.load(fh)
+            if isinstance(prefs, dict):
+                val = str(prefs.get("worker_reasoning_effort") or "").strip().lower()
+                if val in _REASONING_EFFORT:
+                    return val
+    except (OSError, ValueError, TypeError):
+        pass
+    return "low"
 
 
 def load_participation_level(data_dir: Optional[str] = None) -> str:
@@ -200,8 +217,10 @@ def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, st
         subprocess.Popen(
             ["cmd.exe", "/c", start_cmd] if sys.platform == "win32" else ["sh", "-c", start_cmd],
             creationflags=creationflags,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            close_fds=True,
         )
     except OSError as exc:
         return (False, f"start_cmd failed: {exc}")
@@ -437,6 +456,7 @@ def _run_local_worker(
         try:
             proc = subprocess.run(
                 cmd,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -467,11 +487,13 @@ def _build_worker_cmd(args: Dict[str, Any], cfg: dict) -> List[str]:
     eff_max_tokens = int(raw_mt) if (raw_mt is not None and int(raw_mt) > 0) else 0
     eff_timeout = _opt_int(args.get("timeout_sec"), load_worker_timeout_sec())
     eff_timeout = max(30, min(eff_timeout, 3600))
+    raw_effort = str(args.get("reasoning_effort") or "").strip().lower()
+    eff_reasoning = raw_effort if raw_effort in _REASONING_EFFORT else load_worker_reasoning_effort()
     cmd = [
         sys.executable, "-X", "utf8", LOCAL_WORKER_PY,
         f"--caller={args.get('caller') or 'mcp'}",
         f"--title={args.get('title') or ''}",
-        f"--reasoning-effort={args.get('reasoning_effort') or 'low'}",
+        f"--reasoning-effort={eff_reasoning}",
         f"--temperature={_opt_float(args.get('temperature'), 0.3)}",
         f"--max-tokens={eff_max_tokens}",
         f"--timeout={eff_timeout}",
@@ -628,7 +650,16 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
         )
         if safe_to_write:
             if code.strip():
-                target = os.path.abspath(os.path.expanduser(write_to_file))
+                job_ws = wg.infer_job_workspace_root(verify_cwd, write_to_file)
+                allowed_w, resolved_target, guard_err = wg.validate_workspace_path(job_ws, write_to_file, is_write=True)
+                if not allowed_w:
+                    return json.dumps({
+                        "ok": False,
+                        "code": "ACCESS_DENIED",
+                        "job_id": job_id,
+                        "error": guard_err,
+                    }, ensure_ascii=False)
+                target = resolved_target or os.path.abspath(os.path.expanduser(write_to_file))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with open(target, "w", encoding="utf-8") as fh:
                     fh.write(code)
@@ -638,25 +669,27 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                 write_error = "Extracted code block is empty"
 
         if verify_cmd and written_file:
+            cmd_denied, cmd_err = wg.check_disaster_command(verify_cmd)
+            if cmd_denied:
+                return json.dumps({
+                    "ok": False,
+                    "code": "ACCESS_DENIED",
+                    "job_id": job_id,
+                    "error": cmd_err,
+                }, ensure_ascii=False)
             cwd = verify_cwd or os.path.dirname(written_file)
             try:
-                vproc = subprocess.run(
-                    verify_cmd,
-                    shell=True,
-                    cwd=cwd,
-                    capture_output=True,
-                    timeout=120,
-                )
-                if vproc.returncode == 0:
+                vrc, vout, verr, timed_out = wg.run_managed_command(verify_cmd, cwd=cwd, timeout_sec=120)
+                if not timed_out and vrc == 0:
                     passed = True
                     verify_tail = ""
+                elif timed_out:
+                    passed = False
+                    verify_tail = "verify_cmd timed out (120s)"
                 else:
                     passed = False
-                    raw_err = vproc.stderr or vproc.stdout or b""
+                    raw_err = verr or vout or b""
                     verify_tail = _decode_subprocess_bytes(raw_err)[-1200:]
-            except subprocess.TimeoutExpired:
-                passed = False
-                verify_tail = "verify_cmd timed out (120s)"
             except Exception as exc:
                 passed = False
                 verify_tail = f"{type(exc).__name__}: {exc}"
@@ -891,6 +924,7 @@ def _tool_loomc_guide(args: Dict[str, Any]) -> str:
         "worker_limits": {
             "timeout_sec": timeout_sec,
             "max_tokens": "unlimited (context-bounded)",
+            "default_reasoning_effort": load_worker_reasoning_effort(),
         },
         "delegate_to_loomc": pol["delegate_to_loomc"],
         "keep_on_cloud": pol["keep_on_cloud"],

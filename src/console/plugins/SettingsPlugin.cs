@@ -200,26 +200,32 @@ namespace LoomC
             AddSectionLabel("对话与协作", 22, y);
             y += 20;
 
-            RoundPanel sec1 = MakeSectionCard(22, y, 416, 264);
+            RoundPanel sec1 = MakeSectionCard(22, y, 416, 348);
             Controls.Add(sec1);
             AddParticipationRow(sec1, 3, true);
-            AddTimeoutRow(sec1, 49, true);
-            AddSwitchRow(sec1, 91, "工单协议", "", _prefs.WorkerMode, true, delegate(bool v)
+            AddWorkerReasoningRow(sec1, 49, true);
+            AddTimeoutRow(sec1, 91, true);
+            AddSwitchRow(sec1, 133, "严格工作区模式（禁用 run_command）", "工作区内禁止执行 Shell 命令", _prefs.StrictWorkspaceNoShell, true, delegate(bool v)
+            {
+                _prefs.StrictWorkspaceNoShell = v;
+                SaveAndNotify();
+            });
+            AddSwitchRow(sec1, 175, "工单协议", "", _prefs.WorkerMode, true, delegate(bool v)
             {
                 _prefs.WorkerMode = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 133, "先复述计划", "", _prefs.PlanFirst, true, delegate(bool v)
+            AddSwitchRow(sec1, 217, "先复述计划", "", _prefs.PlanFirst, true, delegate(bool v)
             {
                 _prefs.PlanFirst = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 175, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
+            AddSwitchRow(sec1, 259, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
             {
                 _prefs.AutoOpenOnDispatch = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 217, "Enter 直接发送", "Shift+Enter 换行", _prefs.EnterToSend, false, delegate(bool v)
+            AddSwitchRow(sec1, 301, "Enter 直接发送", "Shift+Enter 换行", _prefs.EnterToSend, false, delegate(bool v)
             {
                 _prefs.EnterToSend = v;
                 SaveAndNotify();
@@ -268,7 +274,8 @@ namespace LoomC
 
             SettingsLinkRow rAgent = new SettingsLinkRow();
             rAgent.Title = "Agent 平台接入";
-            rAgent.ValueText = "MCP";
+            string mm = (_prefs != null && !string.IsNullOrEmpty(_prefs.McpMode)) ? _prefs.McpMode : "auto";
+            rAgent.ValueText = mm == "native" ? "MCP · 原生" : (mm == "python" ? "MCP · Python" : "MCP · 自动");
             rAgent.Location = new Point(4, 48);
             rAgent.Size = new Size(408, 42);
             rAgent.ShowDivider = showWeb;
@@ -412,7 +419,7 @@ namespace LoomC
             {
                 _prefs.ParticipationLevel = val;
                 SaveAndNotify();
-                SyncAgentRulesBackground();
+                SyncAgentRulesBackground(val);
             };
             parent.Controls.Add(picker);
 
@@ -421,6 +428,54 @@ namespace LoomC
                 Panel line = new Panel();
                 line.BackColor = Palette.BorderSubtle;
                 line.Location = new Point(16, topY + 45);
+                line.Size = new Size(parent.Width - 32, 1);
+                parent.Controls.Add(line);
+            }
+        }
+
+        private void AddWorkerReasoningRow(RoundPanel parent, int topY, bool divider)
+        {
+            int rowH = 42;
+            CleanLabel t = new CleanLabel();
+            t.Text = "工单默认思考深度";
+            t.Font = UiFonts.SmallBold;
+            t.ForeColor = Palette.Ink;
+            t.Location = new Point(16, topY + 5);
+            t.Size = new Size(210, 17);
+            parent.Controls.Add(t);
+
+            CleanLabel s = new CleanLabel();
+            s.Text = "Agent 未指定思考深度时的默认值";
+            s.Font = UiFonts.Tiny;
+            s.ForeColor = Palette.Muted;
+            s.Location = new Point(16, topY + 22);
+            s.Size = new Size(245, 15);
+            parent.Controls.Add(s);
+
+            string[] vals = new string[] { "none", "low", "medium", "high", "xhigh" };
+            string[] labels = new string[] { "关闭 (none)", "低 (推荐)", "中 (medium)", "高 (high)", "极高 (xhigh)" };
+            string cur = (_prefs.WorkerReasoningEffort ?? "low").Trim().ToLowerInvariant();
+            int selIdx = 1;
+            for (int i = 0; i < vals.Length; i++) if (vals[i] == cur) { selIdx = i; break; }
+
+            ModernDropdown dd = new ModernDropdown();
+            dd.Font = UiFonts.Tiny;
+            dd.Size = new Size(124, 26);
+            dd.Location = new Point(parent.Width - dd.Width - 16, topY + (rowH - 26) / 2);
+            dd.SetItems(labels, selIdx);
+            dd.SelectedIndexChanged += delegate
+            {
+                int idx = Math.Max(0, Math.Min(vals.Length - 1, dd.SelectedIndex));
+                _prefs.WorkerReasoningEffort = vals[idx];
+                SaveAndNotify();
+            };
+            parent.Controls.Add(dd);
+
+            if (divider)
+            {
+                Panel line = new Panel();
+                line.BackColor = Palette.BorderSubtle;
+                line.Location = new Point(16, topY + rowH - 1);
                 line.Size = new Size(parent.Width - 32, 1);
                 parent.Controls.Add(line);
             }
@@ -473,21 +528,13 @@ namespace LoomC
             }
         }
 
-        private static void SyncAgentRulesBackground()
+        private static void SyncAgentRulesBackground(string level)
         {
             Task.Run(delegate
             {
                 try
                 {
-                    string pyExe, pyPrefix;
-                    AppPaths.ResolvePythonCommand(out pyExe, out pyPrefix);
-                    string script = Path.Combine(AppPaths.WorkerDir, "agent_connector.py");
-                    if (!File.Exists(script)) return;
-                    ProcessStartInfo psi = new ProcessStartInfo(pyExe, pyPrefix + " \"" + script + "\" sync-rules");
-                    psi.CreateNoWindow = true;
-                    psi.UseShellExecute = false;
-                    psi.WindowStyle = ProcessWindowStyle.Hidden;
-                    using (Process p = Process.Start(psi)) { if (p != null) p.WaitForExit(8000); }
+                    AgentConfigWriter.SyncAllConnectedRules(null, AppPaths.PrefsPath, level);
                 }
                 catch { }
             });

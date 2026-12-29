@@ -27,6 +27,11 @@ namespace LoomC
         public bool ComputerUseEnabled;
         public string ParticipationLevel;
         public int WorkerTimeoutSec;
+        public string WorkerReasoningEffort;
+        public string McpMode;
+        public string PermissionMode;
+        public string WorkspaceRoot;
+        public bool StrictWorkspaceNoShell;
 
         public ConsolePrefs()
         {
@@ -42,6 +47,11 @@ namespace LoomC
             ComputerUseEnabled = false;
             ParticipationLevel = "balanced";
             WorkerTimeoutSec = 300;
+            WorkerReasoningEffort = "low";
+            McpMode = "auto";
+            PermissionMode = "workspace";
+            WorkspaceRoot = "";
+            StrictWorkspaceNoShell = false;
         }
 
         private static JavaScriptSerializer MakeJson()
@@ -94,6 +104,27 @@ namespace LoomC
                     }
                     catch { }
                 }
+                if (d.ContainsKey("worker_reasoning_effort") && d["worker_reasoning_effort"] != null)
+                {
+                    string re = d["worker_reasoning_effort"].ToString().Trim().ToLowerInvariant();
+                    if (re == "none" || re == "low" || re == "medium" || re == "high" || re == "xhigh")
+                        p.WorkerReasoningEffort = re;
+                }
+                if (d.ContainsKey("mcp_mode") && d["mcp_mode"] != null)
+                {
+                    string mm = d["mcp_mode"].ToString().Trim().ToLowerInvariant();
+                    if (mm == "auto" || mm == "native" || mm == "python") p.McpMode = mm;
+                }
+                if (d.ContainsKey("permission_mode") && d["permission_mode"] != null)
+                {
+                    string pm = d["permission_mode"].ToString().Trim().ToLowerInvariant();
+                    if (pm == "workspace" || pm == "full") p.PermissionMode = pm;
+                }
+                if (d.ContainsKey("workspace_root") && d["workspace_root"] != null)
+                {
+                    p.WorkspaceRoot = d["workspace_root"].ToString().Trim();
+                }
+                p.StrictWorkspaceNoShell = GetBool(d, "strict_workspace_no_shell", false);
 
                 if (d.ContainsKey("reasoning_effort_index") && d["reasoning_effort_index"] != null)
                 {
@@ -136,6 +167,13 @@ namespace LoomC
                 d["computer_use_enabled"] = p.ComputerUseEnabled;
                 d["participation_level"] = string.IsNullOrEmpty(p.ParticipationLevel) ? "balanced" : p.ParticipationLevel;
                 d["worker_timeout_sec"] = (p.WorkerTimeoutSec >= 30 && p.WorkerTimeoutSec <= 3600) ? p.WorkerTimeoutSec : 300;
+                string wr = (p.WorkerReasoningEffort ?? "low").Trim().ToLowerInvariant();
+                if (wr != "none" && wr != "low" && wr != "medium" && wr != "high" && wr != "xhigh") wr = "low";
+                d["worker_reasoning_effort"] = wr;
+                d["mcp_mode"] = (p.McpMode == "native" || p.McpMode == "python") ? p.McpMode : "auto";
+                d["permission_mode"] = (p.PermissionMode == "full") ? "full" : "workspace";
+                d["workspace_root"] = p.WorkspaceRoot ?? "";
+                d["strict_workspace_no_shell"] = p.StrictWorkspaceNoShell;
                 if (!d.ContainsKey("custom_agents")) d["custom_agents"] = new object[0];
                 AppPaths.AtomicWriteText(prefsPath, js.Serialize(d));
             }
@@ -516,21 +554,27 @@ namespace LoomC
 
     class AgentConnectDialog : Form
     {
-        private JavaScriptSerializer _json;
+        private static readonly string[] McpModeValues = new string[] { "auto", "native", "python" };
+        private static readonly string[] McpModeLabels = new string[] { "自动检测 (推荐)", "内置原生 (--mcp)", "Python 脚本" };
+
         private AgentListControl _agentList;
         private List<DetectedAgent> _agents = new List<DetectedAgent>();
         private CleanLabel _lblStatus;
+        private CleanLabel _lblModeHint;
+        private ModernDropdown _ddMcpMode;
         private RoundedTextBox _txtName;
         private RoundedTextBox _txtPath;
         private ModernDropdown _ddFmt;
+        private ConsolePrefs _prefs;
+        private McpLaunchSpec _launchSpec;
 
         public AgentConnectDialog(bool isFirstRun)
         {
-            _json = new JavaScriptSerializer();
-            _json.MaxJsonLength = 8 * 1024 * 1024;
+            _prefs = ConsolePrefs.Load();
+            _launchSpec = AgentConfigWriter.ResolveLaunchSpec(_prefs.McpMode, null, null, null);
 
             Text = isFirstRun ? "Agent 接入向导" : "Agent 平台接入";
-            ClientSize = new Size(576, 538);
+            ClientSize = new Size(576, 586);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -544,23 +588,72 @@ namespace LoomC
             };
 
             CleanLabel sub = new CleanLabel();
-            sub.Text = "标准 MCP 配置 · 修改前自动备份 .bak · 连接后自动注入协作规范";
+            sub.Text = "标准 MCP 配置 · 修改前自动备份 .bak · 零 Python 原生可用";
             sub.Font = UiFonts.Tiny;
             sub.ForeColor = Palette.Muted;
             sub.Location = new Point(24, 14);
-            sub.Size = new Size(520, 18);
+            sub.Size = new Size(528, 18);
             Controls.Add(sub);
 
+            // Compact MCP Mode Card (自动检测 / 内置原生 / Python + 一键重新检测)
+            RoundPanel modeCard = new RoundPanel();
+            modeCard.Radius = 10;
+            modeCard.FillColor = Palette.FlatSurface;
+            modeCard.BorderColor = Palette.Border;
+            modeCard.Location = new Point(24, 38);
+            modeCard.Size = new Size(528, 42);
+            Controls.Add(modeCard);
+
+            CleanLabel lMode = new CleanLabel();
+            lMode.Text = "MCP 模式";
+            lMode.Font = UiFonts.SmallBold;
+            lMode.ForeColor = Palette.Ink;
+            lMode.Location = new Point(12, 11);
+            lMode.Size = new Size(68, 20);
+            modeCard.Controls.Add(lMode);
+
+            int initModeIdx = 0;
+            for (int mi = 0; mi < McpModeValues.Length; mi++)
+            {
+                if (McpModeValues[mi] == _prefs.McpMode) { initModeIdx = mi; break; }
+            }
+            _ddMcpMode = new ModernDropdown();
+            _ddMcpMode.Location = new Point(82, 6);
+            _ddMcpMode.Size = new Size(148, 30);
+            _ddMcpMode.SetItems(McpModeLabels, initModeIdx);
+            _ddMcpMode.SelectedIndexChanged += delegate { OnMcpModeChanged(false); };
+            modeCard.Controls.Add(_ddMcpMode);
+
+            _lblModeHint = new CleanLabel();
+            _lblModeHint.Font = UiFonts.Tiny;
+            _lblModeHint.ForeColor = Palette.Muted;
+            _lblModeHint.Location = new Point(238, 12);
+            _lblModeHint.Size = new Size(192, 18);
+            modeCard.Controls.Add(_lblModeHint);
+
+            PillButton btnRedetect = new PillButton();
+            btnRedetect.Text = "重新检测";
+            btnRedetect.Font = UiFonts.TinyBold;
+            btnRedetect.Radius = 8;
+            btnRedetect.FillColor = Palette.CardBg;
+            btnRedetect.HoverColor = Palette.SurfaceHover;
+            btnRedetect.BorderColor = Palette.BorderStrong;
+            btnRedetect.TextColor = Palette.Ink;
+            btnRedetect.Location = new Point(436, 7);
+            btnRedetect.Size = new Size(80, 28);
+            btnRedetect.Click += delegate { OnMcpModeChanged(true); };
+            modeCard.Controls.Add(btnRedetect);
+
             _agentList = new AgentListControl();
-            _agentList.Location = new Point(24, 38);
-            _agentList.Size = new Size(528, 286);
+            _agentList.Location = new Point(24, 88);
+            _agentList.Size = new Size(528, 284);
             Controls.Add(_agentList);
 
             RoundPanel custCard = new RoundPanel();
             custCard.Radius = 12;
             custCard.FillColor = Palette.FlatSurface;
             custCard.BorderColor = Palette.Border;
-            custCard.Location = new Point(24, 336);
+            custCard.Location = new Point(24, 384);
             custCard.Size = new Size(528, 108);
             Controls.Add(custCard);
 
@@ -628,15 +721,15 @@ namespace LoomC
 
             _lblStatus = new CleanLabel();
             _lblStatus.Text = ""; _lblStatus.Font = UiFonts.Tiny; _lblStatus.ForeColor = Palette.Muted;
-            _lblStatus.Location = new Point(24, 450); _lblStatus.Size = new Size(528, 20);
+            _lblStatus.Location = new Point(24, 498); _lblStatus.Size = new Size(528, 20);
             Controls.Add(_lblStatus);
 
             Panel footLine = new Panel();
             footLine.BackColor = Palette.BorderSubtle;
-            footLine.Location = new Point(24, 474); footLine.Size = new Size(528, 1);
+            footLine.Location = new Point(24, 522); footLine.Size = new Size(528, 1);
             Controls.Add(footLine);
 
-            int by = 486;
+            int by = 534;
             PillButton btnCopyPrompt = new PillButton();
             btnCopyPrompt.Text = "复制提示词"; btnCopyPrompt.Font = UiFonts.Small; btnCopyPrompt.Radius = 9;
             btnCopyPrompt.Location = new Point(24, by); btnCopyPrompt.Size = new Size(92, 33);
@@ -662,23 +755,16 @@ namespace LoomC
             Controls.Add(btnClose);
 
             PillButton btnApply = new PillButton();
-            btnApply.Text = AppPaths.IsPythonAvailable() ? "应用" : "安装 Python";
+            btnApply.Text = "应用";
             btnApply.Font = UiFonts.SmallBold; btnApply.Radius = 9;
             btnApply.FillColor = Palette.Primary; btnApply.HoverColor = Palette.PrimaryHover;
             btnApply.PressColor = Palette.PrimaryPress; btnApply.BorderColor = Color.Transparent;
             btnApply.TextColor = Color.White;
             btnApply.Location = new Point(460, by); btnApply.Size = new Size(92, 33);
-            btnApply.Click += delegate
-            {
-                if (!AppPaths.IsPythonAvailable())
-                {
-                    try { Process.Start(new ProcessStartInfo("https://www.python.org/downloads/") { UseShellExecute = true }); } catch { }
-                    return;
-                }
-                ApplySelected();
-            };
+            btnApply.Click += delegate { ApplySelected(); };
             Controls.Add(btnApply);
 
+            RefreshModeHint();
             ReloadAgents();
         }
 
@@ -688,65 +774,49 @@ namespace LoomC
             Native.ApplyDwmCaption(Handle, Palette.CanvasBg, Palette.Ink, Palette.Border);
         }
 
-        private string RunConnector(string args)
+        private void RefreshModeHint()
         {
-            if (!AppPaths.IsPythonAvailable()) return "{\"ok\":false,\"no_python\":true,\"error\":\"未检测到 Python 3.10+\"}";
-            string pyExe, pyPrefix;
-            AppPaths.ResolvePythonCommand(out pyExe, out pyPrefix);
-            string script = Path.Combine(AppPaths.WorkerDir, "agent_connector.py");
-            if (!File.Exists(script)) return "{\"ok\":false,\"error\":\"agent_connector.py not found\"}";
-            ProcessStartInfo psi = new ProcessStartInfo(pyExe, pyPrefix + " \"" + script + "\" " + args);
-            psi.RedirectStandardOutput = true;
-            psi.RedirectStandardError = true;
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.StandardOutputEncoding = Encoding.UTF8;
-            psi.StandardErrorEncoding = Encoding.UTF8;
-            using (Process p = Process.Start(psi))
-            {
-                string outTxt = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(15000);
-                return outTxt;
-            }
+            if (_launchSpec == null)
+                _launchSpec = AgentConfigWriter.ResolveLaunchSpec(_prefs.McpMode, null, null, null);
+            _lblModeHint.Text = "生效：" + (_launchSpec != null ? _launchSpec.DisplayLabel : "内置原生 (--mcp)");
+        }
+
+        private void OnMcpModeChanged(bool redetectClicked)
+        {
+            int idx = _ddMcpMode.SelectedIndex;
+            if (idx < 0 || idx >= McpModeValues.Length) idx = 0;
+            _prefs.McpMode = McpModeValues[idx];
+            ConsolePrefs.Save(_prefs);
+            _launchSpec = AgentConfigWriter.ResolveLaunchSpec(_prefs.McpMode, null, null, null);
+            RefreshModeHint();
+            int updated = AgentConfigWriter.ReconfigureConnectedAgents(_prefs.McpMode, null, AppPaths.PrefsPath);
+            ReloadAgents();
+            _lblStatus.ForeColor = Palette.Ink;
+            string prefix = redetectClicked ? "已完成重新检测" : "已切换模式";
+            _lblStatus.Text = updated > 0
+                ? string.Format("{0}：{1}（已同步更新 {2} 个已接入平台配置）", prefix, _launchSpec.DisplayLabel, updated)
+                : string.Format("{0}：{1}", prefix, _launchSpec.DisplayLabel);
         }
 
         private void ReloadAgents()
         {
             _agents.Clear();
-            if (!AppPaths.IsPythonAvailable())
-            {
-                _agentList.SetAgents(_agents);
-                _lblStatus.ForeColor = Palette.AmberText;
-                _lblStatus.Text = "未检测到 Python 3.10+（本地对话/识图/工具不受影响；点「安装 Python」可启用 MCP）";
-                return;
-            }
             try
             {
-                string raw = RunConnector("scan");
-                object parsed = _json.DeserializeObject(raw);
-                IList arr = parsed as IList;
-                if (arr == null && parsed is Dictionary<string, object>)
+                List<AgentConfigInfo> scanned = AgentConfigWriter.ScanAgents(null, AppPaths.PrefsPath);
+                for (int i = 0; i < scanned.Count; i++)
                 {
-                    Dictionary<string, object> pd = (Dictionary<string, object>)parsed;
-                    if (pd.ContainsKey("agents")) arr = pd["agents"] as IList;
-                }
-                if (arr != null)
-                {
-                    foreach (object item in arr)
-                    {
-                        Dictionary<string, object> d = item as Dictionary<string, object>;
-                        if (d == null) continue;
-                        DetectedAgent a = new DetectedAgent();
-                        a.Id = d.ContainsKey("id") && d["id"] != null ? d["id"].ToString() : "";
-                        a.Name = d.ContainsKey("name") && d["name"] != null ? d["name"].ToString() : a.Id;
-                        a.Format = d.ContainsKey("format") && d["format"] != null ? d["format"].ToString() : "json";
-                        a.ConfigPath = d.ContainsKey("config_path") && d["config_path"] != null ? d["config_path"].ToString() : "";
-                        a.DisplayPath = d.ContainsKey("display_path") && d["display_path"] != null ? d["display_path"].ToString() : a.ConfigPath;
-                        a.Installed = d.ContainsKey("installed") && d["installed"] is bool && (bool)d["installed"];
-                        a.Connected = d.ContainsKey("connected") && d["connected"] is bool && (bool)d["connected"];
-                        a.IsCustom = d.ContainsKey("is_custom") && d["is_custom"] is bool && (bool)d["is_custom"];
-                        _agents.Add(a);
-                    }
+                    AgentConfigInfo s = scanned[i];
+                    DetectedAgent a = new DetectedAgent();
+                    a.Id = s.Id ?? "";
+                    a.Name = string.IsNullOrEmpty(s.Name) ? a.Id : s.Name;
+                    a.Format = string.IsNullOrEmpty(s.Format) ? "json" : s.Format;
+                    a.ConfigPath = s.ConfigPath ?? "";
+                    a.DisplayPath = string.IsNullOrEmpty(s.DisplayPath) ? a.ConfigPath : s.DisplayPath;
+                    a.Installed = s.Installed;
+                    a.Connected = s.Connected;
+                    a.IsCustom = s.IsCustom;
+                    _agents.Add(a);
                 }
             }
             catch (Exception ex)
@@ -766,6 +836,8 @@ namespace LoomC
 
         private void ApplySelected()
         {
+            _launchSpec = AgentConfigWriter.ResolveLaunchSpec(_prefs.McpMode, null, null, null);
+            RefreshModeHint();
             int okCnt = 0;
             List<Tuple<DetectedAgent, bool>> states = _agentList.GetCheckedStates();
             foreach (Tuple<DetectedAgent, bool> st in states)
@@ -773,13 +845,30 @@ namespace LoomC
                 DetectedAgent a = st.Item1;
                 bool isChecked = st.Item2;
                 if (a == null) continue;
-                if (isChecked && !a.Connected) { RunConnector("install --id \"" + a.Id + "\""); okCnt++; }
-                else if (!isChecked && a.Connected) { RunConnector("uninstall --id \"" + a.Id + "\""); }
+                if (isChecked && !a.Connected)
+                {
+                    ConfigOpResult r = AgentConfigWriter.InstallAgent(a.ConfigPath, a.Format, _launchSpec);
+                    if (r.Ok)
+                    {
+                        if (!a.IsCustom)
+                            AgentConfigWriter.InstallAgentRule(a.Id, null, _prefs.ParticipationLevel, AppPaths.PrefsPath);
+                        okCnt++;
+                    }
+                }
+                else if (!isChecked && a.Connected)
+                {
+                    ConfigOpResult r = AgentConfigWriter.UninstallAgent(a.ConfigPath, a.Format);
+                    if (r.Ok)
+                    {
+                        if (!a.IsCustom) AgentConfigWriter.UninstallAgentRule(a.Id, null);
+                        else AgentConfigWriter.RemoveCustomAgent(a.Id, AppPaths.PrefsPath);
+                    }
+                }
             }
             ReloadAgents();
             _lblStatus.ForeColor = Palette.Ink;
             _lblStatus.Text = okCnt > 0
-                ? string.Format("已接入 {0} 个平台（含一键调用规则），重启对应 Agent 后直接说「调用 LoomC」即可", okCnt)
+                ? string.Format("已接入 {0} 个平台（{1}），重启对应 Agent 后直接说「调用 LoomC」即可", okCnt, _launchSpec.DisplayLabel)
                 : "状态已同步";
         }
 
@@ -794,31 +883,36 @@ namespace LoomC
                 _lblStatus.Text = "请填写名称和配置文件路径";
                 return;
             }
-            string addOut = RunConnector(string.Format("add-custom --name \"{0}\" --path \"{1}\" --format {2}",
-                name.Replace("\"", ""), path.Replace("\"", ""), fmt));
             try
             {
-                Dictionary<string, object> d = _json.Deserialize<Dictionary<string, object>>(addOut);
-                if (d != null && d.ContainsKey("agent") && d["agent"] is Dictionary<string, object>)
+                _launchSpec = AgentConfigWriter.ResolveLaunchSpec(_prefs.McpMode, null, null, null);
+                AgentConfigInfo ag = AgentConfigWriter.AddCustomAgent(name, path, fmt, AppPaths.PrefsPath);
+                ConfigOpResult r = AgentConfigWriter.InstallAgent(ag.ConfigPath, ag.Format, _launchSpec);
+                _txtName.Text = ""; _txtPath.Text = "";
+                ReloadAgents();
+                if (r.Ok)
                 {
-                    Dictionary<string, object> ag = (Dictionary<string, object>)d["agent"];
-                    if (ag.ContainsKey("id")) RunConnector("install --id \"" + ag["id"].ToString() + "\"");
+                    _lblStatus.ForeColor = Palette.Ink;
+                    _lblStatus.Text = "已添加并写入配置：" + name + "（" + _launchSpec.DisplayLabel + "）";
+                }
+                else
+                {
+                    _lblStatus.ForeColor = Palette.RedText;
+                    _lblStatus.Text = "写入失败：" + r.Error;
                 }
             }
-            catch { }
-            _txtName.Text = ""; _txtPath.Text = "";
-            ReloadAgents();
-            _lblStatus.ForeColor = Palette.Ink;
-            _lblStatus.Text = "已添加并写入配置：" + name;
+            catch (Exception ex)
+            {
+                _lblStatus.ForeColor = Palette.RedText;
+                _lblStatus.Text = "添加失败：" + ex.Message;
+            }
         }
 
         private void CopyGuidePrompt()
         {
             try
             {
-                string raw = RunConnector("prompt");
-                Dictionary<string, object> d = _json.Deserialize<Dictionary<string, object>>(raw);
-                string txt = (d != null && d.ContainsKey("prompt") && d["prompt"] != null) ? d["prompt"].ToString() : "";
+                string txt = AgentConfigWriter.AgentGuidePrompt;
                 if (!string.IsNullOrEmpty(txt))
                 {
                     Clipboard.SetText(txt);
@@ -837,12 +931,11 @@ namespace LoomC
         {
             try
             {
-                string raw = RunConnector("snippet --format " + fmt);
-                Dictionary<string, object> d = _json.Deserialize<Dictionary<string, object>>(raw);
-                string txt = (d != null && d.ContainsKey("snippet") && d["snippet"] != null) ? d["snippet"].ToString() : raw;
+                _launchSpec = AgentConfigWriter.ResolveLaunchSpec(_prefs.McpMode, null, null, null);
+                string txt = AgentConfigWriter.BuildSnippet(fmt, _launchSpec);
                 Clipboard.SetText(txt);
                 _lblStatus.ForeColor = Palette.Ink;
-                _lblStatus.Text = "已复制 " + fmt.ToUpperInvariant() + " 配置";
+                _lblStatus.Text = "已复制 " + fmt.ToUpperInvariant() + " 配置（" + _launchSpec.DisplayLabel + "）";
             }
             catch (Exception ex)
             {
