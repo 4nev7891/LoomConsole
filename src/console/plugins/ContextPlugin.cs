@@ -222,11 +222,12 @@ namespace LoomC
             g.Clear(Gfx.ResolveParentBg(this, Palette.CanvasBg));
 
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            Color fill = _selected ? Palette.FlatSurface : AnimClock.LerpColor(Palette.CardBg, Palette.FlatSurface, _hoverT);
+            Color fill = _selected ? Palette.CardBg : AnimClock.LerpColor(Palette.FlatSurface, Palette.SurfaceHover, _hoverT);
             Color bc = _selected ? Palette.BorderFocus : AnimClock.LerpColor(Palette.Border, Palette.BorderStrong, _hoverT);
             using (GraphicsPath p = Gfx.RoundRect(r, 11f))
             {
                 using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+                if (_selected) Gfx.DrawTopSpecular(g, r, 11f);
                 using (Pen pen = new Pen(bc, _selected ? 1.4f : 1f)) g.DrawPath(pen, p);
             }
 
@@ -316,6 +317,7 @@ namespace LoomC
             advCard.Radius = 12;
             advCard.FillColor = Palette.FlatSurface;
             advCard.BorderColor = Palette.Border;
+            advCard.TopHighlight = true;
             advCard.Location = new Point(24, y + 6);
             advCard.Size = new Size(468, 102);
             Controls.Add(advCard);
@@ -374,7 +376,7 @@ namespace LoomC
 
             // Minimal estimate strip
             _lblForecast = new CleanLabel();
-            _lblForecast.Font = UiFonts.Small;
+            _lblForecast.Font = UiFonts.MonoSmall;
             _lblForecast.ForeColor = Palette.Muted;
             _lblForecast.Location = new Point(26, advCard.Bottom + 12);
             _lblForecast.Size = new Size(464, 20);
@@ -436,7 +438,7 @@ namespace LoomC
             btnApply.HoverColor = Palette.PrimaryHover;
             btnApply.PressColor = Palette.PrimaryPress;
             btnApply.BorderColor = Color.Transparent;
-            btnApply.TextColor = Color.White;
+            btnApply.TextColor = Palette.OnPrimary;
             btnApply.Location = new Point(380, btnY);
             btnApply.Size = new Size(112, 33);
             btnApply.Click += delegate

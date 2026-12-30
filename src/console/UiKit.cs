@@ -96,6 +96,22 @@ namespace LoomC
         public const int HTBOTTOMLEFT = 16;
         public const int HTBOTTOMRIGHT = 17;
 
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        public static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
+
+        [DllImport("uxtheme.dll", EntryPoint = "#135", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern int SetPreferredAppMode(int preferredAppMode);
+
+        [DllImport("uxtheme.dll", EntryPoint = "#133", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool AllowDarkModeForWindow(IntPtr hWnd, bool allow);
+
+        public static void ApplyAppDarkMode(bool dark)
+        {
+            try { SetPreferredAppMode(dark ? 2 : 3); } // 2 = ForceDark, 3 = ForceLight
+            catch { }
+        }
+
+        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWA_BORDER_COLOR = 34;
         public const int DWMWA_CAPTION_COLOR = 35;
@@ -109,10 +125,33 @@ namespace LoomC
             return (c.B << 16) | (c.G << 8) | c.R;
         }
 
+        public static void ApplyDwmDarkMode(IntPtr handle, bool dark)
+        {
+            if (handle == IntPtr.Zero) return;
+            try
+            {
+                int val = dark ? 1 : 0;
+                DwmSetWindowAttribute(handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref val, sizeof(int));
+            }
+            catch { }
+        }
+
+        public static void ApplyScrollTheme(Control c)
+        {
+            if (c == null || !c.IsHandleCreated) return;
+            try
+            {
+                AllowDarkModeForWindow(c.Handle, Palette.IsDark);
+                SetWindowTheme(c.Handle, Palette.IsDark ? "DarkMode_Explorer" : "Explorer", null);
+            }
+            catch { }
+        }
+
         public static bool TryApplyRoundedWindow(IntPtr handle, bool smallRadius)
         {
             try
             {
+                ApplyDwmDarkMode(handle, Palette.IsDark);
                 int pref = smallRadius ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
                 int hr = DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
                 int brd = ToColorRef(Palette.Border);
@@ -126,6 +165,7 @@ namespace LoomC
         {
             try
             {
+                ApplyDwmDarkMode(handle, Palette.IsDark);
                 int cap = ToColorRef(captionBg);
                 int txt = ToColorRef(textColor);
                 int brd = ToColorRef(borderColor);
@@ -142,6 +182,7 @@ namespace LoomC
         {
             try
             {
+                ApplyDwmDarkMode(handle, Palette.IsDark);
                 MARGINS m = new MARGINS { Left = 0, Right = 0, Top = 1, Bottom = 0 };
                 DwmExtendFrameIntoClientArea(handle, ref m);
                 int pref = DWMWCP_ROUND;
@@ -155,54 +196,188 @@ namespace LoomC
 
     static class Palette
     {
-        // Unified outer shell (#F4F4F5 wraps top, sidebar, right & bottom margins seamlessly)
-        public static readonly Color ShellBg       = Color.FromArgb(244, 244, 245); // #F4F4F5
-        public static readonly Color ShellHover    = Color.FromArgb(232, 232, 236); // #E8E8EC
-        public static readonly Color ShellActive   = Color.FromArgb(224, 224, 229); // #E0E0E5
-        public static readonly Color SidebarBg     = ShellBg;
+        public static bool IsDark { get; private set; }
 
-        public static readonly Color CanvasBg      = Color.FromArgb(255, 255, 255); // #FFFFFF
-        public static readonly Color CardBg        = Color.FromArgb(255, 255, 255); // #FFFFFF
-        public static readonly Color FlatSurface   = Color.FromArgb(248, 248, 250); // #F8F8FA
-        public static readonly Color RowHover      = Color.FromArgb(247, 247, 248); // #F7F7F8
-        public static readonly Color Surface       = Color.FromArgb(244, 244, 245); // #F4F4F5
-        public static readonly Color SurfaceHover  = Color.FromArgb(234, 234, 238); // #EAEAEE
-        public static readonly Color SurfaceActive = Color.FromArgb(224, 224, 229); // #E0E0E5
+        // Layered neutral shell & workspace surfaces (Obsidian Dark default / Porcelain Light)
+        public static Color ShellBg;
+        public static Color ShellHover;
+        public static Color ShellActive;
+        public static Color SidebarBg;
 
-        public static readonly Color Border        = Color.FromArgb(228, 228, 231); // #E4E4E7
-        public static readonly Color BorderSubtle  = Color.FromArgb(240, 240, 242); // #F0F0F2
-        public static readonly Color BorderStrong  = Color.FromArgb(212, 212, 216); // #D4D4D8
-        public static readonly Color BorderFocus   = Color.FromArgb(24, 24, 27);    // #18181B
+        public static Color CanvasBg;
+        public static Color TrayBg;
+        public static Color CardBg;
+        public static Color FlatSurface;
+        public static Color RowHover;
+        public static Color Surface;
+        public static Color SurfaceHover;
+        public static Color SurfaceActive;
 
-        public static readonly Color Primary       = Color.FromArgb(24, 24, 27);    // #18181B
-        public static readonly Color PrimaryHover  = Color.FromArgb(39, 39, 42);    // #27272A
-        public static readonly Color PrimaryPress  = Color.FromArgb(9, 9, 11);      // #09090B
+        public static Color Border;
+        public static Color BorderSubtle;
+        public static Color BorderStrong;
+        public static Color BorderFocus;
+        public static Color TopHighlight;
 
-        public static readonly Color Ink           = Color.FromArgb(24, 24, 27);    // #18181B
-        public static readonly Color InkBody       = Color.FromArgb(39, 39, 42);    // #27272A
-        public static readonly Color Muted         = Color.FromArgb(113, 113, 122); // #71717A
-        public static readonly Color Subtle        = Color.FromArgb(161, 161, 170); // #A1A1AA
+        public static Color Primary;
+        public static Color PrimaryHover;
+        public static Color PrimaryPress;
+        public static Color OnPrimary;
 
-        public static readonly Color CodeBg        = Color.FromArgb(244, 244, 245);
-        public static readonly Color ThinkBg       = Color.FromArgb(249, 249, 250);
-        public static readonly Color UserBubbleBg  = Color.FromArgb(244, 244, 245);
+        public static Color Ink;
+        public static Color InkBody;
+        public static Color Muted;
+        public static Color Subtle;
 
-        public static readonly Color CloseHover    = Color.FromArgb(232, 17, 35);   // #E81123
+        public static Color CodeBg;
+        public static Color ThinkBg;
+        public static Color UserBubbleBg;
+        public static Color BarMuted;
 
-        // Restrained semantic dots / destructive stop
-        public static readonly Color GreenDot      = Color.FromArgb(22, 163, 74);
-        public static readonly Color GreenText     = Color.FromArgb(21, 128, 61);
-        public static readonly Color GreenFill     = Color.FromArgb(240, 253, 244);
+        public static Color CloseHover;
+        public static Color AccentBlue;
+        public static Color AccentViolet;
 
-        public static readonly Color AmberDot      = Color.FromArgb(217, 119, 6);
-        public static readonly Color AmberText     = Color.FromArgb(180, 83, 9);
-        public static readonly Color AmberFill     = Color.FromArgb(255, 251, 235);
+        // Restrained semantic state tokens
+        public static Color GreenDot;
+        public static Color GreenText;
+        public static Color GreenFill;
+        public static Color GreenBorder;
 
-        public static readonly Color RedDot        = Color.FromArgb(220, 38, 38);
-        public static readonly Color RedText       = Color.FromArgb(185, 28, 28);
-        public static readonly Color RedFill       = Color.FromArgb(254, 242, 242);
-        public static readonly Color RedHover      = Color.FromArgb(254, 226, 226);
-        public static readonly Color RedBorder     = Color.FromArgb(254, 202, 202);
+        public static Color AmberDot;
+        public static Color AmberText;
+        public static Color AmberFill;
+
+        public static Color RedDot;
+        public static Color RedText;
+        public static Color RedFill;
+        public static Color RedHover;
+        public static Color RedBorder;
+
+        static Palette()
+        {
+            ApplyTheme(true);
+        }
+
+        public static void ApplyTheme(bool dark)
+        {
+            IsDark = dark;
+            Native.ApplyAppDarkMode(dark);
+            CloseHover = Color.FromArgb(232, 17, 35); // #E81123
+
+            if (dark)
+            {
+                // Obsidian Dark — layered cool graphite (zero dead #000 crush, high-craft contrast)
+                ShellBg       = Color.FromArgb(12, 13, 16);    // #0C0D10
+                ShellHover    = Color.FromArgb(22, 24, 29);    // #16181D
+                ShellActive   = Color.FromArgb(30, 32, 39);    // #1E2027
+                SidebarBg     = ShellBg;
+
+                CanvasBg      = Color.FromArgb(17, 18, 22);    // #111216
+                TrayBg        = Color.FromArgb(22, 24, 29);    // #16181D
+                CardBg        = Color.FromArgb(27, 29, 36);    // #1B1D24
+                FlatSurface   = Color.FromArgb(23, 25, 31);    // #17191F
+                RowHover      = Color.FromArgb(25, 27, 34);    // #191B22
+                Surface       = Color.FromArgb(29, 32, 39);    // #1D2027
+                SurfaceHover  = Color.FromArgb(38, 41, 50);    // #262932
+                SurfaceActive = Color.FromArgb(46, 50, 61);    // #2E323D
+
+                Border        = Color.FromArgb(37, 40, 50);    // #252832
+                BorderSubtle  = Color.FromArgb(28, 30, 38);    // #1C1E26
+                BorderStrong  = Color.FromArgb(54, 58, 72);    // #363A48
+                BorderFocus   = Color.FromArgb(88, 95, 118);   // #585F76
+                TopHighlight  = Color.FromArgb(20, 255, 255, 255);
+
+                Primary       = Color.FromArgb(241, 242, 245); // #F1F2F5
+                PrimaryHover  = Color.FromArgb(255, 255, 255); // #FFFFFF
+                PrimaryPress  = Color.FromArgb(214, 218, 226); // #D6DAE2
+                OnPrimary     = Color.FromArgb(12, 13, 16);    // #0C0D10
+
+                Ink           = Color.FromArgb(237, 239, 244); // #EDEFF4
+                InkBody       = Color.FromArgb(206, 211, 222); // #CED3DE
+                Muted         = Color.FromArgb(142, 148, 163); // #8E94A3
+                Subtle        = Color.FromArgb(110, 116, 132); // #6E7484
+
+                CodeBg        = Color.FromArgb(27, 30, 39);    // #1B1E27
+                ThinkBg       = Color.FromArgb(21, 23, 29);    // #15171D
+                UserBubbleBg  = Color.FromArgb(29, 32, 41);    // #1D2029
+                BarMuted      = Color.FromArgb(54, 58, 72);    // #363A48
+
+                AccentBlue    = Color.FromArgb(96, 165, 250);  // #60A5FA
+                AccentViolet  = Color.FromArgb(167, 139, 250); // #A78BFA
+
+                GreenDot      = Color.FromArgb(52, 211, 153);  // #34D399
+                GreenText     = Color.FromArgb(74, 222, 128);  // #4ADE80
+                GreenFill     = Color.FromArgb(20, 38, 31);    // #14261F
+                GreenBorder   = Color.FromArgb(35, 74, 57);    // #234A39
+
+                AmberDot      = Color.FromArgb(251, 191, 36);  // #FBBF24
+                AmberText     = Color.FromArgb(252, 211, 77);  // #FCD34D
+                AmberFill     = Color.FromArgb(41, 34, 20);    // #292214
+
+                RedDot        = Color.FromArgb(248, 113, 113); // #F87171
+                RedText       = Color.FromArgb(252, 165, 165); // #FCA5A5
+                RedFill       = Color.FromArgb(44, 23, 26);    // #2C171A
+                RedHover      = Color.FromArgb(60, 30, 34);    // #3C1E22
+                RedBorder     = Color.FromArgb(127, 45, 51);   // #7F2D33
+            }
+            else
+            {
+                // Porcelain Light — warm stone shell & crisp white paper sheet
+                ShellBg       = Color.FromArgb(243, 243, 241); // #F3F3F1
+                ShellHover    = Color.FromArgb(232, 232, 229); // #E8E8E5
+                ShellActive   = Color.FromArgb(223, 223, 219); // #DFDFDB
+                SidebarBg     = ShellBg;
+
+                CanvasBg      = Color.FromArgb(255, 255, 255); // #FFFFFF
+                TrayBg        = Color.FromArgb(246, 246, 244); // #F6F6F4
+                CardBg        = Color.FromArgb(255, 255, 255); // #FFFFFF
+                FlatSurface   = Color.FromArgb(248, 248, 247); // #F8F8F7
+                RowHover      = Color.FromArgb(245, 245, 243); // #F5F5F3
+                Surface       = Color.FromArgb(241, 241, 239); // #F1F1EF
+                SurfaceHover  = Color.FromArgb(232, 232, 229); // #E8E8E5
+                SurfaceActive = Color.FromArgb(222, 222, 218); // #DEDEBA
+
+                Border        = Color.FromArgb(228, 228, 225); // #E4E4E1
+                BorderSubtle  = Color.FromArgb(239, 239, 236); // #EFEFEC
+                BorderStrong  = Color.FromArgb(209, 209, 204); // #D1D1CC
+                BorderFocus   = Color.FromArgb(136, 136, 145); // #888891
+                TopHighlight  = Color.FromArgb(0, 255, 255, 255);
+
+                Primary       = Color.FromArgb(24, 24, 27);    // #18181B
+                PrimaryHover  = Color.FromArgb(39, 39, 42);    // #27272A
+                PrimaryPress  = Color.FromArgb(9, 9, 11);      // #09090B
+                OnPrimary     = Color.FromArgb(255, 255, 255); // #FFFFFF
+
+                Ink           = Color.FromArgb(24, 24, 27);    // #18181B
+                InkBody       = Color.FromArgb(46, 46, 51);    // #2E2E33
+                Muted         = Color.FromArgb(108, 108, 117); // #6C6C75
+                Subtle        = Color.FromArgb(142, 142, 152); // #8E8E98
+
+                CodeBg        = Color.FromArgb(244, 244, 242);
+                ThinkBg       = Color.FromArgb(249, 249, 248);
+                UserBubbleBg  = Color.FromArgb(243, 243, 241);
+                BarMuted      = Color.FromArgb(212, 212, 216);
+
+                AccentBlue    = Color.FromArgb(37, 99, 235);
+                AccentViolet  = Color.FromArgb(124, 58, 237);
+
+                GreenDot      = Color.FromArgb(22, 163, 74);
+                GreenText     = Color.FromArgb(21, 128, 61);
+                GreenFill     = Color.FromArgb(236, 253, 245);
+                GreenBorder   = Color.FromArgb(167, 243, 208);
+
+                AmberDot      = Color.FromArgb(217, 119, 6);
+                AmberText     = Color.FromArgb(180, 83, 9);
+                AmberFill     = Color.FromArgb(255, 251, 235);
+
+                RedDot        = Color.FromArgb(220, 38, 38);
+                RedText       = Color.FromArgb(185, 28, 28);
+                RedFill       = Color.FromArgb(254, 242, 242);
+                RedHover      = Color.FromArgb(254, 226, 226);
+                RedBorder     = Color.FromArgb(254, 202, 202);
+            }
+        }
     }
 
     // Zero-idle-CPU shared 60 FPS animation clock (timer STOPS completely when idle!)
@@ -336,16 +511,36 @@ namespace LoomC
 
     static class UiFonts
     {
-        public static readonly Font Title     = new Font("Microsoft YaHei", 16f, FontStyle.Bold, GraphicsUnit.Pixel);
-        public static readonly Font Heading   = new Font("Microsoft YaHei", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
-        public static readonly Font Bold      = new Font("Microsoft YaHei", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
-        public static readonly Font Body      = new Font("Microsoft YaHei", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
-        public static readonly Font Input     = new Font("Microsoft YaHei", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
-        public static readonly Font SmallBold = new Font("Microsoft YaHei", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
-        public static readonly Font Small     = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
-        public static readonly Font Tiny      = new Font("Microsoft YaHei", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
-        public static readonly Font TinyBold  = new Font("Microsoft YaHei", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
-        public static readonly Font Code      = new Font("Consolas", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private static readonly string SansFamily = PickFamily(new string[] { "Microsoft YaHei UI", "Segoe UI", "Microsoft YaHei" }, "Microsoft YaHei");
+        private static readonly string MonoFamily = PickFamily(new string[] { "Cascadia Mono", "Consolas" }, "Consolas");
+
+        private static string PickFamily(string[] candidates, string fallback)
+        {
+            try
+            {
+                using (InstalledFontCollection ifc = new InstalledFontCollection())
+                {
+                    HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < ifc.Families.Length; i++) names.Add(ifc.Families[i].Name);
+                    for (int i = 0; i < candidates.Length; i++) if (names.Contains(candidates[i])) return candidates[i];
+                }
+            }
+            catch { }
+            return fallback;
+        }
+
+        public static readonly Font Display   = new Font(SansFamily, 20f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Title     = new Font(SansFamily, 16f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Heading   = new Font(SansFamily, 14f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Bold      = new Font(SansFamily, 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Body      = new Font(SansFamily, 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font Input     = new Font(SansFamily, 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font SmallBold = new Font(SansFamily, 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Small     = new Font(SansFamily, 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font Tiny      = new Font(SansFamily, 11f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font TinyBold  = new Font(SansFamily, 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+        public static readonly Font Code      = new Font(MonoFamily, 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static readonly Font MonoSmall = new Font(MonoFamily, 11f, FontStyle.Regular, GraphicsUnit.Pixel);
     }
 
     static class Gfx
@@ -376,6 +571,13 @@ namespace LoomC
             p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             p.CloseFigure();
             return p;
+        }
+
+        public static void DrawTopSpecular(Graphics g, RectangleF r, float radius)
+        {
+            if (Palette.TopHighlight.A == 0 || r.Width < radius * 2f + 4f) return;
+            using (Pen hp = new Pen(Palette.TopHighlight, 1f))
+                g.DrawLine(hp, r.X + radius, r.Y + 1f, r.Right - radius, r.Y + 1f);
         }
     }
 
@@ -442,7 +644,8 @@ namespace LoomC
         Paperclip, Template, Sliders, Plug, Power, Close, ExternalLink, Dot,
         RingDot, BrandMark, Send, Stop, Bot, Folder, Message, FileTask,
         WinMin, WinMax, WinRestore, Server,
-        Trash, Undo, Refresh, Globe, Terminal, Image
+        Trash, Undo, Refresh, Globe, Terminal, Image,
+        Shield, Sparkle, Sun, Moon, Monitor
     }
 
     static class UiIcons
@@ -704,7 +907,7 @@ namespace LoomC
                             using (SolidBrush tb = new SolidBrush(Palette.Primary))
                                 g.FillPath(tb, tp);
                             float qd = s * 0.44f;
-                            using (Pen qp = new Pen(Color.White, Math.Max(1.5f, s * 0.11f)))
+                            using (Pen qp = new Pen(Palette.OnPrimary, Math.Max(1.5f, s * 0.11f)))
                             {
                                 qp.StartCap = LineCap.Round;
                                 qp.EndCap = LineCap.Round;
@@ -861,6 +1064,82 @@ namespace LoomC
                             }
                             break;
                         }
+                    case UiIcon.Shield:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                thin.StartCap = LineCap.Round; thin.EndCap = LineCap.Round; thin.LineJoin = LineJoin.Round;
+                                PointF[] pts = new PointF[]
+                                {
+                                    new PointF(cx, cy - s * 0.36f),
+                                    new PointF(cx + s * 0.30f, cy - s * 0.22f),
+                                    new PointF(cx + s * 0.28f, cy + s * 0.06f),
+                                    new PointF(cx, cy + s * 0.38f),
+                                    new PointF(cx - s * 0.28f, cy + s * 0.06f),
+                                    new PointF(cx - s * 0.30f, cy - s * 0.22f)
+                                };
+                                g.DrawPolygon(thin, pts);
+                            }
+                            break;
+                        }
+                    case UiIcon.Sparkle:
+                        {
+                            using (GraphicsPath sp = new GraphicsPath())
+                            {
+                                float big = s * 0.38f;
+                                float mid = s * 0.11f;
+                                sp.AddLine(cx, cy - big, cx + mid, cy - mid);
+                                sp.AddLine(cx + mid, cy - mid, cx + big, cy);
+                                sp.AddLine(cx + big, cy, cx + mid, cy + mid);
+                                sp.AddLine(cx + mid, cy + mid, cx, cy + big);
+                                sp.AddLine(cx, cy + big, cx - mid, cy + mid);
+                                sp.AddLine(cx - mid, cy + mid, cx - big, cy);
+                                sp.AddLine(cx - big, cy, cx - mid, cy - mid);
+                                sp.CloseFigure();
+                                g.FillPath(br, sp);
+                            }
+                            break;
+                        }
+                    case UiIcon.Sun:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                thin.StartCap = LineCap.Round; thin.EndCap = LineCap.Round;
+                                float cr = s * 0.18f;
+                                g.DrawEllipse(thin, cx - cr, cy - cr, cr * 2f, cr * 2f);
+                                float r1 = s * 0.29f, r2 = s * 0.39f;
+                                for (int i = 0; i < 8; i++)
+                                {
+                                    double ang = i * Math.PI / 4.0;
+                                    g.DrawLine(thin, cx + (float)Math.Cos(ang) * r1, cy + (float)Math.Sin(ang) * r1,
+                                                     cx + (float)Math.Cos(ang) * r2, cy + (float)Math.Sin(ang) * r2);
+                                }
+                            }
+                            break;
+                        }
+                    case UiIcon.Moon:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.088f)))
+                            {
+                                thin.StartCap = LineCap.Round; thin.EndCap = LineCap.Round;
+                                float d = s * 0.64f;
+                                g.DrawArc(thin, cx - d / 2f, cy - d / 2f, d, d, 35, 225);
+                                g.DrawArc(thin, cx - d * 0.14f, cy - d * 0.44f, d * 0.62f, d * 0.62f, 95, 130);
+                            }
+                            break;
+                        }
+                    case UiIcon.Monitor:
+                        {
+                            using (Pen thin = new Pen(color, Math.Max(1.15f, s * 0.085f)))
+                            {
+                                thin.StartCap = LineCap.Round; thin.EndCap = LineCap.Round;
+                                RectangleF scr = new RectangleF(cx - s * 0.36f, cy - s * 0.30f, s * 0.72f, s * 0.46f);
+                                using (GraphicsPath sp = Gfx.RoundRect(scr, s * 0.08f)) g.DrawPath(thin, sp);
+                                g.DrawLine(thin, cx, scr.Bottom, cx, cy + s * 0.32f);
+                                g.DrawLine(thin, cx - s * 0.18f, cy + s * 0.32f, cx + s * 0.18f, cy + s * 0.32f);
+                            }
+                            break;
+                        }
                 }
             }
             g.SmoothingMode = prevSm;
@@ -1014,6 +1293,7 @@ namespace LoomC
         public Color FillColor { get; set; }
         public Color BorderColor { get; set; }
         public float BorderWidth { get; set; }
+        public bool TopHighlight { get; set; }
 
         public RoundPanel()
         {
@@ -1021,6 +1301,7 @@ namespace LoomC
             FillColor = Palette.CardBg;
             BorderColor = Palette.Border;
             BorderWidth = 1f;
+            TopHighlight = false;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
                      ControlStyles.SupportsTransparentBackColor, true);
@@ -1039,6 +1320,7 @@ namespace LoomC
                 {
                     using (SolidBrush b = new SolidBrush(FillColor)) g.FillPath(b, path);
                 }
+                if (TopHighlight) Gfx.DrawTopSpecular(g, r, Radius);
                 if (BorderColor.A > 0 && BorderWidth > 0f)
                 {
                     using (Pen pen = new Pen(BorderColor, BorderWidth)) g.DrawPath(pen, path);
@@ -1065,6 +1347,9 @@ namespace LoomC
         public Color IconColor { get; set; }
         public int PaddingX { get; set; }
         public int IconGap { get; set; }
+        public string RightHint { get; set; }
+        public Color IndicatorDotColor { get; set; }
+        public bool TopHighlight { get; set; }
         private bool _hover, _press;
         private float _hoverT = 0f;
 
@@ -1084,6 +1369,9 @@ namespace LoomC
             IconColor = Color.Empty;
             PaddingX = 11;
             IconGap = 6;
+            RightHint = "";
+            IndicatorDotColor = Color.Empty;
+            TopHighlight = false;
             Cursor = Cursors.Hand;
             Font = UiFonts.Small;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
@@ -1138,6 +1426,7 @@ namespace LoomC
                 {
                     using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
                 }
+                if (TopHighlight) Gfx.DrawTopSpecular(g, r, Radius);
                 if (BorderColor.A > 0)
                 {
                     using (Pen pen = new Pen(BorderColor, 1f)) g.DrawPath(pen, path);
@@ -1153,7 +1442,7 @@ namespace LoomC
                 return;
             }
 
-            if (HAlign == StringAlignment.Center && LeftIcon != UiIcon.None && RightIcon == UiIcon.None && hasText)
+            if (HAlign == StringAlignment.Center && LeftIcon != UiIcon.None && RightIcon == UiIcon.None && string.IsNullOrEmpty(RightHint) && IndicatorDotColor.IsEmpty && hasText)
             {
                 int tw = UiText.MeasureWidth(g, Text, Font);
                 float totalW = IconSize + IconGap + tw;
@@ -1171,11 +1460,25 @@ namespace LoomC
                 UiIcons.Draw(g, LeftIcon, new RectangleF(leftX, iy, IconSize, IconSize), ic);
                 leftX += IconSize + IconGap;
             }
+            if (!IndicatorDotColor.IsEmpty)
+            {
+                float dotD = 5.5f;
+                using (SolidBrush db = new SolidBrush(IndicatorDotColor))
+                    g.FillEllipse(db, rightX - dotD, (Height - dotD) / 2f, dotD, dotD);
+                rightX -= dotD + 5f;
+            }
             if (RightIcon != UiIcon.None)
             {
-                int rsz = Math.Min(IconSize, 12);
-                UiIcons.Draw(g, RightIcon, new RectangleF(rightX - rsz, (Height - rsz) / 2f, rsz, rsz), ic);
-                rightX -= rsz + IconGap;
+                int rsz = Math.Min(IconSize, 11);
+                UiIcons.Draw(g, RightIcon, new RectangleF(rightX - rsz, (Height - rsz) / 2f, rsz, rsz), Palette.Muted);
+                rightX -= rsz + 4f;
+            }
+            if (!string.IsNullOrEmpty(RightHint))
+            {
+                int hw = UiText.MeasureWidth(g, RightHint, UiFonts.MonoSmall);
+                UiText.Draw(g, RightHint, UiFonts.MonoSmall, new RectangleF(rightX - hw, 0, hw, Height),
+                    Palette.Subtle, StringAlignment.Far, StringAlignment.Center, false);
+                rightX -= hw + 6f;
             }
             if (hasText)
             {
@@ -1264,7 +1567,7 @@ namespace LoomC
 
             float knobD = 14f;
             float kx = 3f + (trackW - knobD - 4f) * _slideT;
-            using (SolidBrush kb = new SolidBrush(Color.White))
+            using (SolidBrush kb = new SolidBrush(_checked ? Palette.OnPrimary : Color.White))
                 g.FillEllipse(kb, kx, ty + 2f, knobD, knobD);
 
             if (!string.IsNullOrEmpty(LabelText))
@@ -1320,7 +1623,7 @@ namespace LoomC
                 {
                     Color fill = AnimClock.LerpColor(Palette.Primary, Palette.PrimaryHover, _hoverT);
                     using (SolidBrush fb = new SolidBrush(fill)) g.FillPath(fb, bp);
-                    UiIcons.Draw(g, UiIcon.Check, new RectangleF(box.X + 2.5f, box.Y + 2.5f, box.Width - 5f, box.Height - 5f), Color.White);
+                    UiIcons.Draw(g, UiIcon.Check, new RectangleF(box.X + 2.5f, box.Y + 2.5f, box.Width - 5f, box.Height - 5f), Palette.OnPrimary);
                 }
                 else
                 {
@@ -1407,19 +1710,27 @@ namespace LoomC
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Gfx.ResolveParentBg(this, Palette.ShellBg));
 
-            RectangleF track = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
+            RectangleF track = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             using (GraphicsPath tp = Gfx.RoundRect(track, 9f))
-            using (SolidBrush tb = new SolidBrush(Palette.ShellHover))
-                g.FillPath(tb, tp);
+            {
+                using (SolidBrush tb = new SolidBrush(Palette.IsDark ? Palette.TrayBg : Palette.ShellHover))
+                    g.FillPath(tb, tp);
+                if (Palette.IsDark)
+                {
+                    using (Pen tpen = new Pen(Palette.BorderSubtle, 1f))
+                        g.DrawPath(tpen, tp);
+                }
+            }
 
             float pad = 2.5f;
             float segW = (Width - 1f - pad * 2f) / 2f;
             RectangleF pill = new RectangleF(pad + segW * _slideT, pad, segW, Height - 1f - pad * 2f);
             using (GraphicsPath pp = Gfx.RoundRect(pill, 7f))
             {
-                using (SolidBrush pb = new SolidBrush(Palette.CardBg))
+                using (SolidBrush pb = new SolidBrush(Palette.IsDark ? Palette.SurfaceHover : Palette.CardBg))
                     g.FillPath(pb, pp);
-                using (Pen bp = new Pen(Color.FromArgb(230, 230, 234), 1f))
+                Gfx.DrawTopSpecular(g, pill, 7f);
+                using (Pen bp = new Pen(Palette.Border, 1f))
                     g.DrawPath(bp, pp);
             }
 
@@ -1524,7 +1835,7 @@ namespace LoomC
         public SlimProgress()
         {
             BarColor = Palette.Primary;
-            TrackColor = Palette.ShellActive;
+            TrackColor = Color.Empty;
             Size = new Size(180, 4);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -1539,9 +1850,10 @@ namespace LoomC
             g.Clear(Gfx.ResolveParentBg(this, Palette.ShellBg));
             float rad = Math.Max(1.5f, (Height - 0.5f) / 2f);
             RectangleF track = new RectangleF(0f, 0f, Width - 1f, Height - 0.5f);
+            Color trk = TrackColor.IsEmpty ? (Palette.IsDark ? Palette.SurfaceHover : Palette.ShellActive) : TrackColor;
             using (GraphicsPath tp = Gfx.RoundRect(track, rad))
             {
-                using (SolidBrush tb = new SolidBrush(TrackColor)) g.FillPath(tb, tp);
+                using (SolidBrush tb = new SolidBrush(trk)) g.FillPath(tb, tp);
                 if (_displayRatio > 0.004)
                 {
                     float fw = Math.Max((float)Height, (float)((Width - 1f) * _displayRatio));
@@ -1575,6 +1887,27 @@ namespace LoomC
             get { CreateParams cp = base.CreateParams; cp.ClassStyle |= Native.CS_DROPSHADOW; return cp; }
         }
 
+        private static bool IsSeparator(string s) { return s == "---"; }
+
+        private int RowY(int index)
+        {
+            int y = PadY;
+            for (int i = 0; i < index && i < _items.Length; i++) y += IsSeparator(_items[i]) ? 9 : RowHeight;
+            return y;
+        }
+
+        private int HitIndex(int y)
+        {
+            int cur = PadY;
+            for (int i = 0; i < _items.Length; i++)
+            {
+                int h = IsSeparator(_items[i]) ? 9 : RowHeight;
+                if (y >= cur && y < cur + h) return IsSeparator(_items[i]) ? -1 : i;
+                cur += h;
+            }
+            return -1;
+        }
+
         public PopupMenuForm(string[] items, int selectedIndex, int minWidth)
         {
             _items = items ?? new string[0];
@@ -1592,12 +1925,15 @@ namespace LoomC
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
             int w = minWidth;
+            int totalH = PadY * 2;
             for (int i = 0; i < _items.Length; i++)
             {
-                int iw = UiText.MeasureSize(_items[i], UiFonts.Small).Width + 46;
+                if (IsSeparator(_items[i])) { totalH += 9; continue; }
+                totalH += RowHeight;
+                int iw = UiText.MeasureSize(_items[i], UiFonts.Small).Width + 48;
                 if (iw > w) w = iw;
             }
-            ClientSize = new Size(w, Math.Max(RowHeight, _items.Length * RowHeight) + PadY * 2);
+            ClientSize = new Size(w, Math.Max(RowHeight + PadY * 2, totalH));
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -1625,12 +1961,24 @@ namespace LoomC
             Close();
         }
 
+        private int NextSelectable(int from, int dir)
+        {
+            if (_items.Length == 0) return -1;
+            int idx = from;
+            for (int step = 0; step < _items.Length; step++)
+            {
+                idx = (idx + dir + _items.Length) % _items.Length;
+                if (!IsSeparator(_items[idx])) return idx;
+            }
+            return -1;
+        }
+
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Escape) { Dismiss(); e.Handled = true; }
-            else if (e.KeyCode == Keys.Down && _items.Length > 0) { _hoverIndex = (_hoverIndex + 1) % _items.Length; Invalidate(); e.Handled = true; }
-            else if (e.KeyCode == Keys.Up && _items.Length > 0) { _hoverIndex = (_hoverIndex - 1 + _items.Length) % _items.Length; Invalidate(); e.Handled = true; }
-            else if (e.KeyCode == Keys.Enter && _hoverIndex >= 0 && _hoverIndex < _items.Length)
+            else if (e.KeyCode == Keys.Down && _items.Length > 0) { _hoverIndex = NextSelectable(_hoverIndex < 0 ? _items.Length - 1 : _hoverIndex, 1); Invalidate(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up && _items.Length > 0) { _hoverIndex = NextSelectable(_hoverIndex < 0 ? 0 : _hoverIndex, -1); Invalidate(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Enter && _hoverIndex >= 0 && _hoverIndex < _items.Length && !IsSeparator(_items[_hoverIndex]))
             {
                 Action<int> p = ItemPicked; int picked = _hoverIndex; Dismiss(); if (p != null) p(picked); e.Handled = true;
             }
@@ -1639,9 +1987,9 @@ namespace LoomC
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            int idx = (e.Y - PadY) / RowHeight;
-            if (e.Y < PadY || idx < 0 || idx >= _items.Length) idx = -1;
+            int idx = HitIndex(e.Y);
             if (_hoverIndex != idx) { _hoverIndex = idx; Invalidate(); }
+            Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
             base.OnMouseMove(e);
         }
 
@@ -1650,8 +1998,8 @@ namespace LoomC
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
-            int idx = (e.Y - PadY) / RowHeight;
-            if (e.Y >= PadY && idx >= 0 && idx < _items.Length)
+            int idx = HitIndex(e.Y);
+            if (idx >= 0 && idx < _items.Length)
             {
                 Action<int> p = ItemPicked; Dismiss(); if (p != null) p(idx);
             }
@@ -1663,21 +2011,25 @@ namespace LoomC
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Palette.CardBg);
-            if (!_dwmRounded)
-            {
-                using (GraphicsPath brd = Gfx.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8f))
-                using (Pen bp = new Pen(Palette.Border, 1f))
-                    g.DrawPath(bp, brd);
-            }
+            using (GraphicsPath brd = Gfx.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), _dwmRounded ? 10f : 8f))
+            using (Pen bp = new Pen(Palette.Border, 1f))
+                g.DrawPath(bp, brd);
 
+            int y = PadY;
             for (int i = 0; i < _items.Length; i++)
             {
-                int ry = PadY + i * RowHeight;
-                RectangleF row = new RectangleF(PadX, ry, Width - PadX * 2, RowHeight);
+                if (IsSeparator(_items[i]))
+                {
+                    using (Pen sp = new Pen(Palette.BorderSubtle, 1f))
+                        g.DrawLine(sp, PadX + 6f, y + 4.5f, Width - PadX - 6f, y + 4.5f);
+                    y += 9;
+                    continue;
+                }
+                RectangleF row = new RectangleF(PadX, y, Width - PadX * 2, RowHeight);
                 if (i == _hoverIndex)
                 {
                     using (GraphicsPath hp = Gfx.RoundRect(row, 7f))
-                    using (SolidBrush hb = new SolidBrush(Palette.Surface))
+                    using (SolidBrush hb = new SolidBrush(Palette.SurfaceHover))
                         g.FillPath(hb, hp);
                 }
                 bool sel = (i == _selectedIndex);
@@ -1685,6 +2037,7 @@ namespace LoomC
                     new RectangleF(row.X + 10, row.Y, row.Width - 34, row.Height),
                     sel ? Palette.Ink : Palette.InkBody, StringAlignment.Near, StringAlignment.Center, true);
                 if (sel) UiIcons.Draw(g, UiIcon.Check, new RectangleF(row.Right - 22, row.Y + (row.Height - 13) / 2f, 13, 13), Palette.Ink);
+                y += RowHeight;
             }
         }
     }
@@ -1701,6 +2054,9 @@ namespace LoomC
         public int Radius { get; set; }
         public Color FillColor { get; set; }
         public Color BorderColor { get; set; }
+        public UiIcon LeftIcon { get; set; }
+        public Color IconColor { get; set; }
+        public Color TextColor { get; set; }
         public event EventHandler SelectedIndexChanged;
 
         public int SelectedIndex
@@ -1723,6 +2079,9 @@ namespace LoomC
             Radius = 8;
             FillColor = Palette.CardBg;
             BorderColor = Palette.Border;
+            LeftIcon = UiIcon.None;
+            IconColor = Color.Empty;
+            TextColor = Color.Empty;
             Size = new Size(108, 28);
             Font = UiFonts.Small;
             Cursor = Cursors.Hand;
@@ -1788,17 +2147,28 @@ namespace LoomC
             g.Clear(Gfx.ResolveParentBg(this, Palette.CanvasBg));
 
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            Color fill = AnimClock.LerpColor(FillColor, Palette.Surface, _hoverT);
+            Color parentBg = Gfx.ResolveParentBg(this, Palette.CanvasBg);
+            Color restFill = FillColor.A == 0 ? parentBg : FillColor;
+            Color fill = AnimClock.LerpColor(restFill, Palette.SurfaceHover, _hoverT);
             Color bc = _open ? Palette.BorderFocus : BorderColor;
             using (GraphicsPath path = Gfx.RoundRect(r, Radius))
             {
-                using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
+                if (fill != parentBg || Radius > 0)
+                    using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
                 if (bc.A > 0) using (Pen p = new Pen(bc, 1f)) g.DrawPath(p, path);
             }
 
-            UiText.Draw(g, SelectedText, Font, new RectangleF(10, 0, Math.Max(8, Width - 28), Height),
-                Palette.Ink, StringAlignment.Near, StringAlignment.Center, true);
-            UiIcons.Draw(g, UiIcon.ChevronDown, new RectangleF(Width - 19, (Height - 11) / 2f, 11, 11), Palette.Muted);
+            float tx = 9f;
+            if (LeftIcon != UiIcon.None)
+            {
+                Color ic = IconColor.IsEmpty ? Palette.Muted : IconColor;
+                UiIcons.Draw(g, LeftIcon, new RectangleF(tx, (Height - 13f) / 2f, 13f, 13f), ic);
+                tx += 18f;
+            }
+            Color tc = TextColor.IsEmpty ? Palette.InkBody : TextColor;
+            UiText.Draw(g, SelectedText, Font, new RectangleF(tx, 0, Math.Max(8, Width - tx - 20f), Height),
+                _hover || _open ? Palette.Ink : tc, StringAlignment.Near, StringAlignment.Center, true);
+            UiIcons.Draw(g, UiIcon.ChevronDown, new RectangleF(Width - 17, (Height - 10) / 2f, 10, 10), Palette.Muted);
         }
     }
 
@@ -2116,7 +2486,7 @@ namespace LoomC
                 if (isHov)
                 {
                     using (GraphicsPath hr = Gfx.RoundRect(new RectangleF(sx + 2f, 88f, slotW - 4f, 138f), 7f))
-                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(247, 247, 249)))
+                    using (SolidBrush hb = new SolidBrush(Palette.RowHover))
                         g.FillPath(hb, hr);
                 }
 
@@ -2125,7 +2495,7 @@ namespace LoomC
                 {
                     float bh = Math.Max(6f, (float)((double)v / scaleMax) * chartH);
                     RectangleF br = new RectangleF(bx, chartBottom - bh, barW, bh);
-                    Color bCol = (p.IsToday || isHov) ? Palette.Primary : Color.FromArgb(212, 212, 216);
+                    Color bCol = (p.IsToday || isHov) ? Palette.Primary : Palette.BarMuted;
                     float r = Math.Min(5f, bh / 2f);
                     using (GraphicsPath bp = new GraphicsPath())
                     {
@@ -2620,8 +2990,12 @@ namespace LoomC
                 if (sel || hov)
                 {
                     using (GraphicsPath rp = Gfx.RoundRect(rowRect, 8f))
-                    using (SolidBrush rb = new SolidBrush(sel ? Palette.ShellActive : Palette.ShellHover))
-                        g.FillPath(rb, rp);
+                    {
+                        using (SolidBrush rb = new SolidBrush(sel ? Palette.ShellActive : Palette.ShellHover))
+                            g.FillPath(rb, rp);
+                        if (sel && Palette.IsDark)
+                            using (Pen sp = new Pen(Palette.Border, 1f)) g.DrawPath(sp, rp);
+                    }
                 }
 
                 float x = 8f + item.Level * IndentPx;
@@ -2656,19 +3030,19 @@ namespace LoomC
                     if (item.PillBadge)
                     {
                         int tw = UiText.MeasureWidth(g, item.RightBadge, UiFonts.Tiny);
-                        float pw = tw + 14f;
+                        float pw = Math.Min(68f, tw + 12f);
                         badgeW = pw + 6f;
-                        RectangleF pr = new RectangleF(rowRect.Right - pw - 5f, cy1 - 8.5f, pw, 17f);
+                        RectangleF pr = new RectangleF(rowRect.Right - pw - 5f, cy1 - 8f, pw, 16f);
                         using (GraphicsPath pp = Gfx.RoundRect(pr, pr.Height / 2f))
-                        using (SolidBrush pb = new SolidBrush(sel ? Palette.CardBg : Color.FromArgb(232, 232, 237)))
+                        using (SolidBrush pb = new SolidBrush(sel ? Palette.SurfaceHover : Palette.Surface))
                             g.FillPath(pb, pp);
-                        UiText.Draw(g, item.RightBadge, UiFonts.Tiny, pr, sel ? Palette.Ink : Palette.Muted,
-                            StringAlignment.Center, StringAlignment.Center, false);
+                        UiText.Draw(g, item.RightBadge, UiFonts.Tiny, new RectangleF(pr.X + 4f, pr.Y, pr.Width - 8f, pr.Height), sel ? Palette.Ink : Palette.Muted,
+                            StringAlignment.Center, StringAlignment.Center, true);
                     }
                     else
                     {
-                        badgeW = UiText.MeasureWidth(g, item.RightBadge, UiFonts.Tiny) + 6f;
-                        UiText.Draw(g, item.RightBadge, UiFonts.Tiny,
+                        badgeW = UiText.MeasureWidth(g, item.RightBadge, UiFonts.MonoSmall) + 6f;
+                        UiText.Draw(g, item.RightBadge, UiFonts.MonoSmall,
                             new RectangleF(rowRect.Right - badgeW - 5f, twoLine ? ry + 4f : ry, badgeW, twoLine ? 20f : rh),
                             Palette.Subtle, StringAlignment.Far, StringAlignment.Center, false);
                     }
@@ -2808,6 +3182,187 @@ namespace LoomC
                     x += 10f;
                 }
                 if (x > Width - 16f) break;
+            }
+        }
+    }
+
+    // Quiet Editorial Welcome Canvas (Obsidian Dark / Porcelain Light, zero card clutter)
+    class WelcomeStarterItem
+    {
+        public UiIcon Icon;
+        public Color AccentColor;
+        public string Label;
+        public string Hint;
+        public WelcomeStarterItem(UiIcon icon, Color accent, string label, string hint)
+        {
+            Icon = icon; AccentColor = accent; Label = label; Hint = hint;
+        }
+    }
+
+    class WelcomeSurface : Control
+    {
+        private static Image _markImg;
+        private static bool _markLoaded;
+
+        private string _headline = "LoomC";
+        private string _statusText = "正在检测本地 AI 引擎…";
+        private Color _statusDotColor = Palette.Subtle;
+        private List<WelcomeStarterItem> _starters = new List<WelcomeStarterItem>();
+        private RectangleF[] _rowRects = new RectangleF[0];
+        private int _hoverIdx = -1;
+
+        public event Action<int> StarterClicked;
+
+        public WelcomeSurface()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Palette.CanvasBg;
+            AllowDrop = true;
+        }
+
+        private static Image GetMark()
+        {
+            if (_markLoaded) return _markImg;
+            _markLoaded = true;
+            try
+            {
+                System.IO.Stream s = typeof(WelcomeSurface).Assembly.GetManifestResourceStream("LoomC.mark.png");
+                if (s != null) { using (s) using (Image tmp = Image.FromStream(s)) _markImg = new Bitmap(tmp); }
+            }
+            catch { _markImg = null; }
+            return _markImg;
+        }
+
+        public void SetHeader(string headline, string statusText, Color statusDotColor)
+        {
+            _headline = headline ?? "LoomC";
+            _statusText = statusText ?? "";
+            _statusDotColor = statusDotColor;
+            Invalidate();
+        }
+
+        public void SetStarters(List<WelcomeStarterItem> starters)
+        {
+            _starters = starters ?? new List<WelcomeStarterItem>();
+            _rowRects = new RectangleF[_starters.Count];
+            _hoverIdx = -1;
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int hit = -1;
+            for (int i = 0; i < _rowRects.Length; i++)
+                if (_rowRects[i].Contains(e.Location)) { hit = i; break; }
+            if (_hoverIdx != hit) { _hoverIdx = hit; Invalidate(); }
+            Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hoverIdx != -1) { _hoverIdx = -1; Cursor = Cursors.Default; Invalidate(); }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                for (int i = 0; i < _rowRects.Length; i++)
+                {
+                    if (_rowRects[i].Contains(e.Location))
+                    {
+                        Action<int> h = StarterClicked;
+                        if (h != null) h(i);
+                        break;
+                    }
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Palette.CanvasBg);
+
+            int colW = Math.Min(748, Math.Max(420, Width - 56));
+            float colX = Math.Max(24f, (Width - colW) / 2f);
+            float rowH = 40f;
+            float rowGap = 3f;
+            float headerH = 66f;
+            float listGap = 20f;
+            float totalH = headerH + listGap + _starters.Count * (rowH + rowGap);
+            float startY = Math.Max(24f, Math.Min((Height - totalH) * 0.72f, Height - totalH - 28f));
+
+            // 1. Calm brand mark + headline + live readiness indicator
+            Image mark = GetMark();
+            float markSz = 26f;
+            float tx = colX + 8f;
+            if (mark != null)
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(mark, new RectangleF(tx, startY + 2f, markSz, markSz));
+            }
+            else
+            {
+                UiIcons.Draw(g, UiIcon.BrandMark, new RectangleF(tx, startY + 2f, markSz, markSz), Palette.Primary);
+            }
+
+            UiText.Draw(g, _headline, UiFonts.Display,
+                new RectangleF(tx + markSz + 12f, startY, colW - markSz - 28f, 30f),
+                Palette.Ink, StringAlignment.Near, StringAlignment.Center, true);
+
+            float subY = startY + 38f;
+            UiIcons.Draw(g, UiIcon.Dot, new RectangleF(tx + 2f, subY + 5f, 7f, 7f), _statusDotColor);
+            UiText.Draw(g, _statusText, UiFonts.Small,
+                new RectangleF(tx + 16f, subY, colW - 30f, 18f),
+                Palette.Muted, StringAlignment.Near, StringAlignment.Center, true);
+
+            // 2. Quiet borderless starter rows (zero card boxes, soft hover elevation)
+            float y = startY + headerH + listGap;
+            if (_rowRects.Length != _starters.Count) _rowRects = new RectangleF[_starters.Count];
+            for (int i = 0; i < _starters.Count; i++)
+            {
+                WelcomeStarterItem item = _starters[i];
+                RectangleF rr = new RectangleF(colX, y, colW, rowH);
+                _rowRects[i] = rr;
+                bool hov = (i == _hoverIdx);
+
+                if (hov)
+                {
+                    using (GraphicsPath hp = Gfx.RoundRect(rr, 10f))
+                    using (SolidBrush hb = new SolidBrush(Palette.RowHover))
+                        g.FillPath(hb, hp);
+                }
+
+                // Subtle 26x26 icon badge with quiet semantic tint
+                RectangleF ib = new RectangleF(rr.X + 8f, rr.Y + (rowH - 26f) / 2f, 26f, 26f);
+                Color badgeBg = Color.FromArgb(Palette.IsDark ? 26 : 22, item.AccentColor);
+                using (GraphicsPath ip = Gfx.RoundRect(ib, 7f))
+                using (SolidBrush ibr = new SolidBrush(badgeBg))
+                    g.FillPath(ibr, ip);
+                UiIcons.Draw(g, item.Icon, new RectangleF(ib.X + 6f, ib.Y + 6f, 14f, 14f), item.AccentColor);
+
+                float rightPad = 14f;
+                if (hov && !string.IsNullOrEmpty(item.Hint))
+                {
+                    int hw = UiText.MeasureWidth(g, item.Hint, UiFonts.Tiny);
+                    UiText.Draw(g, item.Hint, UiFonts.Tiny,
+                        new RectangleF(rr.Right - hw - 14f, rr.Y, hw, rowH),
+                        Palette.Subtle, StringAlignment.Far, StringAlignment.Center, false);
+                    rightPad = hw + 22f;
+                }
+
+                UiText.Draw(g, item.Label, UiFonts.Body,
+                    new RectangleF(ib.Right + 12f, rr.Y, Math.Max(40f, rr.Right - ib.Right - rightPad - 16f), rowH),
+                    hov ? Palette.Ink : Palette.InkBody, StringAlignment.Near, StringAlignment.Center, true);
+
+                y += rowH + rowGap;
             }
         }
     }

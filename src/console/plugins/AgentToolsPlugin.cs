@@ -1084,6 +1084,7 @@ namespace LoomC
             detailPanel.Radius = 10;
             detailPanel.FillColor = Palette.FlatSurface;
             detailPanel.BorderColor = Palette.Border;
+            detailPanel.TopHighlight = true;
             this.Controls.Add(detailPanel);
 
             var detailTextBox = new TextBox();
@@ -1097,6 +1098,7 @@ namespace LoomC
             detailTextBox.Text = argsDetail;
             detailTextBox.Location = new Point(12, 10);
             detailTextBox.Size = new Size(372, 106);
+            detailTextBox.HandleCreated += delegate { Native.ApplyScrollTheme(detailTextBox); };
             detailPanel.Controls.Add(detailTextBox);
 
             _autoApproveCheck = new ModernCheckBox();
@@ -1157,7 +1159,7 @@ namespace LoomC
             _btnAllow.HoverColor = Palette.PrimaryHover;
             _btnAllow.PressColor = Palette.PrimaryPress;
             _btnAllow.BorderColor = Color.Transparent;
-            _btnAllow.TextColor = Color.White;
+            _btnAllow.TextColor = Palette.OnPrimary;
             _btnAllow.Click += new EventHandler(BtnAllow_Click);
             this.Controls.Add(_btnAllow);
 

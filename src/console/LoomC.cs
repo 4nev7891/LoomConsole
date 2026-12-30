@@ -132,8 +132,8 @@ namespace LoomC
                 RoundPanel rp = new RoundPanel();
                 rp.Radius = 16;
                 rp.FillColor = Palette.UserBubbleBg;
-                rp.BorderColor = Color.Transparent;
-                rp.BorderWidth = 0f;
+                rp.BorderColor = Palette.Border;
+                rp.BorderWidth = 1f;
                 _card = rp;
                 Controls.Add(_card);
 
@@ -206,12 +206,12 @@ namespace LoomC
                 _card.Controls.Add(_hdrBadge);
 
                 _thinkToggle = new PillButton();
-                _thinkToggle.Radius = 8;
+                _thinkToggle.Radius = 9;
                 _thinkToggle.Font = UiFonts.Tiny;
                 _thinkToggle.FillColor = Palette.FlatSurface;
-                _thinkToggle.HoverColor = Palette.Surface;
-                _thinkToggle.PressColor = Palette.SurfaceHover;
-                _thinkToggle.BorderColor = Color.Transparent;
+                _thinkToggle.HoverColor = Palette.SurfaceHover;
+                _thinkToggle.PressColor = Palette.SurfaceActive;
+                _thinkToggle.BorderColor = Palette.Border;
                 _thinkToggle.TextColor = Palette.Muted;
                 _thinkToggle.LeftIcon = UiIcon.ChevronRight;
                 _thinkToggle.IconSize = 11;
@@ -229,7 +229,7 @@ namespace LoomC
                 _thinkCard = new RoundPanel();
                 _thinkCard.Radius = 10;
                 _thinkCard.FillColor = Palette.ThinkBg;
-                _thinkCard.BorderColor = Palette.BorderSubtle;
+                _thinkCard.BorderColor = Palette.Border;
                 _thinkCard.BorderWidth = 1f;
                 _thinkCard.Visible = false;
                 _card.Controls.Add(_thinkCard);
@@ -240,12 +240,12 @@ namespace LoomC
                 _thinkCard.Controls.Add(_thinkBox);
 
                 _toolsToggle = new PillButton();
-                _toolsToggle.Radius = 8;
+                _toolsToggle.Radius = 9;
                 _toolsToggle.Font = UiFonts.Tiny;
                 _toolsToggle.FillColor = Palette.FlatSurface;
-                _toolsToggle.HoverColor = Palette.Surface;
-                _toolsToggle.PressColor = Palette.SurfaceHover;
-                _toolsToggle.BorderColor = Color.Transparent;
+                _toolsToggle.HoverColor = Palette.SurfaceHover;
+                _toolsToggle.PressColor = Palette.SurfaceActive;
+                _toolsToggle.BorderColor = Palette.Border;
                 _toolsToggle.TextColor = Palette.Muted;
                 _toolsToggle.LeftIcon = UiIcon.Terminal;
                 _toolsToggle.IconSize = 11;
@@ -263,7 +263,7 @@ namespace LoomC
                 _toolsCard = new RoundPanel();
                 _toolsCard.Radius = 10;
                 _toolsCard.FillColor = Palette.FlatSurface;
-                _toolsCard.BorderColor = Palette.BorderSubtle;
+                _toolsCard.BorderColor = Palette.Border;
                 _toolsCard.BorderWidth = 1f;
                 _toolsCard.Visible = false;
                 _card.Controls.Add(_toolsCard);
@@ -338,6 +338,39 @@ namespace LoomC
 
         public void SetUsageVisible(bool visible) { _showUsage = visible; if (Msg.Role == "assistant") { RefreshFooter(); LayoutFooterControls(); } }
 
+        public void ApplyTheme()
+        {
+            BackColor = Palette.CanvasBg;
+            if (Msg.Role == "user")
+            {
+                RoundPanel rp = _card as RoundPanel;
+                if (rp != null) { rp.FillColor = Palette.UserBubbleBg; rp.BorderColor = Palette.Border; }
+                if (_userAttachLbl != null) _userAttachLbl.ForeColor = Palette.Muted;
+                _bodyBox.BackColor = Palette.UserBubbleBg; _bodyBox.ForeColor = Palette.Ink;
+                RenderPlain(_bodyBox, Msg.Content);
+                if (_footerRow != null) _footerRow.BackColor = Palette.CanvasBg;
+            }
+            else
+            {
+                _card.BackColor = Palette.CanvasBg;
+                if (_hdrName != null) _hdrName.ForeColor = Palette.Ink;
+                if (_thinkToggle != null) { _thinkToggle.FillColor = Palette.FlatSurface; _thinkToggle.HoverColor = Palette.SurfaceHover; _thinkToggle.PressColor = Palette.SurfaceActive; _thinkToggle.BorderColor = Palette.Border; _thinkToggle.TextColor = Palette.Muted; }
+                if (_thinkCard != null) { _thinkCard.FillColor = Palette.ThinkBg; _thinkCard.BorderColor = Palette.Border; }
+                if (_thinkBox != null) { _thinkBox.BackColor = Palette.ThinkBg; _thinkBox.ForeColor = Palette.Muted; Native.ApplyScrollTheme(_thinkBox); }
+                if (_toolsToggle != null) { _toolsToggle.FillColor = Palette.FlatSurface; _toolsToggle.HoverColor = Palette.SurfaceHover; _toolsToggle.PressColor = Palette.SurfaceActive; _toolsToggle.BorderColor = Palette.Border; _toolsToggle.TextColor = Palette.Muted; }
+                if (_toolsCard != null) { _toolsCard.FillColor = Palette.FlatSurface; _toolsCard.BorderColor = Palette.Border; }
+                if (_toolsBox != null) { _toolsBox.BackColor = Palette.FlatSurface; _toolsBox.ForeColor = Palette.Muted; Native.ApplyScrollTheme(_toolsBox); }
+                if (_bodyBox != null) { _bodyBox.BackColor = Palette.CanvasBg; _bodyBox.ForeColor = Palette.InkBody; }
+                if (_footerRow != null) _footerRow.BackColor = Palette.CanvasBg;
+                if (_lblTimeMeta != null) _lblTimeMeta.ForeColor = Palette.Subtle;
+                UpdateContent(_streaming);
+            }
+            if (_btnCopy != null) { _btnCopy.HoverColor = Palette.SurfaceHover; _btnCopy.PressColor = Palette.SurfaceActive; _btnCopy.IconColor = Palette.Muted; }
+            if (_btnRegen != null) { _btnRegen.HoverColor = Palette.SurfaceHover; _btnRegen.PressColor = Palette.SurfaceActive; _btnRegen.IconColor = Palette.Muted; }
+            if (_btnRecall != null) { _btnRecall.HoverColor = Palette.SurfaceHover; _btnRecall.PressColor = Palette.SurfaceActive; _btnRecall.IconColor = Palette.Muted; }
+            Invalidate(true);
+        }
+
         private Tuple<string, string, List<UsageRow>> BuildUsageData()
         {
             long total = (long)Msg.PromptTokens + (long)Msg.CompletionTokens;
@@ -364,6 +397,7 @@ namespace LoomC
             rtb.DetectUrls = false;
             rtb.WordWrap = true;
             rtb.TabStop = false;
+            rtb.HandleCreated += delegate { Native.ApplyScrollTheme(rtb); };
             return rtb;
         }
 
@@ -486,12 +520,12 @@ namespace LoomC
                     if (inCode)
                     {
                         string lang = line.Trim().Substring(3).Trim();
-                        if (lang.Length > 0) { box.SelectionFont = UiFonts.Tiny; box.SelectionColor = Palette.Muted; box.SelectionBackColor = Palette.CodeBg; box.AppendText(lang + "\n"); }
+                        if (lang.Length > 0) { box.SelectionFont = UiFonts.MonoSmall; box.SelectionColor = Palette.Muted; box.SelectionBackColor = Palette.CodeBg; box.AppendText("  " + lang + "\n"); }
                     }
-                    else { box.SelectionBackColor = Palette.CanvasBg; box.AppendText("\n"); }
+                    else { box.SelectionBackColor = Palette.CanvasBg; if (i < lines.Length - 1) box.AppendText("\n"); }
                     continue;
                 }
-                if (inCode) { box.SelectionFont = UiFonts.Code; box.SelectionColor = Palette.Ink; box.SelectionBackColor = Palette.CodeBg; box.AppendText(line + (i < lines.Length - 1 ? "\n" : "")); continue; }
+                if (inCode) { box.SelectionFont = UiFonts.Code; box.SelectionColor = Palette.Ink; box.SelectionBackColor = Palette.CodeBg; box.AppendText("  " + line + (i < lines.Length - 1 ? "\n" : "")); continue; }
                 box.SelectionBackColor = Palette.CanvasBg;
                 string trim = line.TrimStart();
                 if (trim.StartsWith("### ") || trim.StartsWith("## ") || trim.StartsWith("# "))
@@ -548,7 +582,7 @@ namespace LoomC
 
         public void LayoutForWidth(int containerWidth)
         {
-            int colWidth = Math.Min(760, Math.Max(360, containerWidth - 56));
+            int colWidth = Math.Min(748, Math.Max(380, containerWidth - 56));
             int colLeft = Math.Max(24, (containerWidth - colWidth) / 2);
             Width = containerWidth;
 
@@ -692,16 +726,23 @@ namespace LoomC
         private RoundPanel _sheet;
         private Panel _topBar;
         private FlowLayoutPanel _chatFlow;
+        private WelcomeSurface _welcomePanel;
         private Panel _composerHost;
+        private RoundPanel _composerTray;
         private RoundPanel _composerCard;
         private PlaceholderTextBox _inputBox;
         private PillButton _sendBtn;
+        private ToolTip _tip;
 
-        // Sidebar widgets (flat on #F4F4F5 — zero white box!)
+        // Sidebar widgets
+        private PillButton _btnNew;
+        private RoundPanel _telemetryCard;
         private CleanLabel _lblStatus;
         private CleanLabel _lblSpeed;
+        private CleanLabel _lblVk;
         private CleanLabel _lblVramVal;
         private SlimProgress _barVram;
+        private CleanLabel _lblRk;
         private CleanLabel _lblRamVal;
         private SlimProgress _barRam;
         private SegmentedControl _tabs;
@@ -709,6 +750,7 @@ namespace LoomC
         private HierarchyTreeView _jobsTree;
         private Panel _sideFoot;
         private PillButton _btnPower;
+        private IconButton _btnTheme;
         private IconButton _btnSettings;
 
         // Sheet header widgets
@@ -721,8 +763,9 @@ namespace LoomC
 
         // Composer toolbar & attachments
         private PillButton _permPill;
+        private PopupMenuForm _permPopup;
         private AttachmentStripControl _attachStrip;
-        private PillButton _btnAttach;
+        private IconButton _btnAttach;
         private IconButton _btnTpl;
         private PillButton _btnWebToggle;
         private PillButton _btnCompToggle;
@@ -791,6 +834,7 @@ namespace LoomC
             ContextConfigStore.SetConfigPath(_backend.ConfigPath);
             _ctxCfg = ContextConfigStore.Load();
             _prefs = ConsolePrefs.Load();
+            Palette.ApplyTheme(!string.Equals(_prefs.Theme, "light", StringComparison.OrdinalIgnoreCase));
 
             DoubleBuffered = true;
             BuildUi();
@@ -820,6 +864,8 @@ namespace LoomC
             if (disposing)
             {
                 try { Application.RemoveMessageFilter(this); } catch { }
+                if (_permPopup != null && !_permPopup.IsDisposed) { try { _permPopup.Close(); } catch { } }
+                if (_tip != null) { try { _tip.Dispose(); } catch { } _tip = null; }
             }
             base.Dispose(disposing);
         }
@@ -1050,10 +1096,13 @@ namespace LoomC
             if (File.Exists(AppPaths.IconPath)) { try { Icon = new Icon(AppPaths.IconPath); } catch { } }
             else { try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { } }
 
-            // ---- Integrated Unified Top Shell Strip (_winBar — identical #F4F4F5 to sidebar & frame!) ----
+            // ---- Integrated Unified Top Shell Strip (_winBar — 36px slim chrome) ----
+            _tip = new ToolTip();
+            _tip.InitialDelay = 400;
+
             _winBar = new Panel();
             _winBar.Dock = DockStyle.Top;
-            _winBar.Height = 38;
+            _winBar.Height = 36;
             _winBar.BackColor = Palette.ShellBg;
             _winBar.MouseDown += DragWindowFromControl;
             _winBar.DoubleClick += delegate { ToggleMaximize(); };
@@ -1061,8 +1110,8 @@ namespace LoomC
             Controls.Add(_winBar);
 
             BrandAvatarBox logo = new BrandAvatarBox();
-            logo.Size = new Size(22, 22);
-            logo.Location = new Point(13, 8);
+            logo.Size = new Size(20, 20);
+            logo.Location = new Point(14, 8);
             logo.Cursor = Cursors.Hand;
             logo.Click += async delegate { await OpenBackendManagerAsync(); };
             _winBar.Controls.Add(logo);
@@ -1071,7 +1120,7 @@ namespace LoomC
             _lblBrandTitle.Text = "LoomC";
             _lblBrandTitle.Font = UiFonts.SmallBold;
             _lblBrandTitle.ForeColor = Palette.Ink;
-            _lblBrandTitle.Location = new Point(42, 9);
+            _lblBrandTitle.Location = new Point(40, 8);
             _lblBrandTitle.Size = new Size(56, 20);
             _lblBrandTitle.Cursor = Cursors.Hand;
             _lblBrandTitle.MouseDown += DragWindowFromControl;
@@ -1080,10 +1129,10 @@ namespace LoomC
 
             _lblBrandSub = new CleanLabel();
             _lblBrandSub.Text = FormatBrandSubtitle();
-            _lblBrandSub.Font = UiFonts.Tiny;
-            _lblBrandSub.ForeColor = Palette.Muted;
-            _lblBrandSub.Location = new Point(170, 10);
-            _lblBrandSub.Size = new Size(220, 19);
+            _lblBrandSub.Font = UiFonts.MonoSmall;
+            _lblBrandSub.ForeColor = Palette.Subtle;
+            _lblBrandSub.Location = new Point(102, 9);
+            _lblBrandSub.Size = new Size(240, 18);
             _lblBrandSub.MouseDown += DragWindowFromControl;
             _winBar.Controls.Add(_lblBrandSub);
 
@@ -1099,97 +1148,106 @@ namespace LoomC
             _btnClose.Click += delegate { Close(); };
             _winBar.Controls.Add(_btnClose);
 
-            // ---- Flat Left Sidebar (ZERO seam into _winBar, #F4F4F5!) ----
+            // ---- Refined Left Sidebar (246px, quiet elevated controls) ----
             _sidebar = new Panel();
             _sidebar.Dock = DockStyle.Left;
-            _sidebar.Width = 242;
+            _sidebar.Width = 246;
             _sidebar.BackColor = Palette.ShellBg;
             _sidebar.Resize += delegate { LayoutSidebarLists(); };
             Controls.Add(_sidebar);
             _sidebar.BringToFront();
 
-            PillButton btnNew = new PillButton();
-            btnNew.Text = "新对话";
-            btnNew.LeftIcon = UiIcon.Plus;
-            btnNew.IconSize = 13; btnNew.IconGap = 6;
-            btnNew.Font = UiFonts.SmallBold;
-            btnNew.Radius = 9;
-            btnNew.FillColor = Palette.Primary;
-            btnNew.HoverColor = Palette.PrimaryHover;
-            btnNew.PressColor = Palette.PrimaryPress;
-            btnNew.BorderColor = Color.Transparent;
-            btnNew.TextColor = Color.White;
-            btnNew.Location = new Point(14, 6);
-            btnNew.Size = new Size(214, 34);
-            btnNew.Click += delegate { if (!_isGenerating) { if (_viewingJobsTab) SwitchSidebarTab(false); CreateNewSession(true); } };
-            _sidebar.Controls.Add(btnNew);
+            _btnNew = new PillButton();
+            _btnNew.Text = "新对话";
+            _btnNew.RightHint = "Ctrl+N";
+            _btnNew.LeftIcon = UiIcon.Plus;
+            _btnNew.IconSize = 13; _btnNew.IconGap = 7; _btnNew.PaddingX = 11;
+            _btnNew.HAlign = StringAlignment.Near;
+            _btnNew.Font = UiFonts.SmallBold;
+            _btnNew.Radius = 10;
+            _btnNew.FillColor = Palette.TrayBg;
+            _btnNew.HoverColor = Palette.SurfaceHover;
+            _btnNew.PressColor = Palette.SurfaceActive;
+            _btnNew.BorderColor = Palette.Border;
+            _btnNew.TextColor = Palette.Ink;
+            _btnNew.IconColor = Palette.Muted;
+            _btnNew.TopHighlight = true;
+            _btnNew.Location = new Point(14, 6);
+            _btnNew.Size = new Size(218, 34);
+            _btnNew.Click += delegate { if (!_isGenerating) { if (_viewingJobsTab) SwitchSidebarTab(false); CreateNewSession(true); } };
+            _sidebar.Controls.Add(_btnNew);
 
-            // Flat Telemetry Section (directly on #F4F4F5 — NO white bordered box!)
+            // Compact Telemetry Instrument Card (tabular MonoSmall numbers)
+            _telemetryCard = new RoundPanel();
+            _telemetryCard.Radius = 11;
+            _telemetryCard.FillColor = Palette.TrayBg;
+            _telemetryCard.BorderColor = Palette.BorderSubtle;
+            _telemetryCard.BorderWidth = 1f;
+            _telemetryCard.TopHighlight = true;
+            _telemetryCard.Location = new Point(14, 50);
+            _telemetryCard.Size = new Size(218, 88);
+            _sidebar.Controls.Add(_telemetryCard);
+
             _lblStatus = new CleanLabel();
             _lblStatus.LeftIcon = UiIcon.Dot; _lblStatus.IconSize = 7; _lblStatus.IconGap = 6;
             _lblStatus.IconColor = Palette.Subtle;
             _lblStatus.Text = "检测中";
             _lblStatus.Font = UiFonts.SmallBold; _lblStatus.ForeColor = Palette.Ink;
-            _lblStatus.Location = new Point(16, 52); _lblStatus.Size = new Size(108, 18);
-            _sidebar.Controls.Add(_lblStatus);
+            _lblStatus.Location = new Point(12, 9); _lblStatus.Size = new Size(100, 18);
+            _telemetryCard.Controls.Add(_lblStatus);
 
             _lblSpeed = new CleanLabel();
-            _lblSpeed.Text = ""; _lblSpeed.Font = UiFonts.Tiny; _lblSpeed.ForeColor = Palette.Muted;
+            _lblSpeed.Text = ""; _lblSpeed.Font = UiFonts.MonoSmall; _lblSpeed.ForeColor = Palette.Muted;
             _lblSpeed.HAlign = StringAlignment.Far;
-            _lblSpeed.Location = new Point(124, 52); _lblSpeed.Size = new Size(102, 18);
-            _sidebar.Controls.Add(_lblSpeed);
+            _lblSpeed.Location = new Point(112, 9); _lblSpeed.Size = new Size(94, 18);
+            _telemetryCard.Controls.Add(_lblSpeed);
 
-            CleanLabel lblVk = new CleanLabel();
-            lblVk.Text = "显存"; lblVk.Font = UiFonts.Tiny; lblVk.ForeColor = Palette.Muted;
-            lblVk.Location = new Point(16, 76); lblVk.Size = new Size(42, 15);
-            _sidebar.Controls.Add(lblVk);
+            _lblVk = new CleanLabel();
+            _lblVk.Text = "显存"; _lblVk.Font = UiFonts.Tiny; _lblVk.ForeColor = Palette.Muted;
+            _lblVk.Location = new Point(12, 34); _lblVk.Size = new Size(36, 15);
+            _telemetryCard.Controls.Add(_lblVk);
 
             _lblVramVal = new CleanLabel();
-            _lblVramVal.Text = "—"; _lblVramVal.Font = UiFonts.Tiny; _lblVramVal.ForeColor = Palette.InkBody;
+            _lblVramVal.Text = "—"; _lblVramVal.Font = UiFonts.MonoSmall; _lblVramVal.ForeColor = Palette.InkBody;
             _lblVramVal.HAlign = StringAlignment.Far;
-            _lblVramVal.Location = new Point(62, 76); _lblVramVal.Size = new Size(164, 15);
-            _sidebar.Controls.Add(_lblVramVal);
+            _lblVramVal.Location = new Point(52, 34); _lblVramVal.Size = new Size(154, 15);
+            _telemetryCard.Controls.Add(_lblVramVal);
 
             _barVram = new SlimProgress();
-            _barVram.Location = new Point(16, 94); _barVram.Size = new Size(210, 3);
-            _barVram.BarColor = Palette.Primary;
-            _sidebar.Controls.Add(_barVram);
+            _barVram.Location = new Point(12, 51); _barVram.Size = new Size(194, 3);
+            _barVram.BarColor = Palette.IsDark ? Color.FromArgb(148, 163, 184) : Palette.Primary;
+            _telemetryCard.Controls.Add(_barVram);
 
-            CleanLabel lblRk = new CleanLabel();
-            lblRk.Text = "内存"; lblRk.Font = UiFonts.Tiny; lblRk.ForeColor = Palette.Muted;
-            lblRk.Location = new Point(16, 106); lblRk.Size = new Size(42, 15);
-            _sidebar.Controls.Add(lblRk);
+            _lblRk = new CleanLabel();
+            _lblRk.Text = "内存"; _lblRk.Font = UiFonts.Tiny; _lblRk.ForeColor = Palette.Muted;
+            _lblRk.Location = new Point(12, 60); _lblRk.Size = new Size(36, 15);
+            _telemetryCard.Controls.Add(_lblRk);
 
             _lblRamVal = new CleanLabel();
-            _lblRamVal.Text = "—"; _lblRamVal.Font = UiFonts.Tiny; _lblRamVal.ForeColor = Palette.InkBody;
+            _lblRamVal.Text = "—"; _lblRamVal.Font = UiFonts.MonoSmall; _lblRamVal.ForeColor = Palette.InkBody;
             _lblRamVal.HAlign = StringAlignment.Far;
-            _lblRamVal.Location = new Point(62, 106); _lblRamVal.Size = new Size(164, 15);
-            _sidebar.Controls.Add(_lblRamVal);
+            _lblRamVal.Location = new Point(52, 60); _lblRamVal.Size = new Size(154, 15);
+            _telemetryCard.Controls.Add(_lblRamVal);
 
             _barRam = new SlimProgress();
-            _barRam.Location = new Point(16, 124); _barRam.Size = new Size(210, 3);
-            _barRam.BarColor = Palette.Muted;
-            _sidebar.Controls.Add(_barRam);
-
-            Panel hwDiv = new Panel();
-            hwDiv.BackColor = Palette.Border;
-            hwDiv.Location = new Point(14, 139); hwDiv.Size = new Size(214, 1);
-            _sidebar.Controls.Add(hwDiv);
+            _barRam.Location = new Point(12, 77); _barRam.Size = new Size(194, 3);
+            _barRam.BarColor = Palette.IsDark ? Color.FromArgb(100, 110, 130) : Palette.Muted;
+            _telemetryCard.Controls.Add(_barRam);
 
             _tabs = new SegmentedControl();
             _tabs.LeftText = "对话"; _tabs.RightText = "工单";
-            _tabs.Location = new Point(14, 150); _tabs.Size = new Size(214, 30);
+            _tabs.Location = new Point(14, 148); _tabs.Size = new Size(218, 30);
             _tabs.SelectedIndexChanged += delegate { SwitchSidebarTab(_tabs.SelectedIndex == 1); };
             _sidebar.Controls.Add(_tabs);
 
-            // Flat single-row footer (Power + UNIQUE Settings gear icon)
+            // Clean single-row footer (Power + Live Theme Toggle + Settings)
             _sideFoot = new Panel();
             _sideFoot.Dock = DockStyle.Bottom;
             _sideFoot.Height = 46;
             _sideFoot.BackColor = Palette.ShellBg;
             _sideFoot.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Palette.Border, 1f))
+                using (Pen p = new Pen(Palette.BorderSubtle, 1f))
                     e.Graphics.DrawLine(p, 14, 0, _sideFoot.Width - 14, 0);
             };
             _sidebar.Controls.Add(_sideFoot);
@@ -1201,10 +1259,21 @@ namespace LoomC
             _btnPower.FillColor = Color.Transparent; _btnPower.HoverColor = Palette.ShellHover; _btnPower.PressColor = Palette.ShellActive;
             _btnPower.BorderColor = Color.Transparent;
             _btnPower.TextColor = Palette.InkBody;
-            _btnPower.Location = new Point(12, 8); _btnPower.Size = new Size(182, 30);
+            _btnPower.Location = new Point(12, 8); _btnPower.Size = new Size(150, 30);
             _btnPower.HAlign = StringAlignment.Near; _btnPower.PaddingX = 10;
             _btnPower.Click += async delegate { await TogglePowerAsync(); };
             _sideFoot.Controls.Add(_btnPower);
+
+            _btnTheme = new IconButton(Palette.IsDark ? UiIcon.Sun : UiIcon.Moon, 30);
+            _btnTheme.Radius = 8;
+            _btnTheme.FillColor = Color.Transparent;
+            _btnTheme.HoverColor = Palette.ShellHover;
+            _btnTheme.PressColor = Palette.ShellActive;
+            _btnTheme.BorderColor = Color.Transparent;
+            _btnTheme.Location = new Point(168, 8); _btnTheme.Size = new Size(30, 30);
+            _btnTheme.Click += delegate { ToggleThemeLive(); };
+            _tip.SetToolTip(_btnTheme, "切换暗黑 / 浅色外观");
+            _sideFoot.Controls.Add(_btnTheme);
 
             _btnSettings = new IconButton(UiIcon.Gear, 30);
             _btnSettings.Radius = 8;
@@ -1212,12 +1281,13 @@ namespace LoomC
             _btnSettings.HoverColor = Palette.ShellHover;
             _btnSettings.PressColor = Palette.ShellActive;
             _btnSettings.BorderColor = Color.Transparent;
-            _btnSettings.Location = new Point(198, 8); _btnSettings.Size = new Size(30, 30);
+            _btnSettings.Location = new Point(202, 8); _btnSettings.Size = new Size(30, 30);
             _btnSettings.Click += async delegate { await OpenSettingsDialogAsync(); };
+            _tip.SetToolTip(_btnSettings, "设置 (Ctrl+,)");
             _sideFoot.Controls.Add(_btnSettings);
 
             _historyTree = new HierarchyTreeView();
-            _historyTree.RowHeight = 32; _historyTree.IndentPx = 0;
+            _historyTree.RowHeight = 33; _historyTree.IndentPx = 0;
             _historyTree.BgColor = Palette.ShellBg; _historyTree.EmptyText = "暂无对话";
             _historyTree.ShowDeleteOnHover = true;
             _historyTree.ItemSelected += delegate(TreeItem item)
@@ -1246,7 +1316,7 @@ namespace LoomC
             _sidebar.Controls.Add(_jobsTree);
             _sideFoot.BringToFront();
 
-            // ---- Inset Rounded Pure-White Workspace Sheet (Antigravity / Linear Aesthetic!) ----
+            // ---- Inset Rounded Workspace Sheet (Obsidian Dark / Porcelain Light) ----
             _sheetHost = new Panel();
             _sheetHost.Dock = DockStyle.Fill;
             _sheetHost.BackColor = Palette.ShellBg;
@@ -1256,11 +1326,11 @@ namespace LoomC
 
             _sheet = new RoundPanel();
             _sheet.Dock = DockStyle.Fill;
-            _sheet.Radius = 12;
+            _sheet.Radius = 14;
             _sheet.FillColor = Palette.CanvasBg;
             _sheet.BorderColor = Palette.Border;
             _sheet.BorderWidth = 1f;
-            _sheet.Padding = new Padding(2, 9, 2, 9);
+            _sheet.Padding = new Padding(2, 8, 2, 8);
             _sheetHost.Controls.Add(_sheet);
 
             _topBar = new Panel();
@@ -1279,12 +1349,12 @@ namespace LoomC
             _lblSessionTitle.Text = "新对话";
             _lblSessionTitle.Font = UiFonts.Heading;
             _lblSessionTitle.ForeColor = Palette.Ink;
-            _lblSessionTitle.Location = new Point(22, 5);
+            _lblSessionTitle.Location = new Point(22, 6);
             _lblSessionTitle.Size = new Size(340, 26);
             _topBar.Controls.Add(_lblSessionTitle);
 
             _topBreadcrumb = new BreadcrumbBar();
-            _topBreadcrumb.Location = new Point(18, 4);
+            _topBreadcrumb.Location = new Point(18, 5);
             _topBreadcrumb.Size = new Size(460, 28);
             _topBreadcrumb.Visible = false;
             _topBreadcrumb.SegmentClicked += delegate(int idx, object tag)
@@ -1306,36 +1376,92 @@ namespace LoomC
             _btnBackendSwitch.LeftIcon = UiIcon.Server; _btnBackendSwitch.IconSize = 12; _btnBackendSwitch.IconGap = 5;
             _btnBackendSwitch.Font = UiFonts.Small; _btnBackendSwitch.Radius = 8;
             _btnBackendSwitch.FillColor = Palette.FlatSurface; _btnBackendSwitch.HoverColor = Palette.SurfaceHover; _btnBackendSwitch.PressColor = Palette.SurfaceActive;
-            _btnBackendSwitch.BorderColor = Color.Transparent; _btnBackendSwitch.TextColor = Palette.Ink;
-            _btnBackendSwitch.Size = new Size(92, 28);
+            _btnBackendSwitch.BorderColor = Palette.Border; _btnBackendSwitch.TextColor = Palette.Ink;
+            _btnBackendSwitch.Size = new Size(92, 26);
             _btnBackendSwitch.Visible = false;
             _btnBackendSwitch.Click += async delegate { await OpenBackendManagerAsync(); };
             _topBar.Controls.Add(_btnBackendSwitch);
 
-            // Flat Composer Host
+            // ---- SIGNATURE: Concentric Nested Composer Dock (R_outer=18, inset=4, R_inner=14) ----
             _composerHost = new Panel();
             _composerHost.Dock = DockStyle.Bottom;
-            _composerHost.Height = 116;
+            _composerHost.Height = 160;
             _composerHost.BackColor = Palette.CanvasBg;
             _composerHost.Resize += delegate { LayoutComposer(); };
             _sheet.Controls.Add(_composerHost);
 
+            _composerTray = new RoundPanel();
+            _composerTray.Radius = 18;
+            _composerTray.FillColor = Palette.TrayBg;
+            _composerTray.BorderColor = Palette.Border;
+            _composerTray.BorderWidth = 1f;
+            _composerTray.AllowDrop = true;
+            _composerHost.Controls.Add(_composerTray);
+
+            // Top context strip inside outer tray (Antigravity-inspired quiet flat selectors)
             _permPill = new PillButton();
-            _permPill.Font = UiFonts.TinyBold;
-            _permPill.Radius = 11;
-            _permPill.Height = 22;
+            _permPill.Font = UiFonts.Small;
+            _permPill.Radius = 7;
+            _permPill.Height = 24;
+            _permPill.IconSize = 13;
+            _permPill.IconGap = 5;
+            _permPill.PaddingX = 8;
+            _permPill.HAlign = StringAlignment.Near;
+            _permPill.LeftIcon = UiIcon.Folder;
+            _permPill.RightIcon = UiIcon.ChevronDown;
+            _permPill.FillColor = Color.Transparent;
+            _permPill.HoverColor = Palette.SurfaceHover;
+            _permPill.PressColor = Palette.SurfaceActive;
+            _permPill.BorderColor = Color.Transparent;
+            _permPill.TextColor = Palette.InkBody;
+            _permPill.IconColor = Palette.Muted;
             _permPill.AllowDrop = true;
             _permPill.Click += delegate { ShowPermissionMenu(); };
             WireFileDrop(_permPill);
-            _composerHost.Controls.Add(_permPill);
+            _composerTray.Controls.Add(_permPill);
 
+            _btnCtxPlugin = new PillButton();
+            _btnCtxPlugin.Text = ContextConfig.FormatCtxShort(_ctxCfg.MaxContext);
+            _btnCtxPlugin.LeftIcon = UiIcon.Monitor; _btnCtxPlugin.RightIcon = UiIcon.ChevronDown;
+            _btnCtxPlugin.IconSize = 13; _btnCtxPlugin.IconGap = 5; _btnCtxPlugin.PaddingX = 8;
+            _btnCtxPlugin.HAlign = StringAlignment.Near;
+            _btnCtxPlugin.Font = UiFonts.Small; _btnCtxPlugin.Radius = 7;
+            _btnCtxPlugin.FillColor = Color.Transparent; _btnCtxPlugin.HoverColor = Palette.SurfaceHover; _btnCtxPlugin.PressColor = Palette.SurfaceActive;
+            _btnCtxPlugin.BorderColor = Color.Transparent; _btnCtxPlugin.TextColor = Palette.InkBody; _btnCtxPlugin.IconColor = Palette.Muted;
+            _btnCtxPlugin.Size = new Size(80, 24);
+            _btnCtxPlugin.Click += async delegate { await OpenContextPluginAsync(); };
+            _composerTray.Controls.Add(_btnCtxPlugin);
+
+            _btnWebToggle = MakeMiniTool("联网", UiIcon.Globe);
+            _btnWebToggle.Size = new Size(64, 24);
+            _btnWebToggle.Click += delegate
+            {
+                _prefs.WebSearchEnabled = !_prefs.WebSearchEnabled;
+                ConsolePrefs.Save(_prefs);
+                UpdateToolToggleStyles();
+            };
+            _composerTray.Controls.Add(_btnWebToggle);
+
+            _btnCompToggle = MakeMiniTool("电脑", UiIcon.Terminal);
+            _btnCompToggle.Size = new Size(64, 24);
+            _btnCompToggle.Click += delegate
+            {
+                _prefs.ComputerUseEnabled = !_prefs.ComputerUseEnabled;
+                ConsolePrefs.Save(_prefs);
+                UpdateToolToggleStyles();
+            };
+            _composerTray.Controls.Add(_btnCompToggle);
+            UpdateToolToggleStyles();
+
+            // Inner concentric rounded input card
             _composerCard = new RoundPanel();
             _composerCard.Radius = 14;
-            _composerCard.FillColor = Palette.FlatSurface;
+            _composerCard.FillColor = Palette.CardBg;
             _composerCard.BorderColor = Palette.Border;
             _composerCard.BorderWidth = 1f;
+            _composerCard.TopHighlight = true;
             _composerCard.AllowDrop = true;
-            _composerHost.Controls.Add(_composerCard);
+            _composerTray.Controls.Add(_composerCard);
 
             _attachStrip = new AttachmentStripControl();
             _attachStrip.Visible = false;
@@ -1353,12 +1479,13 @@ namespace LoomC
             _inputBox = new PlaceholderTextBox();
             _inputBox.Multiline = true; _inputBox.AcceptsReturn = true; _inputBox.AcceptsTab = true;
             _inputBox.BorderStyle = BorderStyle.None;
-            _inputBox.BackColor = Palette.FlatSurface; _inputBox.ForeColor = Palette.Ink;
-            _inputBox.PlaceholderText = "输入消息，或拖入文件 / 粘贴截图…";
+            _inputBox.BackColor = Palette.CardBg; _inputBox.ForeColor = Palette.Ink;
+            _inputBox.PlaceholderText = "随时提问，拖入文件或工作区，Ctrl+V 粘贴截图…";
             _inputBox.PlaceholderColor = Palette.Subtle;
             _inputBox.Font = UiFonts.Input;
             _inputBox.ScrollBars = ScrollBars.None;
             _inputBox.AllowDrop = true;
+            _inputBox.HandleCreated += delegate { Native.ApplyScrollTheme(_inputBox); };
             _inputBox.TextChanged += delegate
             {
                 int lines = (int)Native.SendMessage(_inputBox.Handle, Native.EM_GETLINECOUNT, IntPtr.Zero, IntPtr.Zero);
@@ -1368,21 +1495,13 @@ namespace LoomC
             };
             _inputBox.GotFocus += delegate
             {
-                _composerCard.FillColor = Palette.CanvasBg;
-                _composerCard.BorderColor = Palette.BorderStrong;
-                _inputBox.BackColor = Palette.CanvasBg;
+                _composerCard.BorderColor = Palette.BorderFocus;
                 _composerCard.Invalidate();
-                _inputBox.Invalidate();
-                if (_attachStrip != null) _attachStrip.Invalidate();
             };
             _inputBox.LostFocus += delegate
             {
-                _composerCard.FillColor = Palette.FlatSurface;
                 _composerCard.BorderColor = Palette.Border;
-                _inputBox.BackColor = Palette.FlatSurface;
                 _composerCard.Invalidate();
-                _inputBox.Invalidate();
-                if (_attachStrip != null) _attachStrip.Invalidate();
             };
             _inputBox.KeyDown += async delegate(object s, KeyEventArgs e)
             {
@@ -1406,69 +1525,47 @@ namespace LoomC
             };
             _composerCard.Controls.Add(_inputBox);
 
-            _btnAttach = MakeMiniTool("文件", UiIcon.Paperclip);
-            _btnAttach.Size = new Size(56, 26);
+            _btnAttach = new IconButton(UiIcon.Plus, 28);
+            _btnAttach.Radius = 8; _btnAttach.IconSize = 15;
+            _btnAttach.HoverColor = Palette.SurfaceHover; _btnAttach.PressColor = Palette.SurfaceActive;
+            _btnAttach.IconColor = Palette.Muted; _btnAttach.HoverIconColor = Palette.Ink;
             _btnAttach.Click += delegate { PickContextFiles(); };
+            _tip.SetToolTip(_btnAttach, "添加文件或图片");
             _composerCard.Controls.Add(_btnAttach);
 
-            _btnTpl = new IconButton(UiIcon.Template, 26);
-            _btnTpl.Radius = 8;
+            _btnTpl = new IconButton(UiIcon.Template, 28);
+            _btnTpl.Radius = 8; _btnTpl.IconSize = 14;
+            _btnTpl.HoverColor = Palette.SurfaceHover; _btnTpl.PressColor = Palette.SurfaceActive;
+            _btnTpl.IconColor = Palette.Muted; _btnTpl.HoverIconColor = Palette.Ink;
             _btnTpl.Click += delegate
             {
                 if (string.IsNullOrWhiteSpace(_inputBox.Text)) _inputBox.Text = TaskTemplate;
                 else _inputBox.AppendText("\r\n\r\n" + TaskTemplate);
                 _inputBox.Focus(); _inputBox.SelectionStart = _inputBox.Text.Length;
             };
+            _tip.SetToolTip(_btnTpl, "插入结构化工单模板");
             _composerCard.Controls.Add(_btnTpl);
 
-            _btnWebToggle = MakeMiniTool("联网", UiIcon.Globe);
-            _btnWebToggle.Size = new Size(56, 26);
-            _btnWebToggle.Click += delegate
-            {
-                _prefs.WebSearchEnabled = !_prefs.WebSearchEnabled;
-                ConsolePrefs.Save(_prefs);
-                UpdateToolToggleStyles();
-            };
-            _composerCard.Controls.Add(_btnWebToggle);
-
-            _btnCompToggle = MakeMiniTool("电脑", UiIcon.Terminal);
-            _btnCompToggle.Size = new Size(56, 26);
-            _btnCompToggle.Click += delegate
-            {
-                _prefs.ComputerUseEnabled = !_prefs.ComputerUseEnabled;
-                ConsolePrefs.Save(_prefs);
-                UpdateToolToggleStyles();
-            };
-            _composerCard.Controls.Add(_btnCompToggle);
-            UpdateToolToggleStyles();
-
             _ddEffort = new ModernDropdown();
-            _ddEffort.Size = new Size(92, 26);
-            _ddEffort.Font = UiFonts.Tiny;
+            _ddEffort.Size = new Size(116, 28);
+            _ddEffort.Font = UiFonts.Small;
             _ddEffort.Radius = 8;
+            _ddEffort.LeftIcon = UiIcon.Sparkle;
+            _ddEffort.IconColor = Palette.AccentBlue;
             _ddEffort.FillColor = Color.Transparent;
             _ddEffort.BorderColor = Color.Transparent;
-            _ddEffort.SetItems(new string[] { "思考: 轻度", "思考: 关闭", "思考: 深度", "思考: 极深" }, _prefs.ReasoningEffortIndex);
+            _ddEffort.SetItems(new string[] { "思考 · 轻度", "思考 · 关闭", "思考 · 深度", "思考 · 极深" }, _prefs.ReasoningEffortIndex);
             _ddEffort.SelectedIndexChanged += delegate { _prefs.ReasoningEffortIndex = _ddEffort.SelectedIndex; ConsolePrefs.Save(_prefs); };
             _composerCard.Controls.Add(_ddEffort);
 
-            _btnCtxPlugin = new PillButton();
-            _btnCtxPlugin.Text = ContextConfig.FormatCtxShort(_ctxCfg.MaxContext);
-            _btnCtxPlugin.LeftIcon = UiIcon.Sliders; _btnCtxPlugin.IconSize = 11; _btnCtxPlugin.IconGap = 4; _btnCtxPlugin.PaddingX = 7;
-            _btnCtxPlugin.Font = UiFonts.Tiny; _btnCtxPlugin.Radius = 8;
-            _btnCtxPlugin.FillColor = Color.Transparent; _btnCtxPlugin.HoverColor = Palette.SurfaceHover; _btnCtxPlugin.PressColor = Palette.SurfaceActive;
-            _btnCtxPlugin.BorderColor = Color.Transparent; _btnCtxPlugin.TextColor = Palette.Muted; _btnCtxPlugin.IconColor = Palette.Muted;
-            _btnCtxPlugin.Size = new Size(64, 26);
-            _btnCtxPlugin.Click += async delegate { await OpenContextPluginAsync(); };
-            _composerCard.Controls.Add(_btnCtxPlugin);
-
             _sendBtn = new PillButton();
-            _sendBtn.Text = "发送"; _sendBtn.LeftIcon = UiIcon.Send; _sendBtn.IconSize = 13; _sendBtn.IconGap = 5;
-            _sendBtn.Font = UiFonts.SmallBold; _sendBtn.Radius = 9;
+            _sendBtn.Text = ""; _sendBtn.LeftIcon = UiIcon.Send; _sendBtn.IconSize = 14; _sendBtn.IconGap = 5;
+            _sendBtn.Font = UiFonts.SmallBold; _sendBtn.Radius = 15; _sendBtn.PaddingX = 0;
             _sendBtn.FillColor = Palette.Primary; _sendBtn.HoverColor = Palette.PrimaryHover; _sendBtn.PressColor = Palette.PrimaryPress;
-            _sendBtn.BorderColor = Color.Transparent; _sendBtn.TextColor = Color.White;
-            _sendBtn.Size = new Size(72, 30);
+            _sendBtn.BorderColor = Color.Transparent; _sendBtn.TextColor = Palette.OnPrimary; _sendBtn.IconColor = Palette.OnPrimary;
+            _sendBtn.Size = new Size(30, 30);
             _sendBtn.Click += async delegate { await HandleSendOrStopAsync(); };
+            _tip.SetToolTip(_sendBtn, "发送消息 (Enter)");
             _composerCard.Controls.Add(_sendBtn);
 
             _lblFootStatus = new CleanLabel();
@@ -1484,9 +1581,18 @@ namespace LoomC
             _chatFlow.AllowDrop = true;
             _chatFlow.BackColor = Palette.CanvasBg;
             _chatFlow.Padding = new Padding(0, 14, 0, 14);
+            _chatFlow.HandleCreated += delegate { Native.ApplyScrollTheme(_chatFlow); };
             _chatFlow.Resize += delegate { RelayoutMessages(); };
             _sheet.Controls.Add(_chatFlow);
             _chatFlow.BringToFront();
+
+            _welcomePanel = new WelcomeSurface();
+            _welcomePanel.Dock = DockStyle.Fill;
+            _welcomePanel.Visible = false;
+            _welcomePanel.SetStarters(BuildWelcomeStarters());
+            _welcomePanel.StarterClicked += delegate(int idx) { HandleWelcomeStarter(idx); };
+            _sheet.Controls.Add(_welcomePanel);
+            _welcomePanel.BringToFront();
 
             _agentWorkspace = new AgentWorkspacePanel(_liveJobsDir);
             _agentWorkspace.SetUsageVisible(_prefs.ShowUsage);
@@ -1498,8 +1604,11 @@ namespace LoomC
 
             WireFileDrop(this);
             WireFileDrop(_chatFlow);
+            WireFileDrop(_welcomePanel);
+            WireFileDrop(_composerTray);
             WireFileDrop(_composerCard);
             WireFileDrop(_inputBox);
+            LayoutWinBar();
 
             KeyDown += async delegate(object s, KeyEventArgs e)
             {
@@ -1605,7 +1714,7 @@ namespace LoomC
         private void LayoutSidebarLists()
         {
             if (_sidebar == null || _historyTree == null || _jobsTree == null || _sideFoot == null) return;
-            int top = 190;
+            int top = 186;
             int h = Math.Max(80, _sidebar.ClientSize.Height - top - _sideFoot.Height - 4);
             _historyTree.SetBounds(8, top, _sidebar.Width - 16, h);
             _jobsTree.SetBounds(8, top, _sidebar.Width - 16, h);
@@ -1626,22 +1735,56 @@ namespace LoomC
 
         private void LayoutComposer()
         {
-            if (_composerHost == null || _composerCard == null || _inputBox == null || _sendBtn == null || _lblFootStatus == null) return;
+            if (_composerHost == null || _composerTray == null || _composerCard == null || _inputBox == null || _sendBtn == null || _lblFootStatus == null) return;
             int stripH = (_attachStrip != null && _attachStrip.Visible) ? _attachStrip.DesiredHeight : 0;
-            int permH = 26;
-            int wantHostH = 116 + permH + stripH;
+            int topBarH = 34;
+            int inset = 4;
+            int cardH = 98 + stripH;
+            int trayH = topBarH + cardH + inset;
+            int wantHostH = trayH + 26;
             if (_composerHost.Height != wantHostH) _composerHost.Height = wantHostH;
 
             int w = _composerHost.ClientSize.Width;
-            int cardW = Math.Min(760, Math.Max(420, w - 56));
-            int left = Math.Max(24, (w - cardW) / 2);
+            int trayW = Math.Min(748, Math.Max(420, w - 56));
+            int left = Math.Max(24, (w - trayW) / 2);
+            _composerTray.Location = new Point(left, 2);
+            _composerTray.Size = new Size(trayW, trayH);
+
+            // Top context strip inside outer tray (y = 5, h = 24)
+            int ctxX = 10;
             if (_permPill != null)
             {
                 RefreshPermissionPill();
-                _permPill.Location = new Point(left, 2);
+                _permPill.Location = new Point(ctxX, 5);
+                ctxX = _permPill.Right + 6;
             }
-            int cardH = 96 + stripH;
-            _composerCard.Location = new Point(left, 2 + permH);
+            if (_btnCtxPlugin != null && _btnCtxPlugin.Visible)
+            {
+                int cw = Math.Max(84, UiText.MeasureSize(_btnCtxPlugin.Text, _btnCtxPlugin.Font).Width + 54);
+                _btnCtxPlugin.Size = new Size(cw, 24);
+                _btnCtxPlugin.Location = new Point(ctxX, 5);
+                ctxX = _btnCtxPlugin.Right + 6;
+            }
+
+            // Quiet right-aligned tool toggles inside outer tray top strip
+            int rx = trayW - 10;
+            if (_btnCompToggle != null)
+            {
+                int wComp = _prefs.ComputerUseEnabled ? 72 : 60;
+                _btnCompToggle.Size = new Size(wComp, 24);
+                _btnCompToggle.Location = new Point(rx - wComp, 5);
+                rx = _btnCompToggle.Left - 4;
+            }
+            if (_btnWebToggle != null)
+            {
+                int wWeb = _prefs.WebSearchEnabled ? 72 : 60;
+                _btnWebToggle.Size = new Size(wWeb, 24);
+                _btnWebToggle.Location = new Point(rx - wWeb, 5);
+            }
+
+            // Inner concentric rounded input card (R_inner = 14 = R_outer 18 - inset 4)
+            int cardW = trayW - inset * 2;
+            _composerCard.Location = new Point(inset, topBarH);
             _composerCard.Size = new Size(cardW, cardH);
 
             int inputTop = 12;
@@ -1651,19 +1794,18 @@ namespace LoomC
                 _attachStrip.Size = new Size(cardW - 24, stripH);
                 inputTop = 10 + stripH;
             }
-            _inputBox.Location = new Point(16, inputTop); _inputBox.Size = new Size(cardW - 32, 42);
+            _inputBox.Location = new Point(15, inputTop);
+            _inputBox.Size = new Size(cardW - 30, 44);
 
             int barY = cardH - 36;
-            int tx = 10;
+            int tx = 9;
             if (_btnAttach != null) { _btnAttach.Location = new Point(tx, barY); tx = _btnAttach.Right + 4; }
             if (_btnTpl != null) { _btnTpl.Location = new Point(tx, barY); tx = _btnTpl.Right + 4; }
-            if (_btnWebToggle != null) { _btnWebToggle.Location = new Point(tx, barY); tx = _btnWebToggle.Right + 4; }
-            if (_btnCompToggle != null) { _btnCompToggle.Location = new Point(tx, barY); tx = _btnCompToggle.Right + 6; }
-            if (_ddEffort != null && _ddEffort.Visible) { _ddEffort.Location = new Point(tx, barY); tx = _ddEffort.Right + 4; }
-            if (_btnCtxPlugin != null && _btnCtxPlugin.Visible) { _btnCtxPlugin.Location = new Point(tx, barY); }
+            if (_ddEffort != null && _ddEffort.Visible) { _ddEffort.Location = new Point(tx, barY); }
 
-            _sendBtn.Location = new Point(cardW - _sendBtn.Width - 10, cardH - 38);
-            _lblFootStatus.Location = new Point(left, _composerCard.Bottom + 4); _lblFootStatus.Size = new Size(cardW, 15);
+            _sendBtn.Location = new Point(cardW - _sendBtn.Width - 10, cardH - 37);
+            _lblFootStatus.Location = new Point(left, _composerTray.Bottom + 5);
+            _lblFootStatus.Size = new Size(trayW, 16);
         }
 
         private void RefreshPermissionPill()
@@ -1679,32 +1821,49 @@ namespace LoomC
                     : "";
                 if (string.IsNullOrEmpty(dirName) && !string.IsNullOrEmpty(ws)) dirName = ws;
                 text = string.IsNullOrEmpty(dirName)
-                    ? "工作区 · 未绑定（点击或拖入目录）"
-                    : ("工作区 · " + dirName + (_prefs.StrictWorkspaceNoShell ? " · 禁Shell" : ""));
-                _permPill.FillColor = Palette.FlatSurface;
+                    ? "未绑定工作区"
+                    : (dirName + (_prefs.StrictWorkspaceNoShell ? " · 禁Shell" : ""));
+                _permPill.LeftIcon = UiIcon.Folder;
+                _permPill.FillColor = Color.Transparent;
                 _permPill.HoverColor = Palette.SurfaceHover;
-                _permPill.BorderColor = Palette.Border;
+                _permPill.BorderColor = Color.Transparent;
                 _permPill.TextColor = Palette.InkBody;
+                _permPill.IconColor = Palette.Muted;
+                _permPill.IndicatorDotColor = Color.Empty;
             }
             else if (_sessionAutoApproveTools)
             {
-                text = "完全权限 · ● 本会话免确认";
-                _permPill.FillColor = Color.FromArgb(254, 242, 242);
-                _permPill.HoverColor = Color.FromArgb(254, 226, 226);
-                _permPill.BorderColor = Color.FromArgb(239, 68, 68);
-                _permPill.TextColor = Color.FromArgb(185, 28, 28);
+                text = "完全权限 · 免确认";
+                _permPill.LeftIcon = UiIcon.Shield;
+                _permPill.FillColor = Palette.RedFill;
+                _permPill.HoverColor = Palette.RedHover;
+                _permPill.BorderColor = Palette.RedBorder;
+                _permPill.TextColor = Palette.RedText;
+                _permPill.IconColor = Palette.RedDot;
+                _permPill.IndicatorDotColor = Palette.RedDot;
             }
             else
             {
                 text = "完全权限 · 需确认";
-                _permPill.FillColor = Palette.FlatSurface;
+                _permPill.LeftIcon = UiIcon.Shield;
+                _permPill.FillColor = Color.Transparent;
                 _permPill.HoverColor = Palette.SurfaceHover;
-                _permPill.BorderColor = Palette.BorderStrong;
-                _permPill.TextColor = Palette.Ink;
+                _permPill.BorderColor = Color.Transparent;
+                _permPill.TextColor = Palette.InkBody;
+                _permPill.IconColor = Palette.AmberDot;
+                _permPill.IndicatorDotColor = Color.Empty;
             }
             _permPill.Text = text;
-            int w = Math.Min(420, Math.Max(110, TextRenderer.MeasureText(text, _permPill.Font).Width + 24));
-            _permPill.Size = new Size(w, 22);
+            int dotExtra = _permPill.IndicatorDotColor.IsEmpty ? 0 : 12;
+            int w = Math.Min(300, Math.Max(98, UiText.MeasureSize(text, _permPill.Font).Width + 54 + dotExtra));
+            _permPill.Size = new Size(w, 24);
+            if (_tip != null)
+            {
+                string tipTxt = !isFull
+                    ? ("工作区内模式 · " + (string.IsNullOrEmpty(_prefs.WorkspaceRoot) ? "点击或拖入目录绑定" : _prefs.WorkspaceRoot))
+                    : (_sessionAutoApproveTools ? "完全权限 · 本会话免确认（重启自动关闭）" : "完全权限 · 需确认执行");
+                _tip.SetToolTip(_permPill, tipTxt);
+            }
             _permPill.Invalidate();
         }
 
@@ -1718,7 +1877,7 @@ namespace LoomC
                 _prefs.PermissionMode = "workspace";
                 _sessionAutoApproveTools = false;
                 ConsolePrefs.Save(_prefs);
-                RefreshPermissionPill();
+                LayoutComposer();
                 if (_lblFootStatus != null) _lblFootStatus.Text = "已绑定工作区：" + norm;
             }
             catch (Exception ex)
@@ -1730,56 +1889,61 @@ namespace LoomC
         private void ShowPermissionMenu()
         {
             if (_permPill == null || _prefs == null) return;
-            ContextMenuStrip menu = new ContextMenuStrip();
+            if (_permPopup != null && !_permPopup.IsDisposed) { _permPopup.Close(); _permPopup = null; return; }
             bool isFull = string.Equals(_prefs.PermissionMode, "full", StringComparison.OrdinalIgnoreCase);
 
-            ToolStripMenuItem miPick = new ToolStripMenuItem("选择工作区目录…");
-            miPick.Click += delegate
-            {
-                using (FolderBrowserDialog fbd = new FolderBrowserDialog())
-                {
-                    fbd.Description = "选择 LoomC 工作区根目录";
-                    if (!string.IsNullOrEmpty(_prefs.WorkspaceRoot) && Directory.Exists(_prefs.WorkspaceRoot))
-                        fbd.SelectedPath = _prefs.WorkspaceRoot;
-                    if (fbd.ShowDialog(this) == DialogResult.OK)
-                        BindWorkspaceFolder(fbd.SelectedPath);
-                }
-            };
-            menu.Items.Add(miPick);
-            menu.Items.Add(new ToolStripSeparator());
-
-            ToolStripMenuItem miWs = new ToolStripMenuItem((!isFull ? "✓ " : "   ") + "工作区内模式（推荐 · 防路径逃逸）");
-            miWs.Click += delegate
-            {
-                _prefs.PermissionMode = "workspace";
-                _sessionAutoApproveTools = false;
-                ConsolePrefs.Save(_prefs);
-                RefreshPermissionPill();
-            };
-            menu.Items.Add(miWs);
-
-            ToolStripMenuItem miFull = new ToolStripMenuItem((isFull ? "✓ " : "   ") + "完全权限模式（保留灾难命令拦截）");
-            miFull.Click += delegate
-            {
-                _prefs.PermissionMode = "full";
-                ConsolePrefs.Save(_prefs);
-                RefreshPermissionPill();
-            };
-            menu.Items.Add(miFull);
-
+            List<string> items = new List<string>();
+            items.Add("选择工作区目录…");
+            items.Add("---");
+            items.Add("工作区内模式（推荐 · 防路径逃逸）");
+            items.Add("完全权限模式（拦截灾难命令）");
             if (isFull)
             {
-                menu.Items.Add(new ToolStripSeparator());
-                ToolStripMenuItem miAuto = new ToolStripMenuItem((_sessionAutoApproveTools ? "✓ " : "   ") + "本会话免确认自动执行（重启自动关闭）");
-                miAuto.Click += delegate
+                items.Add("---");
+                items.Add(_sessionAutoApproveTools ? "关闭本会话免确认" : "开启本会话免确认（重启自动关闭）");
+            }
+            int selIdx = isFull ? 3 : 2;
+
+            _permPopup = new PopupMenuForm(items.ToArray(), selIdx, 248);
+            Point scr = _permPill.PointToScreen(new Point(0, -_permPopup.Height - 6));
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            if (scr.Y < wa.Top + 8) scr = _permPill.PointToScreen(new Point(0, _permPill.Height + 6));
+            if (scr.X + _permPopup.Width > wa.Right - 8) scr.X = Math.Max(wa.Left + 8, wa.Right - _permPopup.Width - 8);
+            _permPopup.Location = scr;
+            _permPopup.ItemPicked += delegate(int idx)
+            {
+                if (idx == 0)
+                {
+                    using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+                    {
+                        fbd.Description = "选择 LoomC 工作区根目录";
+                        if (!string.IsNullOrEmpty(_prefs.WorkspaceRoot) && Directory.Exists(_prefs.WorkspaceRoot))
+                            fbd.SelectedPath = _prefs.WorkspaceRoot;
+                        if (fbd.ShowDialog(this) == DialogResult.OK)
+                            BindWorkspaceFolder(fbd.SelectedPath);
+                    }
+                }
+                else if (idx == 2)
+                {
+                    _prefs.PermissionMode = "workspace";
+                    _sessionAutoApproveTools = false;
+                    ConsolePrefs.Save(_prefs);
+                    LayoutComposer();
+                }
+                else if (idx == 3)
+                {
+                    _prefs.PermissionMode = "full";
+                    ConsolePrefs.Save(_prefs);
+                    LayoutComposer();
+                }
+                else if (idx == 5 && isFull)
                 {
                     _sessionAutoApproveTools = !_sessionAutoApproveTools;
-                    RefreshPermissionPill();
-                };
-                menu.Items.Add(miAuto);
-            }
-
-            menu.Show(_permPill, new Point(0, _permPill.Height + 2));
+                    LayoutComposer();
+                }
+            };
+            _permPopup.PopupDismissed += delegate { _permPopup = null; };
+            _permPopup.Show(this);
         }
 
         private void WireFileDrop(Control c)
@@ -1789,19 +1953,19 @@ namespace LoomC
                 if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
                 {
                     e.Effect = DragDropEffects.Copy;
-                    if (_composerCard != null) { _composerCard.BorderColor = Color.FromArgb(10, 100, 243); _composerCard.Invalidate(); }
-                    if (_lblFootStatus != null) _lblFootStatus.Text = "松开以导入文件或图片…";
+                    if (_composerTray != null) { _composerTray.BorderColor = Palette.AccentBlue; _composerTray.Invalidate(); }
+                    if (_lblFootStatus != null) _lblFootStatus.Text = "松开以导入文件、图片或绑定工作区…";
                 }
             };
             c.DragLeave += delegate
             {
-                if (_composerCard != null) { _composerCard.BorderColor = _inputBox.Focused ? Palette.BorderStrong : Palette.Border; _composerCard.Invalidate(); }
-                if (_lblFootStatus != null && _lblFootStatus.Text == "松开以导入文件或图片…") _lblFootStatus.Text = "";
+                if (_composerTray != null) { _composerTray.BorderColor = Palette.Border; _composerTray.Invalidate(); }
+                if (_lblFootStatus != null && _lblFootStatus.Text.StartsWith("松开以导入")) _lblFootStatus.Text = "";
             };
             c.DragDrop += delegate(object s, DragEventArgs e)
             {
-                if (_composerCard != null) { _composerCard.BorderColor = _inputBox.Focused ? Palette.BorderStrong : Palette.Border; _composerCard.Invalidate(); }
-                if (_lblFootStatus != null && _lblFootStatus.Text == "松开以导入文件或图片…") _lblFootStatus.Text = "";
+                if (_composerTray != null) { _composerTray.BorderColor = Palette.Border; _composerTray.Invalidate(); }
+                if (_lblFootStatus != null && _lblFootStatus.Text.StartsWith("松开以导入")) _lblFootStatus.Text = "";
                 string[] files = e.Data != null ? (e.Data.GetData(DataFormats.FileDrop) as string[]) : null;
                 if (files != null)
                 {
@@ -1861,6 +2025,7 @@ namespace LoomC
         {
             ApplyTogglePill(_btnWebToggle, _prefs.WebSearchEnabled);
             ApplyTogglePill(_btnCompToggle, _prefs.ComputerUseEnabled);
+            LayoutComposer();
         }
 
         private static void ApplyTogglePill(PillButton btn, bool active)
@@ -1868,15 +2033,139 @@ namespace LoomC
             if (btn == null) return;
             if (active)
             {
-                btn.FillColor = Palette.Primary; btn.HoverColor = Palette.PrimaryHover; btn.PressColor = Palette.PrimaryPress;
-                btn.TextColor = Color.White; btn.IconColor = Color.White;
+                btn.FillColor = Palette.GreenFill; btn.HoverColor = Palette.SurfaceHover; btn.PressColor = Palette.SurfaceActive;
+                btn.BorderColor = Palette.GreenBorder;
+                btn.TextColor = Palette.Ink; btn.IconColor = Palette.GreenDot;
+                btn.IndicatorDotColor = Palette.GreenDot;
             }
             else
             {
                 btn.FillColor = Color.Transparent; btn.HoverColor = Palette.SurfaceHover; btn.PressColor = Palette.SurfaceActive;
+                btn.BorderColor = Color.Transparent;
                 btn.TextColor = Palette.Muted; btn.IconColor = Palette.Muted;
+                btn.IndicatorDotColor = Color.Empty;
             }
             btn.Invalidate();
+        }
+
+        private static bool IsAnyAgentConnected()
+        {
+            try
+            {
+                List<AgentConfigInfo> list = AgentConfigWriter.ScanAgents(null, AppPaths.PrefsPath);
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Count; i++)
+                        if (list[i] != null && list[i].Connected) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private List<WelcomeStarterItem> BuildWelcomeStarters()
+        {
+            List<WelcomeStarterItem> list = new List<WelcomeStarterItem>();
+            list.Add(new WelcomeStarterItem(UiIcon.FileTask, Palette.AccentBlue, "梳理当前工作区的代码结构与核心职责", "填入指令"));
+            list.Add(new WelcomeStarterItem(UiIcon.Terminal, Palette.GreenDot, "排查一段终端报错日志并定位根因", "填入指令"));
+            list.Add(new WelcomeStarterItem(UiIcon.Paperclip, Palette.AmberDot, "导入文档、表格或截图交由本地模型解析", "选择文件"));
+            if (!IsAnyAgentConnected())
+                list.Add(new WelcomeStarterItem(UiIcon.Plug, Palette.AccentViolet, "一键接入 Antigravity / Claude Code / Codex", "打开配置"));
+            return list;
+        }
+
+        private void HandleWelcomeStarter(int idx)
+        {
+            if (idx == 0)
+            {
+                _inputBox.Text = "请阅读并梳理当前工作区的代码结构、核心模块职责与关键调用链路。";
+                _inputBox.Focus(); _inputBox.SelectionStart = _inputBox.Text.Length;
+            }
+            else if (idx == 1)
+            {
+                _inputBox.Text = "请帮我分析以下终端报错日志，定位根因并给出最小修复方案：\r\n";
+                _inputBox.Focus(); _inputBox.SelectionStart = _inputBox.Text.Length;
+            }
+            else if (idx == 2)
+            {
+                PickContextFiles();
+                _inputBox.Focus();
+            }
+            else if (idx == 3)
+            {
+                OpenAgentConnectDialog(false);
+            }
+        }
+
+        private void ToggleThemeLive()
+        {
+            bool nextDark = !Palette.IsDark;
+            _prefs.Theme = nextDark ? "dark" : "light";
+            ConsolePrefs.Save(_prefs);
+            Palette.ApplyTheme(nextDark);
+            ApplyThemeLive();
+        }
+
+        private void ApplyThemeLive()
+        {
+            if (IsDisposed) return;
+            SuspendLayout();
+            BackColor = Palette.ShellBg;
+            Native.EnableDwmShadowAndRound(Handle, Palette.Border);
+
+            _winBar.BackColor = Palette.ShellBg;
+            _lblBrandTitle.ForeColor = Palette.Ink;
+            _lblBrandSub.ForeColor = Palette.Subtle;
+            _btnMin.FillColor = Palette.ShellBg; _btnMin.HoverColor = Palette.ShellHover; _btnMin.PressColor = Palette.ShellActive; _btnMin.IconColor = Palette.InkBody; _btnMin.HoverIconColor = Palette.Ink;
+            _btnMax.FillColor = Palette.ShellBg; _btnMax.HoverColor = Palette.ShellHover; _btnMax.PressColor = Palette.ShellActive; _btnMax.IconColor = Palette.InkBody; _btnMax.HoverIconColor = Palette.Ink;
+            _btnClose.FillColor = Palette.ShellBg; _btnClose.IconColor = Palette.InkBody;
+
+            _sidebar.BackColor = Palette.ShellBg;
+            _btnNew.FillColor = Palette.TrayBg; _btnNew.HoverColor = Palette.SurfaceHover; _btnNew.PressColor = Palette.SurfaceActive;
+            _btnNew.BorderColor = Palette.Border; _btnNew.TextColor = Palette.Ink; _btnNew.IconColor = Palette.Muted;
+            _telemetryCard.FillColor = Palette.TrayBg; _telemetryCard.BorderColor = Palette.BorderSubtle;
+            _lblStatus.ForeColor = Palette.Ink;
+            _lblSpeed.ForeColor = Palette.Muted;
+            _lblVk.ForeColor = Palette.Muted; _lblVramVal.ForeColor = Palette.InkBody;
+            _lblRk.ForeColor = Palette.Muted; _lblRamVal.ForeColor = Palette.InkBody;
+            _barVram.BarColor = Palette.IsDark ? Color.FromArgb(148, 163, 184) : Palette.Primary;
+            _barRam.BarColor = Palette.IsDark ? Color.FromArgb(100, 110, 130) : Palette.Muted;
+            _historyTree.BgColor = Palette.ShellBg;
+            _jobsTree.BgColor = Palette.ShellBg;
+
+            _sideFoot.BackColor = Palette.ShellBg;
+            _btnTheme.LeftIcon = Palette.IsDark ? UiIcon.Sun : UiIcon.Moon;
+            _btnTheme.HoverColor = Palette.ShellHover; _btnTheme.PressColor = Palette.ShellActive; _btnTheme.IconColor = Palette.Muted;
+            _btnSettings.HoverColor = Palette.ShellHover; _btnSettings.PressColor = Palette.ShellActive; _btnSettings.IconColor = Palette.Muted;
+            UpdatePowerButton(_serverLoaded || _booting);
+
+            _sheetHost.BackColor = Palette.ShellBg;
+            _sheet.FillColor = Palette.CanvasBg; _sheet.BorderColor = Palette.Border;
+            _topBar.BackColor = Palette.CanvasBg;
+            _lblSessionTitle.ForeColor = Palette.Ink;
+            _btnBackendSwitch.FillColor = Palette.FlatSurface; _btnBackendSwitch.HoverColor = Palette.SurfaceHover; _btnBackendSwitch.BorderColor = Palette.Border; _btnBackendSwitch.TextColor = Palette.Ink;
+
+            _composerHost.BackColor = Palette.CanvasBg;
+            _composerTray.FillColor = Palette.TrayBg; _composerTray.BorderColor = Palette.Border;
+            _composerCard.FillColor = Palette.CardBg; _composerCard.BorderColor = _inputBox.Focused ? Palette.BorderFocus : Palette.Border;
+            _inputBox.BackColor = Palette.CardBg; _inputBox.ForeColor = Palette.Ink; _inputBox.PlaceholderColor = Palette.Subtle;
+            Native.ApplyScrollTheme(_inputBox);
+            _btnCtxPlugin.HoverColor = Palette.SurfaceHover; _btnCtxPlugin.PressColor = Palette.SurfaceActive; _btnCtxPlugin.TextColor = Palette.InkBody; _btnCtxPlugin.IconColor = Palette.Muted;
+            _btnAttach.HoverColor = Palette.SurfaceHover; _btnAttach.PressColor = Palette.SurfaceActive; _btnAttach.IconColor = Palette.Muted; _btnAttach.HoverIconColor = Palette.Ink;
+            _btnTpl.HoverColor = Palette.SurfaceHover; _btnTpl.PressColor = Palette.SurfaceActive; _btnTpl.IconColor = Palette.Muted; _btnTpl.HoverIconColor = Palette.Ink;
+            _ddEffort.IconColor = Palette.AccentBlue;
+            _lblFootStatus.ForeColor = Palette.Subtle;
+            UpdateToolToggleStyles();
+            RefreshSendButtonLabel();
+
+            _chatFlow.BackColor = Palette.CanvasBg;
+            Native.ApplyScrollTheme(_chatFlow);
+            foreach (Control c in _chatFlow.Controls) { MessageView mv = c as MessageView; if (mv != null) mv.ApplyTheme(); }
+            if (_welcomePanel != null) { _welcomePanel.BackColor = Palette.CanvasBg; _welcomePanel.SetStarters(BuildWelcomeStarters()); RefreshBlankWelcomeMessage(); }
+            if (_agentWorkspace != null) _agentWorkspace.ApplyTheme();
+
+            ResumeLayout(true);
+            Invalidate(true);
         }
 
         private void PickContextFiles()
@@ -1909,6 +2198,12 @@ namespace LoomC
 
         private void ApplyPrefsToUi()
         {
+            bool wantDark = !string.Equals(_prefs.Theme, "light", StringComparison.OrdinalIgnoreCase);
+            if (wantDark != Palette.IsDark)
+            {
+                Palette.ApplyTheme(wantDark);
+                ApplyThemeLive();
+            }
             UpdateTopUsagePill();
             if (_agentWorkspace != null) _agentWorkspace.SetUsageVisible(_prefs.ShowUsage);
             if (_chatFlow != null) foreach (Control c in _chatFlow.Controls) { MessageView mv = c as MessageView; if (mv != null) mv.SetUsageVisible(_prefs.ShowUsage); }
@@ -2033,7 +2328,11 @@ namespace LoomC
             else if (action == "webui" && !string.IsNullOrEmpty(webUrl)) { try { Process.Start(new ProcessStartInfo(webUrl) { UseShellExecute = true }); } catch { } }
         }
 
-        private void OpenAgentConnectDialog(bool isFirstRun) { using (AgentConnectDialog dlg = new AgentConnectDialog(isFirstRun)) dlg.ShowDialog(this); }
+        private void OpenAgentConnectDialog(bool isFirstRun)
+        {
+            using (AgentConnectDialog dlg = new AgentConnectDialog(isFirstRun)) dlg.ShowDialog(this);
+            if (_welcomePanel != null) _welcomePanel.SetStarters(BuildWelcomeStarters());
+        }
 
         private string FormatBrandSubtitle()
         {
@@ -2051,7 +2350,9 @@ namespace LoomC
             if (_tabs.SelectedIndex != (showJobs ? 1 : 0)) _tabs.SelectedIndex = showJobs ? 1 : 0;
             _historyTree.Visible = !showJobs;
             _jobsTree.Visible = showJobs;
-            _chatFlow.Visible = !showJobs;
+            bool showBlankWelcome = !showJobs && IsBlankSession(_currentSession);
+            if (_welcomePanel != null) _welcomePanel.Visible = showBlankWelcome;
+            _chatFlow.Visible = !showJobs && !showBlankWelcome;
             _composerHost.Visible = !showJobs;
             _agentWorkspace.Visible = showJobs;
             _ddEffort.Visible = !showJobs && (_backend != null && _backend.SupportsReasoningEffort);
@@ -2208,19 +2509,38 @@ namespace LoomC
 
         private void RefreshSendButtonLabel()
         {
+            if (_sendBtn == null) return;
             if (_isGenerating)
             {
-                _sendBtn.Text = "停止"; _sendBtn.LeftIcon = UiIcon.Stop;
+                _sendBtn.Text = ""; _sendBtn.LeftIcon = UiIcon.Stop; _sendBtn.IconSize = 13; _sendBtn.Radius = 15; _sendBtn.PaddingX = 0;
                 _sendBtn.FillColor = Palette.RedDot; _sendBtn.HoverColor = Palette.RedText; _sendBtn.PressColor = Palette.RedText;
+                _sendBtn.TextColor = Color.White; _sendBtn.IconColor = Color.White;
+                _sendBtn.Size = new Size(30, 30);
+            }
+            else if (_pendingPlanText != null && _inputBox.TextLength == 0)
+            {
+                _sendBtn.Text = "批准"; _sendBtn.LeftIcon = UiIcon.Check; _sendBtn.IconSize = 13; _sendBtn.Radius = 15; _sendBtn.PaddingX = 11;
+                _sendBtn.FillColor = Palette.Primary; _sendBtn.HoverColor = Palette.PrimaryHover; _sendBtn.PressColor = Palette.PrimaryPress;
+                _sendBtn.TextColor = Palette.OnPrimary; _sendBtn.IconColor = Palette.OnPrimary;
+                _sendBtn.Size = new Size(68, 30);
             }
             else
             {
-                _sendBtn.Text = (_pendingPlanText != null && _inputBox.TextLength == 0) ? "批准" : "发送";
-                _sendBtn.LeftIcon = UiIcon.Send;
-                _sendBtn.FillColor = Palette.Primary; _sendBtn.HoverColor = Palette.PrimaryHover; _sendBtn.PressColor = Palette.PrimaryPress;
+                bool hasInput = (_inputBox != null && !string.IsNullOrWhiteSpace(_inputBox.Text)) || _attachments.Count > 0;
+                _sendBtn.Text = ""; _sendBtn.LeftIcon = UiIcon.Send; _sendBtn.IconSize = 14; _sendBtn.Radius = 15; _sendBtn.PaddingX = 0;
+                if (hasInput)
+                {
+                    _sendBtn.FillColor = Palette.Primary; _sendBtn.HoverColor = Palette.PrimaryHover; _sendBtn.PressColor = Palette.PrimaryPress;
+                    _sendBtn.TextColor = Palette.OnPrimary; _sendBtn.IconColor = Palette.OnPrimary;
+                }
+                else
+                {
+                    _sendBtn.FillColor = Palette.SurfaceHover; _sendBtn.HoverColor = Palette.SurfaceActive; _sendBtn.PressColor = Palette.SurfaceActive;
+                    _sendBtn.TextColor = Palette.Muted; _sendBtn.IconColor = Palette.Muted;
+                }
+                _sendBtn.Size = new Size(30, 30);
             }
-            _sendBtn.Width = 72;
-            if (_composerCard != null) _sendBtn.Location = new Point(_composerCard.Width - _sendBtn.Width - 10, _composerCard.Height - 38);
+            if (_composerCard != null) _sendBtn.Location = new Point(_composerCard.Width - _sendBtn.Width - 10, _composerCard.Height - 37);
             _sendBtn.Invalidate();
         }
 
@@ -2301,26 +2621,32 @@ namespace LoomC
 
         private void RefreshBlankWelcomeMessage()
         {
-            if (IsDisposed || _currentSession == null || !IsBlankSession(_currentSession)) return;
+            if (IsDisposed) return;
+            if (_welcomePanel != null)
+            {
+                Color dot = _serverLoaded ? Palette.GreenDot
+                    : ((_booting || _switchingBackend) ? Palette.AmberDot
+                    : ((_lastHttpStatus == 401 || _lastHttpStatus == 403) ? Palette.RedDot : Palette.Subtle));
+                string head = "今天想用本地 AI 做什么？";
+                string sub;
+                if (_serverLoaded)
+                {
+                    string m = !string.IsNullOrEmpty(_liveModelName) ? _liveModelName : ((_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "本地模型");
+                    string ctxPart = HasBasaltConfig ? (" · " + ContextConfig.FormatCtxShort(_ctxCfg.MaxContext) + " 上下文") : "";
+                    sub = "已就绪 · " + m + ctxPart;
+                }
+                else sub = BuildWelcomeMessage();
+                _welcomePanel.SetHeader(head, sub, dot);
+            }
+            if (_currentSession == null || !IsBlankSession(_currentSession)) return;
             if (_currentSession.Messages == null || _currentSession.Messages.Count == 0) return;
             ChatMessage first = _currentSession.Messages[0];
             if (first == null || first.Role != "assistant") return;
 
             string want = BuildWelcomeMessage();
             string mName = (_backend != null && !string.IsNullOrEmpty(_backend.DisplayName)) ? _backend.DisplayName : "LoomC";
-            if (first.Content == want && first.ModelName == mName) return;
-
             first.Content = want;
             first.ModelName = mName;
-            if (_chatFlow != null && _chatFlow.Controls.Count > 0)
-            {
-                MessageView mv = _chatFlow.Controls[0] as MessageView;
-                if (mv != null && object.ReferenceEquals(mv.Msg, first))
-                {
-                    mv.UpdateContent(false);
-                    mv.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20));
-                }
-            }
         }
 
         private void CreateNewSession(bool focusInput)
@@ -2466,13 +2792,23 @@ namespace LoomC
                 _chatFlow.Controls.RemoveAt(0);
                 old.Dispose();
             }
-            int w = Math.Max(400, _chatFlow.ClientSize.Width - 20);
-            for (int i = 0; i < _currentSession.Messages.Count; i++)
+            bool blank = IsBlankSession(_currentSession);
+            if (_welcomePanel != null)
             {
-                ChatMessage m = _currentSession.Messages[i];
-                bool canMod = !(i == 0 && m.Role == "assistant");
-                MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, canMod);
-                _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w);
+                _welcomePanel.Visible = !_viewingJobsTab && blank;
+                if (blank) RefreshBlankWelcomeMessage();
+            }
+            _chatFlow.Visible = !_viewingJobsTab && !blank;
+            if (!blank)
+            {
+                int w = Math.Max(400, _chatFlow.ClientSize.Width - 20);
+                for (int i = 0; i < _currentSession.Messages.Count; i++)
+                {
+                    ChatMessage m = _currentSession.Messages[i];
+                    if (i == 0 && m.Role == "assistant") continue;
+                    MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, true);
+                    _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w);
+                }
             }
             _chatFlow.ResumeLayout(); ScrollChatToBottom();
         }
@@ -2611,7 +2947,7 @@ namespace LoomC
                     {
                         double ratio = usedMib / totMib;
                         _lblVramVal.Text = string.Format("{0:0.0} / {1:0.0} GB", usedMib / 1024.0, totMib / 1024.0);
-                        _barVram.BarColor = ratio >= 0.95 ? Palette.RedDot : (ratio >= 0.90 ? Palette.AmberDot : Palette.Primary);
+                        _barVram.BarColor = ratio >= 0.95 ? Palette.RedDot : (ratio >= 0.90 ? Palette.AmberDot : (Palette.IsDark ? Color.FromArgb(148, 163, 184) : Palette.Primary));
                         _barVram.Ratio = ratio;
                     }
                 }
@@ -2712,7 +3048,7 @@ namespace LoomC
                     double usedMib = GetNum(gpu, "used_mib", 0), totMib = GetNum(gpu, "total_mib", 16303);
                     double ratio = totMib > 0 ? usedMib / totMib : 0;
                     _lblVramVal.Text = string.Format("{0:0.0} / {1:0.0} GB", usedMib / 1024.0, totMib / 1024.0);
-                    _barVram.BarColor = ratio >= 0.95 ? Palette.RedDot : (ratio >= 0.90 ? Palette.AmberDot : Palette.Primary);
+                    _barVram.BarColor = ratio >= 0.95 ? Palette.RedDot : (ratio >= 0.90 ? Palette.AmberDot : (Palette.IsDark ? Color.FromArgb(148, 163, 184) : Palette.Primary));
                     _barVram.Ratio = ratio;
                 }
                 Dictionary<string, object> ram = machine.ContainsKey("ram") ? machine["ram"] as Dictionary<string, object> : null;
@@ -3144,6 +3480,11 @@ namespace LoomC
 
         private MessageView AddMessageView(ChatMessage m)
         {
+            if (_welcomePanel != null && _welcomePanel.Visible)
+            {
+                _welcomePanel.Visible = false;
+                if (!_viewingJobsTab) _chatFlow.Visible = true;
+            }
             int w = Math.Max(400, _chatFlow.ClientSize.Width - 20);
             bool canMod = !(_currentSession != null && _currentSession.Messages.Count > 0 && object.ReferenceEquals(_currentSession.Messages[0], m) && m.Role == "assistant");
             MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, canMod);

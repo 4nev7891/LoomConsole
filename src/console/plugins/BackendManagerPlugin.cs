@@ -222,11 +222,12 @@ namespace LoomC
                 bool hov = (i == _hoverIdx);
 
                 RectangleF card = new RectangleF(0.5f, ry + 0.5f, Math.Max(40f, rowW - 1f), RowHeight - 1f);
-                Color fill = sel ? Palette.FlatSurface : (hov ? Palette.RowHover : Palette.CardBg);
+                Color fill = sel ? Palette.CardBg : (hov ? Palette.Surface : Palette.FlatSurface);
                 Color bc = sel ? Palette.BorderFocus : (hov ? Palette.BorderStrong : Palette.Border);
                 using (GraphicsPath cp = Gfx.RoundRect(card, 11f))
                 {
                     using (SolidBrush cb = new SolidBrush(fill)) g.FillPath(cb, cp);
+                    if (sel) Gfx.DrawTopSpecular(g, card, 11f);
                     using (Pen pen = new Pen(bc, sel ? 1.4f : 1f)) g.DrawPath(pen, cp);
                 }
 
@@ -248,11 +249,13 @@ namespace LoomC
                 string badgeTxt = b.IsActive ? "当前使用" : (b.Reachable ? "在线" : (b.Installed ? "未启动" : "离线"));
                 float bw = b.IsActive ? 68f : 56f;
                 RectangleF badge = new RectangleF(card.Right - bw - 12f, card.Y + (card.Height - 22f) / 2f, bw, 22f);
-                Color bFill = b.IsActive ? Color.FromArgb(236, 236, 240) : (b.Reachable ? Palette.Surface : Palette.FlatSurface);
-                Color bText = b.IsActive ? Palette.Ink : (b.Reachable ? Palette.InkBody : Palette.Subtle);
+                Color bFill = b.IsActive ? Palette.GreenFill : (b.Reachable ? Palette.Surface : Palette.FlatSurface);
+                Color bText = b.IsActive ? Palette.GreenText : (b.Reachable ? Palette.InkBody : Palette.Subtle);
                 using (GraphicsPath bp = Gfx.RoundRect(badge, 11f))
-                using (SolidBrush bb = new SolidBrush(bFill))
-                    g.FillPath(bb, bp);
+                {
+                    using (SolidBrush bb = new SolidBrush(bFill)) g.FillPath(bb, bp);
+                    if (b.IsActive) using (Pen gpen = new Pen(Palette.GreenBorder, 1f)) g.DrawPath(gpen, bp);
+                }
                 UiText.Draw(g, badgeTxt, UiFonts.Tiny, badge, bText, StringAlignment.Center, StringAlignment.Center, false);
             }
 
@@ -385,6 +388,7 @@ namespace LoomC
             cust.Radius = 12;
             cust.FillColor = Palette.FlatSurface;
             cust.BorderColor = Palette.Border;
+            cust.TopHighlight = true;
             cust.Location = new Point(24, 338);
             cust.Size = new Size(528, 134);
             Controls.Add(cust);
@@ -475,7 +479,7 @@ namespace LoomC
             _btnUse.HoverColor = Palette.PrimaryHover;
             _btnUse.PressColor = Palette.PrimaryPress;
             _btnUse.BorderColor = Color.Transparent;
-            _btnUse.TextColor = Color.White;
+            _btnUse.TextColor = Palette.OnPrimary;
             _btnUse.Location = new Point(444, by);
             _btnUse.Size = new Size(108, 33);
             _btnUse.Click += async delegate { await ApplySelectedAsync(); };

@@ -1022,7 +1022,7 @@ namespace LoomC
                 if (isDone)
                 {
                     using (SolidBrush db = new SolidBrush(Palette.Primary)) g.FillEllipse(db, iconR);
-                    UiIcons.Draw(g, UiIcon.Check, new RectangleF(iconR.X + 1.8f, iconR.Y + 1.8f, 7.4f, 7.4f), Color.White);
+                    UiIcons.Draw(g, UiIcon.Check, new RectangleF(iconR.X + 1.8f, iconR.Y + 1.8f, 7.4f, 7.4f), Palette.OnPrimary);
                 }
                 else if (isRun) UiIcons.Draw(g, UiIcon.Dot, new RectangleF(iconR.X + 1.5f, iconR.Y + 1.5f, 8f, 8f), Palette.AmberDot);
                 else if (isFail) UiIcons.Draw(g, UiIcon.Dot, new RectangleF(iconR.X + 1.5f, iconR.Y + 1.5f, 8f, 8f), Palette.RedDot);
@@ -1184,8 +1184,8 @@ namespace LoomC
                 float rightW = 0f;
                 if (!string.IsNullOrEmpty(row.RightText))
                 {
-                    rightW = UiText.MeasureWidth(g, row.RightText, UiFonts.Tiny) + 8f;
-                    UiText.Draw(g, row.RightText, UiFonts.Tiny, new RectangleF(rect.Right - 26f - rightW, rect.Y, rightW, rect.Height),
+                    rightW = UiText.MeasureWidth(g, row.RightText, UiFonts.MonoSmall) + 8f;
+                    UiText.Draw(g, row.RightText, UiFonts.MonoSmall, new RectangleF(rect.Right - 26f - rightW, rect.Y, rightW, rect.Height),
                         Palette.Muted, StringAlignment.Far, StringAlignment.Center, false);
                 }
                 UiIcons.Draw(g, UiIcon.ChevronRight, new RectangleF(rect.Right - 20f, rect.Y + (rect.Height - 12f) / 2f, 12f, 12f),
@@ -1421,6 +1421,7 @@ namespace LoomC
             _thinkBox.BackColor = Palette.ThinkBg;
             _thinkBox.ForeColor = Palette.Muted;
             _thinkBox.Font = UiFonts.Small;
+            _thinkBox.HandleCreated += delegate { Native.ApplyScrollTheme(_thinkBox); };
             _thinkCard.Controls.Add(_thinkBox);
 
             _btnThinkToggle.Click += delegate
@@ -1445,6 +1446,7 @@ namespace LoomC
             _outputBox.BackColor = Palette.CanvasBg;
             _outputBox.ForeColor = Palette.InkBody;
             _outputBox.Font = UiFonts.Body;
+            _outputBox.HandleCreated += delegate { Native.ApplyScrollTheme(_outputBox); };
             bodyHost.Controls.Add(_outputBox);
             _outputBox.BringToFront();
 
@@ -1455,6 +1457,31 @@ namespace LoomC
 
         public RichTextBox OutputBox { get { return _outputBox; } }
         public RichTextBox ThinkBox { get { return _thinkBox; } }
+
+        public void ApplyTheme()
+        {
+            BackColor = Palette.CanvasBg;
+            _headerArea.BackColor = Palette.CanvasBg;
+            _footerBar.BackColor = Palette.CanvasBg;
+            foreach (Control c in Controls) if (c != _headerArea && c != _footerBar) c.BackColor = Palette.CanvasBg;
+            _callerPill.FillColor = Palette.Surface; _callerPill.TextColor = Palette.InkBody;
+            _lblTitle.ForeColor = Palette.Ink;
+            _lblSub.ForeColor = Palette.Muted;
+            _lblPromptPreview.ForeColor = Palette.Muted;
+            _lblFooter.ForeColor = Palette.Muted;
+            _btnCancel.FillColor = Palette.RedFill; _btnCancel.HoverColor = Palette.RedHover;
+            _btnCancel.BorderColor = Palette.RedBorder; _btnCancel.TextColor = Palette.RedText;
+            _btnCopy.HoverColor = Palette.SurfaceHover; _btnCopy.PressColor = Palette.SurfaceActive;
+            _btnCopy.IconColor = Palette.Muted;
+            _btnThinkToggle.FillColor = Palette.FlatSurface; _btnThinkToggle.HoverColor = Palette.SurfaceHover;
+            _btnThinkToggle.BorderColor = Palette.Border; _btnThinkToggle.TextColor = Palette.Muted;
+            _thinkCard.FillColor = Palette.ThinkBg; _thinkCard.BorderColor = Palette.Border;
+            _thinkBox.BackColor = Palette.ThinkBg; _thinkBox.ForeColor = Palette.Muted;
+            _outputBox.BackColor = Palette.CanvasBg; _outputBox.ForeColor = Palette.InkBody;
+            Native.ApplyScrollTheme(_thinkBox);
+            Native.ApplyScrollTheme(_outputBox);
+            Invalidate(true);
+        }
 
         protected override void Dispose(bool disposing)
         {
@@ -1736,6 +1763,20 @@ namespace LoomC
             _showUsage = visible;
             _ovUsagePill.Visible = visible && _curUsageData != null;
             _detailPanel.SetUsageVisible(visible);
+        }
+
+        public void ApplyTheme()
+        {
+            BackColor = Palette.CanvasBg;
+            _overviewHost.BackColor = Palette.CanvasBg;
+            _ovHeaderArea.BackColor = Palette.CanvasBg;
+            foreach (Control c in _overviewHost.Controls) if (c != _ovHeaderArea) c.BackColor = Palette.CanvasBg;
+            _ovTitle.ForeColor = Palette.Ink;
+            _ovAgentPill.FillColor = Palette.Surface; _ovAgentPill.TextColor = Palette.InkBody;
+            _ovStats.ForeColor = Palette.Muted;
+            _emptyLabel.ForeColor = Palette.Subtle;
+            _detailPanel.ApplyTheme();
+            Invalidate(true);
         }
 
         public void ShowEmpty()

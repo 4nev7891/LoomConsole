@@ -32,6 +32,7 @@ namespace LoomC
         public string PermissionMode;
         public string WorkspaceRoot;
         public bool StrictWorkspaceNoShell;
+        public string Theme;
 
         public ConsolePrefs()
         {
@@ -52,6 +53,7 @@ namespace LoomC
             PermissionMode = "workspace";
             WorkspaceRoot = "";
             StrictWorkspaceNoShell = false;
+            Theme = "dark";
         }
 
         private static JavaScriptSerializer MakeJson()
@@ -125,6 +127,11 @@ namespace LoomC
                     p.WorkspaceRoot = d["workspace_root"].ToString().Trim();
                 }
                 p.StrictWorkspaceNoShell = GetBool(d, "strict_workspace_no_shell", false);
+                if (d.ContainsKey("theme") && d["theme"] != null)
+                {
+                    string th = d["theme"].ToString().Trim().ToLowerInvariant();
+                    if (th == "dark" || th == "light") p.Theme = th;
+                }
 
                 if (d.ContainsKey("reasoning_effort_index") && d["reasoning_effort_index"] != null)
                 {
@@ -174,6 +181,7 @@ namespace LoomC
                 d["permission_mode"] = (p.PermissionMode == "full") ? "full" : "workspace";
                 d["workspace_root"] = p.WorkspaceRoot ?? "";
                 d["strict_workspace_no_shell"] = p.StrictWorkspaceNoShell;
+                d["theme"] = (p.Theme == "light") ? "light" : "dark";
                 if (!d.ContainsKey("custom_agents")) d["custom_agents"] = new object[0];
                 AppPaths.AtomicWriteText(prefsPath, js.Serialize(d));
             }
@@ -489,11 +497,12 @@ namespace LoomC
                 bool hov = (i == _hoverIdx);
 
                 RectangleF card = new RectangleF(0.5f, ry + 0.5f, Math.Max(40f, rowW - 1f), RowHeight - 1f);
-                Color fill = (a.Connected || hov) ? Palette.FlatSurface : Palette.CardBg;
+                Color fill = (a.Connected || hov) ? Palette.CardBg : Palette.FlatSurface;
                 Color bc = (a.Connected || hov) ? Palette.BorderStrong : Palette.Border;
                 using (GraphicsPath cp = Gfx.RoundRect(card, 11f))
                 {
                     using (SolidBrush cb = new SolidBrush(fill)) g.FillPath(cb, cp);
+                    if (a.Connected) Gfx.DrawTopSpecular(g, card, 11f);
                     using (Pen pen = new Pen(bc, 1f)) g.DrawPath(pen, cp);
                 }
 
@@ -503,7 +512,7 @@ namespace LoomC
                     if (chk)
                     {
                         using (SolidBrush fb = new SolidBrush(hov ? Palette.PrimaryHover : Palette.Primary)) g.FillPath(fb, bp);
-                        UiIcons.Draw(g, UiIcon.Check, new RectangleF(box.X + 2.5f, box.Y + 2.5f, box.Width - 5f, box.Height - 5f), Color.White);
+                        UiIcons.Draw(g, UiIcon.Check, new RectangleF(box.X + 2.5f, box.Y + 2.5f, box.Width - 5f, box.Height - 5f), Palette.OnPrimary);
                     }
                     else
                     {
@@ -522,16 +531,18 @@ namespace LoomC
                     Palette.Muted, StringAlignment.Near, StringAlignment.Center, true);
 
                 RectangleF badge = new RectangleF(card.Right - 80f, card.Y + (card.Height - 22f) / 2f, 68f, 22f);
-                Color bFill = a.Connected ? Color.FromArgb(236, 236, 240) : (a.Installed ? Palette.Surface : Palette.FlatSurface);
+                Color bFill = a.Connected ? Palette.GreenFill : (a.Installed ? Palette.Surface : Palette.FlatSurface);
                 using (GraphicsPath bgp = Gfx.RoundRect(badge, 11f))
-                using (SolidBrush bgb = new SolidBrush(bFill))
-                    g.FillPath(bgb, bgp);
+                {
+                    using (SolidBrush bgb = new SolidBrush(bFill)) g.FillPath(bgb, bgp);
+                    if (a.Connected) using (Pen gpen = new Pen(Palette.GreenBorder, 1f)) g.DrawPath(gpen, bgp);
+                }
 
                 if (a.Connected)
                 {
                     UiIcons.Draw(g, UiIcon.Dot, new RectangleF(badge.X + 10f, badge.Y + 8f, 6f, 6f), Palette.GreenDot);
                     UiText.Draw(g, "已接入", UiFonts.Tiny, new RectangleF(badge.X + 20f, badge.Y, badge.Width - 24f, badge.Height),
-                        Palette.Ink, StringAlignment.Near, StringAlignment.Center, false);
+                        Palette.GreenText, StringAlignment.Near, StringAlignment.Center, false);
                 }
                 else if (a.Installed)
                 {
@@ -600,6 +611,7 @@ namespace LoomC
             modeCard.Radius = 10;
             modeCard.FillColor = Palette.FlatSurface;
             modeCard.BorderColor = Palette.Border;
+            modeCard.TopHighlight = true;
             modeCard.Location = new Point(24, 38);
             modeCard.Size = new Size(528, 42);
             Controls.Add(modeCard);
@@ -653,6 +665,7 @@ namespace LoomC
             custCard.Radius = 12;
             custCard.FillColor = Palette.FlatSurface;
             custCard.BorderColor = Palette.Border;
+            custCard.TopHighlight = true;
             custCard.Location = new Point(24, 384);
             custCard.Size = new Size(528, 108);
             Controls.Add(custCard);
@@ -759,7 +772,7 @@ namespace LoomC
             btnApply.Font = UiFonts.SmallBold; btnApply.Radius = 9;
             btnApply.FillColor = Palette.Primary; btnApply.HoverColor = Palette.PrimaryHover;
             btnApply.PressColor = Palette.PrimaryPress; btnApply.BorderColor = Color.Transparent;
-            btnApply.TextColor = Color.White;
+            btnApply.TextColor = Palette.OnPrimary;
             btnApply.Location = new Point(460, by); btnApply.Size = new Size(92, 33);
             btnApply.Click += delegate { ApplySelected(); };
             Controls.Add(btnApply);

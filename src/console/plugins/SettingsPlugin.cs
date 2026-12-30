@@ -104,7 +104,7 @@ namespace LoomC
                         g.FillPath(sb, sp);
                 }
                 UiText.Draw(g, Labels[i], sel ? UiFonts.TinyBold : UiFonts.Tiny, sr,
-                    sel ? Color.White : Palette.Muted, StringAlignment.Center, StringAlignment.Center, false);
+                    sel ? Palette.OnPrimary : Palette.Muted, StringAlignment.Center, StringAlignment.Center, false);
             }
         }
     }
@@ -236,17 +236,18 @@ namespace LoomC
             AddSectionLabel("界面与服务", 22, y);
             y += 20;
 
-            int sec2H = hasStopCmd ? 92 : 48;
+            int sec2H = hasStopCmd ? 134 : 90;
             RoundPanel sec2 = MakeSectionCard(22, y, 416, sec2H);
             Controls.Add(sec2);
-            AddSwitchRow(sec2, 3, "显示用量统计", "", _prefs.ShowUsage, hasStopCmd, delegate(bool v)
+            AddThemeRow(sec2, 3, true);
+            AddSwitchRow(sec2, 46, "显示用量统计", "", _prefs.ShowUsage, hasStopCmd, delegate(bool v)
             {
                 _prefs.ShowUsage = v;
                 SaveAndNotify();
             });
             if (hasStopCmd)
             {
-                AddSwitchRow(sec2, 46, "关闭窗口自动停服", "", _prefs.StopOnClose, false, delegate(bool v)
+                AddSwitchRow(sec2, 88, "关闭窗口自动停服", "", _prefs.StopOnClose, false, delegate(bool v)
                 {
                     _prefs.StopOnClose = v;
                     SaveAndNotify();
@@ -308,7 +309,7 @@ namespace LoomC
             btnDone.HoverColor = Palette.PrimaryHover;
             btnDone.PressColor = Palette.PrimaryPress;
             btnDone.BorderColor = Color.Transparent;
-            btnDone.TextColor = Color.White;
+            btnDone.TextColor = Palette.OnPrimary;
             btnDone.Size = new Size(84, 33);
             btnDone.Location = new Point(438 - 84, sec3.Bottom + 28);
             btnDone.Click += delegate { Close(); };
@@ -334,9 +335,45 @@ namespace LoomC
             p.Radius = 12;
             p.FillColor = Palette.FlatSurface;
             p.BorderColor = Palette.Border;
+            p.TopHighlight = true;
             p.Location = new Point(x, y);
             p.Size = new Size(w, h);
             return p;
+        }
+
+        private void AddThemeRow(RoundPanel parent, int topY, bool divider)
+        {
+            int rowH = 42;
+            CleanLabel t = new CleanLabel();
+            t.Text = "外观主题";
+            t.Font = UiFonts.SmallBold;
+            t.ForeColor = Palette.Ink;
+            t.Location = new Point(16, topY + 1);
+            t.Size = new Size(210, rowH - 2);
+            parent.Controls.Add(t);
+
+            bool isLight = string.Equals(_prefs.Theme, "light", StringComparison.OrdinalIgnoreCase);
+            ModernDropdown dd = new ModernDropdown();
+            dd.Font = UiFonts.Tiny;
+            dd.Size = new Size(124, 26);
+            dd.Location = new Point(parent.Width - dd.Width - 16, topY + (rowH - 26) / 2);
+            dd.SetItems(new string[] { "曜石暗黑", "瓷白浅色" }, isLight ? 1 : 0);
+            dd.SelectedIndexChanged += delegate
+            {
+                _prefs.Theme = (dd.SelectedIndex == 1) ? "light" : "dark";
+                SaveAndNotify();
+                RefreshDialogTheme(this);
+            };
+            parent.Controls.Add(dd);
+
+            if (divider)
+            {
+                Panel line = new Panel();
+                line.BackColor = Palette.BorderSubtle;
+                line.Location = new Point(16, topY + rowH - 1);
+                line.Size = new Size(parent.Width - 32, 1);
+                parent.Controls.Add(line);
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -538,6 +575,45 @@ namespace LoomC
                 }
                 catch { }
             });
+        }
+
+        private void RefreshDialogTheme(Control root)
+        {
+            BackColor = Palette.CanvasBg;
+            Native.ApplyDwmCaption(Handle, Palette.CanvasBg, Palette.Ink, Palette.Border);
+            ApplyThemeRecursive(root);
+            Invalidate(true);
+        }
+
+        private static void ApplyThemeRecursive(Control parent)
+        {
+            foreach (Control c in parent.Controls)
+            {
+                RoundPanel rp = c as RoundPanel;
+                if (rp != null) { rp.FillColor = Palette.FlatSurface; rp.BorderColor = Palette.Border; }
+                else if (c is PillButton)
+                {
+                    PillButton pb = (PillButton)c;
+                    pb.FillColor = Palette.Primary; pb.HoverColor = Palette.PrimaryHover; pb.PressColor = Palette.PrimaryPress;
+                    pb.TextColor = Palette.OnPrimary;
+                }
+                else if (c is ModernDropdown)
+                {
+                    ModernDropdown md = (ModernDropdown)c;
+                    md.FillColor = Palette.CardBg; md.BorderColor = Palette.Border;
+                }
+                else if (c is CleanLabel)
+                {
+                    CleanLabel cl = (CleanLabel)c;
+                    cl.ForeColor = (cl.Font == UiFonts.SmallBold || cl.Font == UiFonts.Heading) ? Palette.Ink : Palette.Muted;
+                }
+                else if (c is Panel && c.Height <= 2)
+                {
+                    c.BackColor = Palette.BorderSubtle;
+                }
+                if (c.HasChildren) ApplyThemeRecursive(c);
+                c.Invalidate();
+            }
         }
 
         private void SaveAndNotify()
