@@ -113,6 +113,8 @@ namespace LoomC.Tests
             actions.Add(new Action(TestWorkspacePathGuardAdversarial));
             names.Add("TestWin32JobObjectKillsGrandchild");
             actions.Add(new Action(TestWin32JobObjectKillsGrandchild));
+            names.Add("TestAgentLoopHelperEditGrepCompactAndStuck");
+            actions.Add(new Action(TestAgentLoopHelperEditGrepCompactAndStuck));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -782,6 +784,75 @@ namespace LoomC.Tests
                     catch (ArgumentException) { stillAlive = false; }
                     AssertTrue(!stillAlive, "JobObject 关闭后孙进程 PID=" + grandPid + " 必须已被内核终结");
                 }
+            }
+            finally
+            {
+                DeleteTemp(temp);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 12. AgentLoopHelper: edit_file / grep_search / 上下文压缩 / 卡死检测 / XML清理
+        // ------------------------------------------------------------------
+
+        private static void TestAgentLoopHelperEditGrepCompactAndStuck()
+        {
+            string temp = NewTempDir();
+            try
+            {
+                // 1) EditFileContent: CRLF 保留 + 唯一性校验 + replaceAll
+                string f1 = Path.Combine(temp, "sample.py");
+                File.WriteAllText(f1, "def foo():\r\n    return 1\r\n\r\ndef bar():\r\n    return 1\r\n", new UTF8Encoding(false));
+
+                string multiErr = AgentLoopHelper.EditFileContent(f1, "return 1", "return 2", false);
+                AssertTrue(multiErr.StartsWith("错误:"), "多处命中且 replaceAll=false 应报错: " + multiErr);
+
+                string singleOk = AgentLoopHelper.EditFileContent(f1, "def foo():\n    return 1", "def foo():\n    return 42", false);
+                AssertTrue(singleOk.StartsWith("成功修改文件:"), "LF 归一化编辑应成功: " + singleOk);
+                string after1 = File.ReadAllText(f1, Encoding.UTF8);
+                AssertTrue(after1.Contains("return 42\r\n"), "编辑后应保留原 CRLF 换行风格");
+                AssertTrue(!after1.Contains("\r\r\n"), "不应产生双重 CR");
+
+                string allOk = AgentLoopHelper.EditFileContent(f1, "return", "yield", true);
+                AssertTrue(allOk.StartsWith("成功修改文件:"), "replaceAll 应成功: " + allOk);
+
+                // 2) GrepSearchDir: 跳过 .git 与二进制文件，支持 filePattern 和正则
+                Directory.CreateDirectory(Path.Combine(temp, ".git"));
+                File.WriteAllText(Path.Combine(temp, ".git", "secret.py"), "yield 42\n", new UTF8Encoding(false));
+                File.WriteAllBytes(Path.Combine(temp, "bin.dat"), new byte[] { 0, 1, 2, 121, 105, 101, 108, 100 });
+
+                string grepRes = AgentLoopHelper.GrepSearchDir(temp, "yield\\s+42", "*.py", true, 20);
+                AssertTrue(grepRes.Contains("sample.py:2:"), "grep 应命中 sample.py:2: " + grepRes);
+                AssertTrue(!grepRes.Contains(".git"), "grep 不应扫描 .git 目录: " + grepRes);
+                AssertTrue(!grepRes.Contains("bin.dat"), "grep 不应扫描二进制文件: " + grepRes);
+
+                // 3) CompactOldToolMessages: 模拟 15 轮大工具输出，只压缩早期消息并保留最近 6 条
+                List<Dictionary<string, object>> msgs = new List<Dictionary<string, object>>();
+                for (int i = 0; i < 15; i++)
+                {
+                    Dictionary<string, object> tm = new Dictionary<string, object>();
+                    tm["role"] = "tool";
+                    tm["tool_call_id"] = "call_" + i;
+                    tm["content"] = "ROUND_" + i + "_" + new string('A', 4500) + "_END_" + i;
+                    msgs.Add(tm);
+                }
+                int compacted = AgentLoopHelper.CompactOldToolMessages(msgs, 6, 48000);
+                AssertEqual(9, compacted, "15 条大工具消息应压缩前 9 条");
+                AssertTrue(((string)msgs[0]["content"]).Contains("早期工具输出已自动压缩"), "第 0 条应被压缩");
+                AssertTrue(((string)msgs[14]["content"]).Length > 4500, "最近 6 条应保持完整");
+
+                // 4) StripXmlToolCallTags: 清理闭合与未闭合流式 XML 标签
+                string cleaned = AgentLoopHelper.StripXmlToolCallTags("先查看文件\n<tool_call>{\"name\":\"read_file\"}</tool_call>\n再修改<tool_call>{\"name\":\"edit");
+                AssertTrue(cleaned.Contains("先查看文件") && cleaned.Contains("再修改") && !cleaned.Contains("<tool_call>"),
+                    "应剥离闭合与未闭合 tool_call 标签: " + cleaned);
+
+                // 5) ToolLoopStuckDetector: 连续 3 次相同调用触发提醒
+                ToolLoopStuckDetector det = new ToolLoopStuckDetector();
+                AssertEqual(1, det.RecordCall("read_file", "{\"path\":\"a.py\"}"), "第 1 次调用");
+                AssertEqual(2, det.RecordCall("read_file", "{ \"path\" : \"a.py\" }"), "空白差异仍视为重复");
+                AssertEqual(3, det.RecordCall("read_file", "{\"path\":\"a.py\"}"), "第 3 次连续重复");
+                AssertTrue(ToolLoopStuckDetector.BuildRepeatNudge("read_file", 3).Contains("连续 3 次"), "应生成防卡死提示");
+                AssertEqual(1, det.RecordCall("edit_file", "{\"path\":\"a.py\"}"), "换工具应重置计数");
             }
             finally
             {

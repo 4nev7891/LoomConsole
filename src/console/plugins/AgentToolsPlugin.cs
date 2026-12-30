@@ -24,6 +24,7 @@ namespace LoomC
         public string Output;
         public long ElapsedMs;
         public bool Ok;
+        public bool Running;
     }
 
     public class ToolExecutionPolicy
@@ -192,18 +193,35 @@ namespace LoomC
                     }));
 
                 list.Add(BuildToolSchema("search_files",
-                    "在目录下按文件名模糊查找文件",
+                    "在目录下按文件名模糊查找文件（支持相对工作区路径，省略 root 默认搜索当前工作区）",
                     new Dictionary<string, object>
                     {
                         { "type", "object" },
                         { "properties", new Dictionary<string, object>
                             {
-                                { "root", new Dictionary<string, object> { { "type", "string" }, { "description", "搜索根目录" } } },
+                                { "root", new Dictionary<string, object> { { "type", "string" }, { "description", "搜索根目录（可为相对路径或 .）" } } },
                                 { "pattern", new Dictionary<string, object> { { "type", "string" }, { "description", "文件名模式（支持通配符或子串）" } } },
                                 { "max_results", new Dictionary<string, object> { { "type", "integer" }, { "description", "最大结果数，默认30" } } }
                             }
                         },
-                        { "required", new string[] { "root", "pattern" } }
+                        { "required", new string[] { "pattern" } }
+                    }));
+
+                list.Add(BuildToolSchema("grep_search",
+                    "在目录内递归搜索文件内容（返回 相对路径:行号: 内容，自动跳过 .git/bin/obj/二进制文件）",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "root", new Dictionary<string, object> { { "type", "string" }, { "description", "搜索根目录（可省略或填 . 表示当前工作区）" } } },
+                                { "query", new Dictionary<string, object> { { "type", "string" }, { "description", "要查找的关键字或正则表达式" } } },
+                                { "file_pattern", new Dictionary<string, object> { { "type", "string" }, { "description", "可选文件名过滤（如 *.cs、*.py）" } } },
+                                { "is_regex", new Dictionary<string, object> { { "type", "boolean" }, { "description", "是否按正则表达式匹配，默认false" } } },
+                                { "max_results", new Dictionary<string, object> { { "type", "integer" }, { "description", "最大结果数，默认50，上限200" } } }
+                            }
+                        },
+                        { "required", new string[] { "query" } }
                     }));
 
                 list.Add(BuildToolSchema("system_info",
@@ -216,13 +234,13 @@ namespace LoomC
                     }));
 
                 list.Add(BuildToolSchema("write_file",
-                    "写入或追加本地文本文件（需用户确认）",
+                    "新建、整文件覆写或追加本地文本文件（大文件局部修改请优先用 edit_file）",
                     new Dictionary<string, object>
                     {
                         { "type", "object" },
                         { "properties", new Dictionary<string, object>
                             {
-                                { "path", new Dictionary<string, object> { { "type", "string" }, { "description", "目标文件路径" } } },
+                                { "path", new Dictionary<string, object> { { "type", "string" }, { "description", "目标文件路径（支持相对工作区路径）" } } },
                                 { "content", new Dictionary<string, object> { { "type", "string" }, { "description", "写入内容" } } },
                                 { "append", new Dictionary<string, object> { { "type", "boolean" }, { "description", "是否追加模式，默认false" } } }
                             }
@@ -230,8 +248,24 @@ namespace LoomC
                         { "required", new string[] { "path", "content" } }
                     }));
 
+                list.Add(BuildToolSchema("edit_file",
+                    "局部精确替换已有文件中的文本片段（比整文件 write_file 更省 Token 且不易截断）",
+                    new Dictionary<string, object>
+                    {
+                        { "type", "object" },
+                        { "properties", new Dictionary<string, object>
+                            {
+                                { "path", new Dictionary<string, object> { { "type", "string" }, { "description", "目标文件路径（支持相对工作区路径）" } } },
+                                { "target", new Dictionary<string, object> { { "type", "string" }, { "description", "要被替换的原始精确文本片段" } } },
+                                { "replacement", new Dictionary<string, object> { { "type", "string" }, { "description", "替换后的新文本" } } },
+                                { "replace_all", new Dictionary<string, object> { { "type", "boolean" }, { "description", "是否替换全部命中，默认false（需唯一匹配）" } } }
+                            }
+                        },
+                        { "required", new string[] { "path", "target", "replacement" } }
+                    }));
+
                 list.Add(BuildToolSchema("run_command",
-                    "运行PowerShell命令并返回输出（需用户确认）",
+                    "运行PowerShell命令并返回输出与退出码（默认在工作区目录执行，超时默认30s上限120s）",
                     new Dictionary<string, object>
                     {
                         { "type", "object" },
@@ -239,7 +273,7 @@ namespace LoomC
                             {
                                 { "command", new Dictionary<string, object> { { "type", "string" }, { "description", "PowerShell命令" } } },
                                 { "cwd", new Dictionary<string, object> { { "type", "string" }, { "description", "工作目录（可选）" } } },
-                                { "timeout_sec", new Dictionary<string, object> { { "type", "integer" }, { "description", "超时秒数，默认20，上限60" } } }
+                                { "timeout_sec", new Dictionary<string, object> { { "type", "integer" }, { "description", "超时秒数，默认30，上限120" } } }
                             }
                         },
                         { "required", new string[] { "command" } }
@@ -279,8 +313,30 @@ namespace LoomC
 
         public static string BuildToolSystemHint(bool webEnabled, bool computerEnabled)
         {
+            return BuildToolSystemHint(webEnabled, computerEnabled, null);
+        }
+
+        public static string BuildToolSystemHint(bool webEnabled, bool computerEnabled, ToolExecutionPolicy policy)
+        {
             var sb = new StringBuilder();
-            sb.AppendLine("你已启用以下工具：");
+            sb.AppendLine("你是一个具备自主规划与多步工具执行能力的本地 AI Agent（无工具调用轮次上限）。");
+            if (policy != null)
+            {
+                if (policy.IsWorkspaceMode)
+                {
+                    if (!string.IsNullOrEmpty(policy.WorkspaceRoot))
+                        sb.AppendLine("当前权限模式：工作区模式（WorkspaceRoot = " + policy.WorkspaceRoot + "）。文件类工具支持相对路径（自动基于工作区解析），禁止越界访问工作区外部路径。");
+                    else
+                        sb.AppendLine("当前权限模式：工作区模式（尚未绑定工作区目录；若需操作本地文件，请提示用户先在输入框上方权限胶囊中选择或拖入文件夹）。");
+                    if (policy.StrictWorkspaceNoShell)
+                        sb.AppendLine("注意：用户已开启严格工作区模式，run_command 已被禁用。");
+                }
+                else
+                {
+                    sb.AppendLine("当前权限模式：完全权限模式" + (!string.IsNullOrEmpty(policy.WorkspaceRoot) ? ("（默认工作目录 = " + policy.WorkspaceRoot + "）") : "") + "。");
+                }
+            }
+            sb.AppendLine("已启用工具：");
             if (webEnabled)
             {
                 sb.AppendLine("- web_search：搜索互联网获取实时信息");
@@ -288,21 +344,21 @@ namespace LoomC
             }
             if (computerEnabled)
             {
-                sb.AppendLine("- read_file：读取本地文件");
-                sb.AppendLine("- list_dir：列出目录内容");
-                sb.AppendLine("- search_files：按文件名搜索文件");
-                sb.AppendLine("- system_info：查看系统信息");
-                sb.AppendLine("- write_file：写入本地文件（需确认）");
-                sb.AppendLine("- run_command：运行命令（需确认）");
-                sb.AppendLine("- open_target：打开文件/文件夹/网址（需确认）");
+                sb.AppendLine("- list_dir / search_files / grep_search：列目录、按文件名搜索、按文件内容递归检索");
+                sb.AppendLine("- read_file：读取本地文件指定行范围");
+                sb.AppendLine("- edit_file / write_file：局部精确编辑已有文件（优先使用 edit_file）或新建/整文件写入");
+                sb.AppendLine("- run_command：执行 PowerShell 命令进行编译、测试或排查");
+                sb.AppendLine("- system_info / open_target：查看本机系统信息或打开文件/网址");
             }
-            sb.AppendLine("请优先使用工具获取真实信息，不要编造结果。");
+            sb.AppendLine("执行规范：");
+            sb.AppendLine("1. 自主完成端到端闭环：先用只读工具探索定位 → 再用 edit_file/write_file 实施改动 → 再用 run_command 编译或跑测试验证 → 若失败则根据报错继续排查修复，直到全部验证通过再输出最终简洁总结。");
+            sb.AppendLine("2. 不要执行一两步就中途停下让用户催促，也不要编造未读取或未验证的结果；只有在真正缺少用户决策或被权限拒绝时才停下询问。");
             return sb.ToString();
         }
 
         public static bool NeedsConfirmation(string toolName)
         {
-            return toolName == "write_file" || toolName == "run_command" || toolName == "open_target";
+            return toolName == "write_file" || toolName == "edit_file" || toolName == "run_command" || toolName == "open_target";
         }
 
         public static string FormatArgsBrief(string toolName, Dictionary<string, object> args)
@@ -340,15 +396,19 @@ namespace LoomC
             if (policy == null) return null;
             bool wsMode = policy.IsWorkspaceMode;
 
-            if (name == "read_file" || name == "list_dir" || name == "search_files" || name == "write_file" || name == "open_target")
+            if (name == "read_file" || name == "list_dir" || name == "search_files" || name == "grep_search" || name == "write_file" || name == "edit_file" || name == "open_target")
             {
-                string key = (name == "search_files") ? "root" : (name == "open_target" ? "target" : "path");
+                string key = (name == "search_files" || name == "grep_search") ? "root" : (name == "open_target" ? "target" : "path");
                 string rawPath = GetArgString(args, key, "");
+                if (string.IsNullOrEmpty(rawPath) && (name == "list_dir" || name == "search_files" || name == "grep_search") && !string.IsNullOrEmpty(policy.WorkspaceRoot))
+                {
+                    rawPath = policy.WorkspaceRoot;
+                }
                 if (name == "open_target" && (rawPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || rawPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
                 {
                     return null;
                 }
-                bool isWrite = (name == "write_file");
+                bool isWrite = (name == "write_file" || name == "edit_file");
                 if (wsMode)
                 {
                     if (string.IsNullOrEmpty(policy.WorkspaceRoot) || !Directory.Exists(policy.WorkspaceRoot))
@@ -360,7 +420,12 @@ namespace LoomC
                 }
                 else
                 {
-                    PathGuardResult pr = WorkspacePathGuard.ValidateStaticPathOnly(rawPath, isWrite);
+                    string checkPath = rawPath;
+                    if (!string.IsNullOrEmpty(checkPath) && !Path.IsPathRooted(checkPath) && !string.IsNullOrEmpty(policy.WorkspaceRoot))
+                    {
+                        checkPath = Path.Combine(policy.WorkspaceRoot, checkPath);
+                    }
+                    PathGuardResult pr = WorkspacePathGuard.ValidateStaticPathOnly(checkPath, isWrite);
                     if (!pr.Allowed) return pr.ToAccessDeniedJson();
                 }
             }
@@ -416,27 +481,39 @@ namespace LoomC
                 }
 
                 Dictionary<string, object> effArgs = args;
-                if (policy != null && policy.IsWorkspaceMode && !string.IsNullOrEmpty(policy.WorkspaceRoot))
+                if (policy != null && !string.IsNullOrEmpty(policy.WorkspaceRoot))
                 {
-                    if (name == "read_file" || name == "list_dir" || name == "search_files" || name == "write_file" || name == "open_target")
+                    if (name == "read_file" || name == "list_dir" || name == "search_files" || name == "grep_search" || name == "write_file" || name == "edit_file" || name == "open_target")
                     {
-                        string key = (name == "search_files") ? "root" : (name == "open_target" ? "target" : "path");
+                        string key = (name == "search_files" || name == "grep_search") ? "root" : (name == "open_target" ? "target" : "path");
                         string rawPath = GetArgString(args, key, "");
-                        bool isUrl = (name == "open_target" && (rawPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || rawPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase)));
-                        if (!isUrl)
+                        if (string.IsNullOrEmpty(rawPath) && (name == "list_dir" || name == "search_files" || name == "grep_search"))
                         {
-                            PathGuardResult pr = WorkspacePathGuard.ValidatePath(policy.WorkspaceRoot, rawPath, name == "write_file");
-                            if (!pr.Allowed)
+                            rawPath = policy.WorkspaceRoot;
+                        }
+                        bool isUrl = (name == "open_target" && (rawPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || rawPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase)));
+                        if (!isUrl && !string.IsNullOrEmpty(rawPath))
+                        {
+                            if (policy.IsWorkspaceMode)
                             {
-                                record.Output = pr.ToAccessDeniedJson();
-                                record.Summary = record.Output;
-                                record.Ok = false;
-                                sw.Stop();
-                                record.ElapsedMs = sw.ElapsedMilliseconds;
-                                return record;
+                                PathGuardResult pr = WorkspacePathGuard.ValidatePath(policy.WorkspaceRoot, rawPath, name == "write_file" || name == "edit_file");
+                                if (!pr.Allowed)
+                                {
+                                    record.Output = pr.ToAccessDeniedJson();
+                                    record.Summary = record.Output;
+                                    record.Ok = false;
+                                    sw.Stop();
+                                    record.ElapsedMs = sw.ElapsedMilliseconds;
+                                    return record;
+                                }
+                                effArgs = new Dictionary<string, object>(args ?? new Dictionary<string, object>());
+                                effArgs[key] = pr.ResolvedPath;
                             }
-                            effArgs = new Dictionary<string, object>(args ?? new Dictionary<string, object>());
-                            effArgs[key] = pr.ResolvedPath;
+                            else if (!Path.IsPathRooted(rawPath))
+                            {
+                                effArgs = new Dictionary<string, object>(args ?? new Dictionary<string, object>());
+                                effArgs[key] = Path.GetFullPath(Path.Combine(policy.WorkspaceRoot, rawPath));
+                            }
                         }
                     }
                 }
@@ -459,11 +536,26 @@ namespace LoomC
                     case "search_files":
                         output = SearchFiles(effArgs);
                         break;
+                    case "grep_search":
+                        output = AgentLoopHelper.GrepSearchDir(
+                            GetArgString(effArgs, "root", ""),
+                            GetArgString(effArgs, "query", ""),
+                            GetArgString(effArgs, "file_pattern", ""),
+                            GetArgBool(effArgs, "is_regex", false),
+                            GetArgInt(effArgs, "max_results", 50));
+                        break;
                     case "system_info":
                         output = GetSystemInfo();
                         break;
                     case "write_file":
                         output = WriteFile(effArgs);
+                        break;
+                    case "edit_file":
+                        output = AgentLoopHelper.EditFileContent(
+                            GetArgString(effArgs, "path", ""),
+                            GetArgString(effArgs, "target", ""),
+                            GetArgString(effArgs, "replacement", ""),
+                            GetArgBool(effArgs, "replace_all", false));
                         break;
                     case "run_command":
                         output = await RunCommandAsync(effArgs, policy, ct).ConfigureAwait(false);
@@ -855,8 +947,8 @@ namespace LoomC
         {
             string command = GetArgString(args, "command", "");
             string cwd = GetArgString(args, "cwd", "");
-            int timeoutSec = GetArgInt(args, "timeout_sec", 20);
-            if (timeoutSec > 60) timeoutSec = 60;
+            int timeoutSec = GetArgInt(args, "timeout_sec", 30);
+            if (timeoutSec > 120) timeoutSec = 120;
             if (timeoutSec < 1) timeoutSec = 1;
 
             if (string.IsNullOrEmpty(command))
@@ -864,9 +956,12 @@ namespace LoomC
                 return "错误: command 参数为空";
             }
 
-            if (policy != null && policy.IsWorkspaceMode && !string.IsNullOrEmpty(policy.WorkspaceRoot))
+            if (policy != null && !string.IsNullOrEmpty(policy.WorkspaceRoot))
             {
-                cwd = WorkspacePathGuard.NormalizeWorkspaceRoot(policy.WorkspaceRoot).TrimEnd('\\');
+                if (policy.IsWorkspaceMode || string.IsNullOrEmpty(cwd))
+                {
+                    cwd = WorkspacePathGuard.NormalizeWorkspaceRoot(policy.WorkspaceRoot).TrimEnd('\\');
+                }
             }
 
             return await Task.Run(delegate
@@ -912,6 +1007,12 @@ namespace LoomC
                     if (output.Length > maxOutput)
                     {
                         output = output.Substring(0, maxOutput) + "\n... (输出截断)";
+                    }
+
+                    if (mpr.ExitCode != 0)
+                    {
+                        string exitTag = "[EXIT CODE: " + mpr.ExitCode + "]";
+                        output = string.IsNullOrEmpty(output) ? exitTag : (output + "\n" + exitTag);
                     }
 
                     return string.IsNullOrEmpty(output) ? "(无输出)" : output;

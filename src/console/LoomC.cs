@@ -454,7 +454,9 @@ namespace LoomC
                 if (hasTools)
                 {
                     ToolCallRecord lastTc = Msg.ToolCalls[Msg.ToolCalls.Count - 1];
-                    _toolsToggle.Text = string.Format("工具调用 · {0} 次（{1}）", Msg.ToolCalls.Count, lastTc.Name ?? "");
+                    _toolsToggle.Text = lastTc.Running
+                        ? string.Format("工具执行中 · 第 {0} 步（{1}）", Msg.ToolCalls.Count, lastTc.Name ?? "")
+                        : string.Format("工具调用 · {0} 次（{1}）", Msg.ToolCalls.Count, lastTc.Name ?? "");
                     _toolsCard.Visible = Msg.ToolsExpanded;
                     if (Msg.ToolsExpanded)
                     {
@@ -462,11 +464,26 @@ namespace LoomC
                         for (int i = 0; i < Msg.ToolCalls.Count; i++)
                         {
                             ToolCallRecord tc = Msg.ToolCalls[i];
-                            tsb.AppendFormat("[{0}] {1}({2}) · {3}ms · {4}\n",
-                                i + 1, tc.Name, tc.ArgsBrief ?? "", tc.ElapsedMs, tc.Ok ? "OK" : "ERR");
+                            string callSig = (!string.IsNullOrEmpty(tc.ArgsBrief) && tc.ArgsBrief.IndexOf('(') >= 0)
+                                ? tc.ArgsBrief
+                                : (tc.Name + "(" + (tc.ArgsBrief ?? "") + ")");
+                            if (tc.Running)
+                            {
+                                tsb.AppendFormat("[{0}] ··· {1} · 执行中…\n", i + 1, callSig);
+                            }
+                            else
+                            {
+                                tsb.AppendFormat("[{0}] {1} {2} · {3}ms{4}\n",
+                                    i + 1, tc.Ok ? "✓" : "✗", callSig, tc.ElapsedMs, tc.Ok ? "" : " · ERR");
+                            }
                             if (!string.IsNullOrEmpty(tc.Summary)) tsb.Append("  -> ").AppendLine(tc.Summary);
                         }
                         _toolsBox.Text = tsb.ToString().TrimEnd();
+                        if (streaming && _toolsBox.TextLength > 0)
+                        {
+                            _toolsBox.SelectionStart = _toolsBox.TextLength;
+                            _toolsBox.ScrollToCaret();
+                        }
                     }
                 }
                 else _toolsCard.Visible = false;
@@ -3121,13 +3138,14 @@ namespace LoomC
             try
             {
                 bool useTools = (_prefs.WebSearchEnabled || _prefs.ComputerUseEnabled);
+                ToolExecutionPolicy activePolicy = ToolExecutionPolicy.FromPrefs(_prefs);
                 List<Dictionary<string, object>> messages = new List<Dictionary<string, object>>();
                 StringBuilder sysSb = new StringBuilder();
                 if (_prefs.WorkerMode && !useTools) { sysSb.Append(WorkerSystemPrompt); if (isPlanStage) sysSb.Append(PlanSuffix); }
                 if (useTools)
                 {
                     if (sysSb.Length > 0) sysSb.Append("\n\n");
-                    sysSb.Append(AgentToolRegistry.BuildToolSystemHint(_prefs.WebSearchEnabled, _prefs.ComputerUseEnabled));
+                    sysSb.Append(AgentToolRegistry.BuildToolSystemHint(_prefs.WebSearchEnabled, _prefs.ComputerUseEnabled, activePolicy));
                 }
 
                 List<string> imageDataUrls = new List<string>();
@@ -3201,11 +3219,16 @@ namespace LoomC
 
                 StringBuilder allReasonSb = new StringBuilder();
                 StringBuilder finalContentSb = new StringBuilder();
-                int maxRounds = useTools ? 8 : 1;
+                ToolLoopStuckDetector stuckDetector = new ToolLoopStuckDetector();
+                int round = 0;
 
-                for (int round = 0; round < maxRounds; round++)
+                while (!_cts.IsCancellationRequested)
                 {
-                    if (_cts.IsCancellationRequested) break;
+                    round++;
+                    if (useTools && round > 1)
+                    {
+                        AgentLoopHelper.CompactOldToolMessages(messages, 6, 48000);
+                    }
 
                     Dictionary<string, object> payload = new Dictionary<string, object>();
                     payload["model"] = activeModel;
@@ -3299,8 +3322,11 @@ namespace LoomC
                                     {
                                         lastUiMs = nowMs;
                                         aMsg.Reasoning = allReasonSb.ToString();
-                                        aMsg.Content = roundContentSb.ToString();
-                                        aMsg.Meta = string.Format("输出中 {0:0.0}s", Math.Max(0.1, sw.Elapsed.TotalSeconds));
+                                        aMsg.Content = useTools ? AgentLoopHelper.StripXmlToolCallTags(roundContentSb.ToString()) : roundContentSb.ToString();
+                                        int toolCountSoFar = (aMsg.ToolCalls != null) ? aMsg.ToolCalls.Count : 0;
+                                        aMsg.Meta = (useTools && (round > 1 || toolCountSoFar > 0))
+                                            ? string.Format("第 {0} 轮 · {1} 次工具 · {2:0.0}s", round, toolCountSoFar, Math.Max(0.1, sw.Elapsed.TotalSeconds))
+                                            : string.Format("输出中 {0:0.0}s", Math.Max(0.1, sw.Elapsed.TotalSeconds));
                                         aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
                                     }
                                 }
@@ -3334,7 +3360,7 @@ namespace LoomC
 
                     if (!useTools || callsToRun.Count == 0 || _cts.IsCancellationRequested)
                     {
-                        finalContentSb.Append(roundContentSb.ToString());
+                        finalContentSb.Append(useTools ? AgentLoopHelper.StripXmlToolCallTags(roundContentSb.ToString()) : roundContentSb.ToString());
                         break;
                     }
 
@@ -3356,6 +3382,7 @@ namespace LoomC
                     messages.Add(asstCallMsg);
 
                     if (aMsg.ToolCalls == null) aMsg.ToolCalls = new List<ToolCallRecord>();
+                    if (aMsg.ToolCalls.Count == 0) aMsg.ToolsExpanded = true;
 
                     foreach (PendingToolCall ptc in callsToRun)
                     {
@@ -3369,8 +3396,11 @@ namespace LoomC
                         catch { }
 
                         string brief = AgentToolRegistry.FormatArgsBrief(ptc.Name, parsedArgs);
-                        aMsg.Meta = "执行工具 " + ptc.Name + "…";
-                        _lblFootStatus.Text = "正在执行：" + ptc.Name + "(" + brief + ")";
+                        ToolCallRecord liveRec = new ToolCallRecord { Id = ptc.Id, Name = ptc.Name, ArgsBrief = brief, Running = true };
+                        int liveIdx = aMsg.ToolCalls.Count;
+                        aMsg.ToolCalls.Add(liveRec);
+                        aMsg.Meta = string.Format("第 {0} 轮 · 执行 {1}…", round, ptc.Name);
+                        _lblFootStatus.Text = string.Format("第 {0} 轮 · 第 {1} 步：{2}", round, liveIdx + 1, brief);
                         aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
 
                         ToolExecutionPolicy policy = ToolExecutionPolicy.FromPrefs(_prefs);
@@ -3410,13 +3440,21 @@ namespace LoomC
                                 rec = await AgentToolRegistry.ExecuteToolAsync(ptc.Id, ptc.Name, parsedArgs, policy, _cts.Token);
                             }
                         }
-                        aMsg.ToolCalls.Add(rec);
+                        rec.Running = false;
+                        aMsg.ToolCalls[liveIdx] = rec;
                         aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+
+                        string toolOutputForModel = rec.Output ?? "";
+                        int repeatCount = stuckDetector.RecordCall(ptc.Name, ptc.Args.ToString());
+                        if (repeatCount >= 3)
+                        {
+                            toolOutputForModel += ToolLoopStuckDetector.BuildRepeatNudge(ptc.Name, repeatCount);
+                        }
 
                         Dictionary<string, object> toolMsg = new Dictionary<string, object>();
                         toolMsg["role"] = "tool";
                         toolMsg["tool_call_id"] = ptc.Id;
-                        toolMsg["content"] = rec.Output ?? "";
+                        toolMsg["content"] = toolOutputForModel;
                         messages.Add(toolMsg);
                     }
                 }
@@ -3427,9 +3465,6 @@ namespace LoomC
                     aMsg.Content = finalContentSb.ToString();
                     throw new OperationCanceledException();
                 }
-
-                if (finalContentSb.Length == 0 && aMsg.ToolCalls != null && aMsg.ToolCalls.Count > 0)
-                    finalContentSb.Append("（已达到工具调用轮次上限，以上工具结果可供参考。）");
 
                 aMsg.Reasoning = allReasonSb.ToString(); aMsg.Content = finalContentSb.ToString();
                 double totalSec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
@@ -3448,12 +3483,14 @@ namespace LoomC
             }
             catch (OperationCanceledException)
             {
+                if (aMsg.ToolCalls != null) { for (int i = 0; i < aMsg.ToolCalls.Count; i++) { if (aMsg.ToolCalls[i].Running) { aMsg.ToolCalls[i].Running = false; aMsg.ToolCalls[i].Ok = false; aMsg.ToolCalls[i].Summary = "已中止"; } } }
                 aMsg.Meta = "已中止";
                 if (!IsDisposed) { aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); _lblFootStatus.Text = "已中止"; }
                 SaveCurrentSession();
             }
             catch (Exception ex)
             {
+                if (aMsg.ToolCalls != null) { for (int i = 0; i < aMsg.ToolCalls.Count; i++) { if (aMsg.ToolCalls[i].Running) { aMsg.ToolCalls[i].Running = false; aMsg.ToolCalls[i].Ok = false; aMsg.ToolCalls[i].Summary = "执行中断"; } } }
                 if (_cts != null && _cts.IsCancellationRequested)
                 {
                     aMsg.Meta = "已中止";

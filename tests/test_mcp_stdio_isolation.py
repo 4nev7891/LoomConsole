@@ -123,7 +123,10 @@ class TestStdioIsolation(unittest.TestCase):
 
             result = json.loads(result_json)
             self.assertTrue(result.get("ok"), f"dispatch not ok: {result}")
-            self.assertEqual(result.get("written_file"), os.path.abspath(target))
+            self.assertEqual(
+                os.path.normcase(os.path.realpath(result.get("written_file") or "")),
+                os.path.normcase(os.path.realpath(target)),
+            )
             self.assertTrue(result.get("verify_passed"))
             self.assertTrue(os.path.isfile(target))
 
