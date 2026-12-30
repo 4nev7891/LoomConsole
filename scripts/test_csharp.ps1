@@ -19,6 +19,8 @@ if (-not (Test-Path $testSrc)) {
 $mcpSrcs = Get-ChildItem (Join-Path $repoRoot "src\console\mcp\*.cs") | Sort-Object Name | ForEach-Object { $_.FullName }
 $agentLoopHelperSrc = Join-Path $repoRoot "src\console\plugins\AgentLoopHelper.cs"
 if (Test-Path $agentLoopHelperSrc) { $mcpSrcs += $agentLoopHelperSrc }
+$mdParserSrc = Join-Path $repoRoot "src\console\plugins\MarkdownParser.cs"
+if (Test-Path $mdParserSrc) { $mcpSrcs += $mdParserSrc }
 $tmpExe = Join-Path $env:TEMP ("LoomC_Tests_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".exe")
 
 try {

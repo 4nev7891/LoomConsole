@@ -1413,15 +1413,12 @@ namespace LoomC
             _thinkCard.Padding = new Padding(10, 8, 10, 8);
             _thinkCard.Visible = false;
 
-            _thinkBox = new RichTextBox();
+            _thinkBox = new ReadOnlyRichTextBox();
             _thinkBox.Dock = DockStyle.Fill;
-            _thinkBox.BorderStyle = BorderStyle.None;
-            _thinkBox.ReadOnly = true;
             _thinkBox.ScrollBars = RichTextBoxScrollBars.Vertical;
             _thinkBox.BackColor = Palette.ThinkBg;
             _thinkBox.ForeColor = Palette.Muted;
             _thinkBox.Font = UiFonts.Small;
-            _thinkBox.HandleCreated += delegate { Native.ApplyScrollTheme(_thinkBox); };
             _thinkCard.Controls.Add(_thinkBox);
 
             _btnThinkToggle.Click += delegate
@@ -1438,15 +1435,12 @@ namespace LoomC
             bodyHost.Controls.Add(thinkSpacer);
             bodyHost.Controls.Add(_btnThinkToggle);
 
-            _outputBox = new RichTextBox();
+            _outputBox = new ReadOnlyRichTextBox();
             _outputBox.Dock = DockStyle.Fill;
-            _outputBox.BorderStyle = BorderStyle.None;
-            _outputBox.ReadOnly = true;
             _outputBox.ScrollBars = RichTextBoxScrollBars.Vertical;
             _outputBox.BackColor = Palette.CanvasBg;
             _outputBox.ForeColor = Palette.InkBody;
             _outputBox.Font = UiFonts.Body;
-            _outputBox.HandleCreated += delegate { Native.ApplyScrollTheme(_outputBox); };
             bodyHost.Controls.Add(_outputBox);
             _outputBox.BringToFront();
 
@@ -1480,6 +1474,11 @@ namespace LoomC
             _outputBox.BackColor = Palette.CanvasBg; _outputBox.ForeColor = Palette.InkBody;
             Native.ApplyScrollTheme(_thinkBox);
             Native.ApplyScrollTheme(_outputBox);
+            if (_job != null && !_job.IsActive())
+            {
+                string displayBody = string.IsNullOrEmpty(_job.Error) ? (_job.Content ?? "") : ("错误：" + _job.Error + "\r\n\r\n" + (_job.Content ?? ""));
+                MarkdownRichRenderer.RenderDocument(_outputBox, displayBody, Palette.CanvasBg);
+            }
             Invalidate(true);
         }
 
@@ -1596,22 +1595,29 @@ namespace LoomC
 
             string displayBody = string.IsNullOrEmpty(job.Error) ? (job.Content ?? "") : ("错误：" + job.Error + "\r\n\r\n" + (job.Content ?? ""));
             if (string.IsNullOrEmpty(displayBody) && job.IsActive()) displayBody = "等待输出…";
-            string prevText = _outputBox.Text ?? "";
-            if (sameJob && displayBody.Length > prevText.Length && displayBody.StartsWith(prevText, StringComparison.Ordinal))
+            if (job.IsActive())
             {
-                Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
-                _outputBox.AppendText(displayBody.Substring(prevText.Length));
-                if (job.IsActive()) { _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret(); }
-                Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
-                _outputBox.Invalidate();
+                string prevText = _outputBox.Text ?? "";
+                if (sameJob && displayBody.Length > prevText.Length && displayBody.StartsWith(prevText, StringComparison.Ordinal))
+                {
+                    Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                    _outputBox.AppendText(displayBody.Substring(prevText.Length));
+                    _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret();
+                    Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                    _outputBox.Invalidate();
+                }
+                else if (displayBody != prevText)
+                {
+                    Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                    _outputBox.Text = displayBody;
+                    _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret();
+                    Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                    _outputBox.Invalidate();
+                }
             }
-            else if (displayBody != prevText)
+            else
             {
-                Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
-                _outputBox.Text = displayBody;
-                if (job.IsActive()) { _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret(); }
-                Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
-                _outputBox.Invalidate();
+                MarkdownRichRenderer.RenderDocument(_outputBox, displayBody, Palette.CanvasBg);
             }
 
             List<string> meta = new List<string>();

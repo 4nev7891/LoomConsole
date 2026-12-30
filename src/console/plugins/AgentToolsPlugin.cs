@@ -1188,18 +1188,15 @@ namespace LoomC
             detailPanel.TopHighlight = true;
             this.Controls.Add(detailPanel);
 
-            var detailTextBox = new TextBox();
+            var detailTextBox = new ReadOnlyTextBox();
             detailTextBox.Multiline = true;
-            detailTextBox.ReadOnly = true;
             detailTextBox.ScrollBars = ScrollBars.Vertical;
             detailTextBox.BackColor = Palette.FlatSurface;
             detailTextBox.ForeColor = Palette.Ink;
-            detailTextBox.BorderStyle = BorderStyle.None;
             detailTextBox.Font = UiFonts.Code;
             detailTextBox.Text = argsDetail;
             detailTextBox.Location = new Point(12, 10);
             detailTextBox.Size = new Size(372, 106);
-            detailTextBox.HandleCreated += delegate { Native.ApplyScrollTheme(detailTextBox); };
             detailPanel.Controls.Add(detailTextBox);
 
             _autoApproveCheck = new ModernCheckBox();

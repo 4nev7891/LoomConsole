@@ -57,6 +57,9 @@ namespace LoomC
         [DllImport("user32.dll")]
         public static extern bool ReleaseCapture();
 
+        [DllImport("user32.dll")]
+        public static extern bool HideCaret(IntPtr hWnd);
+
         public const int SW_RESTORE = 9;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -3363,6 +3366,114 @@ namespace LoomC
                     hov ? Palette.Ink : Palette.InkBody, StringAlignment.Near, StringAlignment.Center, true);
 
                 y += rowH + rowGap;
+            }
+        }
+    }
+
+    // ---- Caret-free ReadOnly Text Controls (selectable & Ctrl+C copyable, never show blinking input caret) ----
+    class ReadOnlyRichTextBox : RichTextBox
+    {
+        private const int WM_SETFOCUS = 0x0007;
+        private const int WM_PAINT = 0x000F;
+        private const int WM_MOUSEMOVE = 0x0200;
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_LBUTTONUP = 0x0202;
+        private const int WM_RBUTTONDOWN = 0x0204;
+
+        public ReadOnlyRichTextBox()
+        {
+            ReadOnly = true;
+            BorderStyle = BorderStyle.None;
+            TabStop = false;
+            DetectUrls = false;
+            ShortcutsEnabled = true;
+            HideSelection = false;
+            // Clear AutoFont (0x0002) so RichEdit does not corrupt monospace/box-drawing/CJK alignment mid-line.
+            try { LanguageOption = RichTextBoxLanguageOptions.UIFonts; } catch { }
+            HandleCreated += delegate
+            {
+                try { LanguageOption = RichTextBoxLanguageOptions.UIFonts; } catch { }
+                Native.ApplyScrollTheme(this);
+                SafeHideCaret();
+            };
+        }
+
+        private void SafeHideCaret()
+        {
+            if (IsHandleCreated && !IsDisposed)
+            {
+                try { Native.HideCaret(Handle); } catch { }
+            }
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            SafeHideCaret();
+        }
+
+        protected override void OnSelectionChanged(EventArgs e)
+        {
+            base.OnSelectionChanged(e);
+            SafeHideCaret();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            int msg = m.Msg;
+            if (msg == WM_SETFOCUS || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+                msg == WM_MOUSEMOVE || msg == WM_RBUTTONDOWN || msg == WM_PAINT)
+            {
+                SafeHideCaret();
+            }
+        }
+    }
+
+    class ReadOnlyTextBox : TextBox
+    {
+        private const int WM_SETFOCUS = 0x0007;
+        private const int WM_PAINT = 0x000F;
+        private const int WM_MOUSEMOVE = 0x0200;
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_LBUTTONUP = 0x0202;
+        private const int WM_RBUTTONDOWN = 0x0204;
+
+        public ReadOnlyTextBox()
+        {
+            ReadOnly = true;
+            BorderStyle = BorderStyle.None;
+            TabStop = false;
+            ShortcutsEnabled = true;
+            HandleCreated += delegate
+            {
+                Native.ApplyScrollTheme(this);
+                SafeHideCaret();
+            };
+        }
+
+        private void SafeHideCaret()
+        {
+            if (IsHandleCreated && !IsDisposed)
+            {
+                try { Native.HideCaret(Handle); } catch { }
+            }
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            SafeHideCaret();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            int msg = m.Msg;
+            if (msg == WM_SETFOCUS || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+                msg == WM_MOUSEMOVE || msg == WM_RBUTTONDOWN || msg == WM_PAINT)
+            {
+                SafeHideCaret();
             }
         }
     }

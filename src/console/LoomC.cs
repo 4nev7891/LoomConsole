@@ -91,6 +91,7 @@ namespace LoomC
         private RoundPanel _toolsCard;
         private RichTextBox _toolsBox;
         private RichTextBox _bodyBox;
+        private MarkdownMessageBody _mdBody;
         private Panel _footerRow;
         private IconButton _btnCopy;
         private IconButton _btnRegen;
@@ -273,8 +274,8 @@ namespace LoomC
                 _toolsBox.Visible = true;
                 _toolsCard.Controls.Add(_toolsBox);
 
-                _bodyBox = MakeRichBox(Palette.CanvasBg, Palette.InkBody);
-                _card.Controls.Add(_bodyBox);
+                _mdBody = new MarkdownMessageBody();
+                _card.Controls.Add(_mdBody);
 
                 _footerRow = new Panel();
                 _footerRow.BackColor = Palette.CanvasBg;
@@ -361,6 +362,7 @@ namespace LoomC
                 if (_toolsCard != null) { _toolsCard.FillColor = Palette.FlatSurface; _toolsCard.BorderColor = Palette.Border; }
                 if (_toolsBox != null) { _toolsBox.BackColor = Palette.FlatSurface; _toolsBox.ForeColor = Palette.Muted; Native.ApplyScrollTheme(_toolsBox); }
                 if (_bodyBox != null) { _bodyBox.BackColor = Palette.CanvasBg; _bodyBox.ForeColor = Palette.InkBody; }
+                if (_mdBody != null) _mdBody.ApplyTheme();
                 if (_footerRow != null) _footerRow.BackColor = Palette.CanvasBg;
                 if (_lblTimeMeta != null) _lblTimeMeta.ForeColor = Palette.Subtle;
                 UpdateContent(_streaming);
@@ -388,16 +390,11 @@ namespace LoomC
 
         private RichTextBox MakeRichBox(Color bg, Color fg)
         {
-            RichTextBox rtb = new RichTextBox();
-            rtb.BorderStyle = BorderStyle.None;
-            rtb.ReadOnly = true;
+            ReadOnlyRichTextBox rtb = new ReadOnlyRichTextBox();
             rtb.ScrollBars = RichTextBoxScrollBars.None;
             rtb.BackColor = bg; rtb.ForeColor = fg;
             rtb.Font = UiFonts.Body;
-            rtb.DetectUrls = false;
             rtb.WordWrap = true;
-            rtb.TabStop = false;
-            rtb.HandleCreated += delegate { Native.ApplyScrollTheme(rtb); };
             return rtb;
         }
 
@@ -489,8 +486,7 @@ namespace LoomC
                 else _toolsCard.Visible = false;
             }
 
-            if (streaming) { _bodyBox.Font = UiFonts.Body; _bodyBox.ForeColor = Palette.InkBody; _bodyBox.Text = Msg.Content ?? ""; }
-            else RenderMarkdown(_bodyBox, Msg.Content ?? "");
+            if (_mdBody != null) _mdBody.SetContent(Msg.Content ?? "", streaming);
             RefreshFooter();
         }
 
@@ -522,79 +518,9 @@ namespace LoomC
             _lblTimeMeta.Size = new Size(Math.Max(60, _footerRow.Width - x - 4), 24);
         }
 
-        private void RenderMarkdown(RichTextBox box, string text)
-        {
-            Native.SendMessage(box.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
-            box.Clear();
-            string[] lines = (text ?? "").Replace("\r\n", "\n").Split('\n');
-            bool inCode = false;
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string line = lines[i];
-                if (line.TrimStart().StartsWith("```"))
-                {
-                    inCode = !inCode;
-                    if (inCode)
-                    {
-                        string lang = line.Trim().Substring(3).Trim();
-                        if (lang.Length > 0) { box.SelectionFont = UiFonts.MonoSmall; box.SelectionColor = Palette.Muted; box.SelectionBackColor = Palette.CodeBg; box.AppendText("  " + lang + "\n"); }
-                    }
-                    else { box.SelectionBackColor = Palette.CanvasBg; if (i < lines.Length - 1) box.AppendText("\n"); }
-                    continue;
-                }
-                if (inCode) { box.SelectionFont = UiFonts.Code; box.SelectionColor = Palette.Ink; box.SelectionBackColor = Palette.CodeBg; box.AppendText("  " + line + (i < lines.Length - 1 ? "\n" : "")); continue; }
-                box.SelectionBackColor = Palette.CanvasBg;
-                string trim = line.TrimStart();
-                if (trim.StartsWith("### ") || trim.StartsWith("## ") || trim.StartsWith("# "))
-                {
-                    int idx = trim.IndexOf(' ');
-                    box.SelectionFont = UiFonts.Heading; box.SelectionColor = Palette.Ink;
-                    box.AppendText((idx > 0 ? trim.Substring(idx + 1) : trim) + (i < lines.Length - 1 ? "\n" : ""));
-                    continue;
-                }
-                AppendInlineFormatted(box, line);
-                if (i < lines.Length - 1) box.AppendText("\n");
-            }
-            box.SelectionBackColor = Palette.CanvasBg;
-            Native.SendMessage(box.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
-            box.Invalidate();
-        }
-
-        private void AppendInlineFormatted(RichTextBox box, string line)
-        {
-            int pos = 0;
-            while (pos < line.Length)
-            {
-                int bIdx = line.IndexOf("**", pos, StringComparison.Ordinal);
-                int cIdx = line.IndexOf('`', pos);
-                int next = -1; bool isCode = false;
-                if (bIdx >= 0 && (cIdx < 0 || bIdx < cIdx)) { next = bIdx; isCode = false; }
-                else if (cIdx >= 0) { next = cIdx; isCode = true; }
-                if (next < 0) { box.SelectionFont = UiFonts.Body; box.SelectionColor = Palette.InkBody; box.SelectionBackColor = Palette.CanvasBg; box.AppendText(line.Substring(pos)); break; }
-                if (next > pos) { box.SelectionFont = UiFonts.Body; box.SelectionColor = Palette.InkBody; box.SelectionBackColor = Palette.CanvasBg; box.AppendText(line.Substring(pos, next - pos)); }
-                if (isCode)
-                {
-                    int end = line.IndexOf('`', next + 1);
-                    if (end > next) { box.SelectionFont = UiFonts.Code; box.SelectionColor = Palette.Ink; box.SelectionBackColor = Palette.CodeBg; box.AppendText(line.Substring(next + 1, end - next - 1)); box.SelectionBackColor = Palette.CanvasBg; pos = end + 1; continue; }
-                }
-                else
-                {
-                    int end = line.IndexOf("**", next + 2, StringComparison.Ordinal);
-                    if (end > next + 2) { box.SelectionFont = UiFonts.Bold; box.SelectionColor = Palette.Ink; box.SelectionBackColor = Palette.CanvasBg; box.AppendText(line.Substring(next + 2, end - next - 2)); pos = end + 2; continue; }
-                }
-                box.SelectionFont = UiFonts.Body; box.SelectionColor = Palette.InkBody; box.SelectionBackColor = Palette.CanvasBg; box.AppendText(line.Substring(next, 1)); pos = next + 1;
-            }
-        }
-
         private int MeasureRichHeight(RichTextBox box, int width)
         {
-            if (width < 60) width = 60;
-            box.Width = width;
-            int len = box.TextLength;
-            if (len == 0) return 22;
-            Point pt0 = box.GetPositionFromCharIndex(0);
-            Point ptEnd = box.GetPositionFromCharIndex(len - 1);
-            return Math.Max(22, (ptEnd.Y - pt0.Y) + (int)Math.Ceiling(box.Font.GetHeight()) + 9);
+            return MarkdownRichRenderer.MeasureRichTextBoxHeight(box, width);
         }
 
         public void LayoutForWidth(int containerWidth)
@@ -684,9 +610,12 @@ namespace LoomC
                         y += _toolsCard.Height + 8;
                     }
                 }
-                _bodyBox.Location = new Point(contentX, y);
-                int bh = MeasureRichHeight(_bodyBox, contentW);
-                _bodyBox.Size = new Size(contentW, bh); y += bh + 4;
+                if (_mdBody != null)
+                {
+                    _mdBody.Location = new Point(contentX, y);
+                    int bh = _mdBody.LayoutForWidth(contentW);
+                    y += bh + 6;
+                }
                 bool showFooter = !string.IsNullOrEmpty(Msg.Content) || _streaming;
                 _footerRow.Visible = showFooter;
                 if (showFooter) { _footerRow.Location = new Point(contentX - 4, y); _footerRow.Width = contentW + 4; LayoutFooterControls(); y += _footerRow.Height + 2; }

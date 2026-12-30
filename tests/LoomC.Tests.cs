@@ -115,6 +115,8 @@ namespace LoomC.Tests
             actions.Add(new Action(TestWin32JobObjectKillsGrandchild));
             names.Add("TestAgentLoopHelperEditGrepCompactAndStuck");
             actions.Add(new Action(TestAgentLoopHelperEditGrepCompactAndStuck));
+            names.Add("TestMarkdownBlockParserAndTableAlignment");
+            actions.Add(new Action(TestMarkdownBlockParserAndTableAlignment));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -858,6 +860,40 @@ namespace LoomC.Tests
             {
                 DeleteTemp(temp);
             }
+        }
+
+        // ------------------------------------------------------------------
+        // 13. MarkdownBlockParser: 围栏代码块 / 嵌套围栏 / 中英混排表格视觉对齐
+        // ------------------------------------------------------------------
+
+        private static void TestMarkdownBlockParserAndTableAlignment()
+        {
+            string md =
+                "## 电路图\n\n" +
+                "```ascii\n" +
+                "┌───────┐\n" +
+                "| NAND1 | ──► F = A + B\n" +
+                "└───────┘\n" +
+                "```\n\n" +
+                "| 输入 A | 输入 B | 输出 F |\n" +
+                "| --- | --- | --- |\n" +
+                "| 0 | 0 | 0 |\n" +
+                "| 1 | 0 | 1 |\n\n" +
+                "总结完毕。";
+
+            List<MarkdownBlock> blocks = MarkdownBlockParser.Parse(md);
+            AssertEqual(4, blocks.Count, "应拆分为 4 个块 (Prose/Code/Table/Prose)");
+            AssertEqual(MarkdownBlockKind.Prose, blocks[0].Kind, "第 1 块为 Prose");
+            AssertEqual(MarkdownBlockKind.Code, blocks[1].Kind, "第 2 块为 Code");
+            AssertEqual("ascii", blocks[1].Language, "代码块语言应为 ascii");
+            AssertTrue(blocks[1].Content.Contains("NAND1"), "代码块内容应保留原样");
+            AssertEqual(MarkdownBlockKind.Table, blocks[2].Kind, "第 3 块为 Table");
+            AssertTrue(blocks[2].Content.Contains("输入 A") && blocks[2].Content.Contains("│"), "表格应格式化对齐");
+            AssertEqual(MarkdownBlockKind.Prose, blocks[3].Kind, "第 4 块为 Prose");
+
+            // 验证 CJK 视觉宽度计算
+            AssertEqual(4, MarkdownBlockParser.GetDisplayWidth("中文"), "2 个汉字视觉宽度应为 4");
+            AssertEqual(4, MarkdownBlockParser.GetDisplayWidth("A中B"), "A(1)+中(2)+B(1) 视觉宽度应为 4");
         }
     }
 }
