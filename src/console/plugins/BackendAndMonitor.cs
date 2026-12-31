@@ -1240,7 +1240,9 @@ namespace LoomC
         private CleanLabel _lblPromptPreview;
         private PillButton _btnThinkToggle;
         private RoundPanel _thinkCard;
+        private SeamlessRichTextHost _thinkHost;
         private RichTextBox _thinkBox;
+        private SeamlessRichTextHost _outputHost;
         private RichTextBox _outputBox;
         private Panel _footerBar;
         private CleanLabel _lblFooter;
@@ -1413,13 +1415,12 @@ namespace LoomC
             _thinkCard.Padding = new Padding(10, 8, 10, 8);
             _thinkCard.Visible = false;
 
-            _thinkBox = new ReadOnlyRichTextBox();
-            _thinkBox.Dock = DockStyle.Fill;
-            _thinkBox.ScrollBars = RichTextBoxScrollBars.Vertical;
-            _thinkBox.BackColor = Palette.ThinkBg;
-            _thinkBox.ForeColor = Palette.Muted;
+            _thinkHost = new SeamlessRichTextHost();
+            _thinkHost.Dock = DockStyle.Fill;
+            _thinkHost.SetSurfaceColors(Palette.ThinkBg, Palette.Muted);
+            _thinkBox = _thinkHost.InnerBox;
             _thinkBox.Font = UiFonts.Small;
-            _thinkCard.Controls.Add(_thinkBox);
+            _thinkCard.Controls.Add(_thinkHost);
 
             _btnThinkToggle.Click += delegate
             {
@@ -1435,14 +1436,13 @@ namespace LoomC
             bodyHost.Controls.Add(thinkSpacer);
             bodyHost.Controls.Add(_btnThinkToggle);
 
-            _outputBox = new ReadOnlyRichTextBox();
-            _outputBox.Dock = DockStyle.Fill;
-            _outputBox.ScrollBars = RichTextBoxScrollBars.Vertical;
-            _outputBox.BackColor = Palette.CanvasBg;
-            _outputBox.ForeColor = Palette.InkBody;
+            _outputHost = new SeamlessRichTextHost();
+            _outputHost.Dock = DockStyle.Fill;
+            _outputHost.SetSurfaceColors(Palette.CanvasBg, Palette.InkBody);
+            _outputBox = _outputHost.InnerBox;
             _outputBox.Font = UiFonts.Body;
-            bodyHost.Controls.Add(_outputBox);
-            _outputBox.BringToFront();
+            bodyHost.Controls.Add(_outputHost);
+            _outputHost.BringToFront();
 
             DoubleBuffered = true;
             _headerArea.Resize += delegate { LayoutHeaderRight(); };
@@ -1470,10 +1470,8 @@ namespace LoomC
             _btnThinkToggle.FillColor = Palette.FlatSurface; _btnThinkToggle.HoverColor = Palette.SurfaceHover;
             _btnThinkToggle.BorderColor = Palette.Border; _btnThinkToggle.TextColor = Palette.Muted;
             _thinkCard.FillColor = Palette.ThinkBg; _thinkCard.BorderColor = Palette.Border;
-            _thinkBox.BackColor = Palette.ThinkBg; _thinkBox.ForeColor = Palette.Muted;
-            _outputBox.BackColor = Palette.CanvasBg; _outputBox.ForeColor = Palette.InkBody;
-            Native.ApplyScrollTheme(_thinkBox);
-            Native.ApplyScrollTheme(_outputBox);
+            if (_thinkHost != null) _thinkHost.SetSurfaceColors(Palette.ThinkBg, Palette.Muted);
+            if (_outputHost != null) _outputHost.SetSurfaceColors(Palette.CanvasBg, Palette.InkBody);
             if (_job != null && !_job.IsActive())
             {
                 string displayBody = string.IsNullOrEmpty(_job.Error) ? (_job.Content ?? "") : ("错误：" + _job.Error + "\r\n\r\n" + (_job.Content ?? ""));
@@ -1591,29 +1589,13 @@ namespace LoomC
             _stepStrip.SetSteps(job.Steps);
             _lblPromptPreview.Text = (job.PromptPreview ?? "").Replace("\r", " ").Replace("\n", " ");
             RefreshThinkLabel();
-            if (_thinkOpen) _thinkBox.Text = job.Reasoning ?? "";
+            if (_thinkOpen) ScrollNative.AppendStreamingTextSmart(_thinkBox, job.Reasoning ?? "", sameJob, !sameJob);
 
             string displayBody = string.IsNullOrEmpty(job.Error) ? (job.Content ?? "") : ("错误：" + job.Error + "\r\n\r\n" + (job.Content ?? ""));
             if (string.IsNullOrEmpty(displayBody) && job.IsActive()) displayBody = "等待输出…";
             if (job.IsActive())
             {
-                string prevText = _outputBox.Text ?? "";
-                if (sameJob && displayBody.Length > prevText.Length && displayBody.StartsWith(prevText, StringComparison.Ordinal))
-                {
-                    Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
-                    _outputBox.AppendText(displayBody.Substring(prevText.Length));
-                    _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret();
-                    Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
-                    _outputBox.Invalidate();
-                }
-                else if (displayBody != prevText)
-                {
-                    Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
-                    _outputBox.Text = displayBody;
-                    _outputBox.SelectionStart = _outputBox.TextLength; _outputBox.ScrollToCaret();
-                    Native.SendMessage(_outputBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
-                    _outputBox.Invalidate();
-                }
+                ScrollNative.AppendStreamingTextSmart(_outputBox, displayBody, sameJob, !sameJob);
             }
             else
             {

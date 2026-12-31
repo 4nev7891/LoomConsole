@@ -432,14 +432,7 @@ namespace LoomC
                 _thinkCard.Visible = Msg.ThinkingExpanded;
                 if (Msg.ThinkingExpanded)
                 {
-                    if (streaming) _thinkBox.Text = Msg.Reasoning;
-                    else
-                    {
-                        Native.SendMessage(_thinkBox.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
-                        _thinkBox.Text = Msg.Reasoning;
-                        Native.SendMessage(_thinkBox.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
-                        _thinkBox.Invalidate();
-                    }
+                    ScrollNative.AppendStreamingTextSmart(_thinkBox, Msg.Reasoning, streaming, false);
                 }
             }
             else _thinkCard.Visible = false;
@@ -475,12 +468,7 @@ namespace LoomC
                             }
                             if (!string.IsNullOrEmpty(tc.Summary)) tsb.Append("  -> ").AppendLine(tc.Summary);
                         }
-                        _toolsBox.Text = tsb.ToString().TrimEnd();
-                        if (streaming && _toolsBox.TextLength > 0)
-                        {
-                            _toolsBox.SelectionStart = _toolsBox.TextLength;
-                            _toolsBox.ScrollToCaret();
-                        }
+                        ScrollNative.AppendStreamingTextSmart(_toolsBox, tsb.ToString().TrimEnd(), false, false);
                     }
                 }
                 else _toolsCard.Visible = false;
@@ -720,6 +708,9 @@ namespace LoomC
         private bool _sessionAutoApproveTools = false;
 
         // 3-Level Agent Workspace
+        private Panel _chatViewportHost;
+        private SlimOverlayScrollBar _chatScrollBar;
+        private bool _chatFollowBottom = true;
         private AgentWorkspacePanel _agentWorkspace;
         private bool _viewingJobsTab = false;
         private List<JobSummary> _jobSummaries = new List<JobSummary>();
@@ -847,7 +838,7 @@ namespace LoomC
                     return true;
                 }
 
-                if (!_viewingJobsTab && _chatFlow != null && _chatFlow.Visible)
+                if (!_viewingJobsTab && _chatViewportHost != null && _chatViewportHost.Visible && _chatFlow != null)
                 {
                     // Allow expanded ThinkBox / ToolsBox with vertical scrollbar to scroll internally
                     foreach (Control c in _chatFlow.Controls)
@@ -864,9 +855,13 @@ namespace LoomC
 
                     // Otherwise smoothly scroll _chatFlow regardless of which child/margin/edge is hovered
                     int curY = -_chatFlow.AutoScrollPosition.Y;
+                    int maxY = GetChatMaxScrollY();
                     int step = (int)((delta / 120.0) * 72);
-                    int nextY = Math.Max(0, curY - step);
+                    int nextY = Math.Max(0, Math.Min(maxY, curY - step));
+                    if (delta > 0) _chatFollowBottom = false;
+                    else if (nextY >= maxY - 24) _chatFollowBottom = true;
                     _chatFlow.AutoScrollPosition = new Point(0, nextY);
+                    SyncChatScrollBar();
                     return true;
                 }
             }
@@ -1519,8 +1514,11 @@ namespace LoomC
             _lblFootStatus.HAlign = StringAlignment.Center;
             _composerHost.Controls.Add(_lblFootStatus);
 
+            _chatViewportHost = new Panel();
+            _chatViewportHost.Dock = DockStyle.Fill;
+            _chatViewportHost.BackColor = Palette.CanvasBg;
+
             _chatFlow = new FlowLayoutPanel();
-            _chatFlow.Dock = DockStyle.Fill;
             _chatFlow.FlowDirection = FlowDirection.TopDown;
             _chatFlow.WrapContents = false;
             _chatFlow.AutoScroll = true;
@@ -1528,9 +1526,31 @@ namespace LoomC
             _chatFlow.BackColor = Palette.CanvasBg;
             _chatFlow.Padding = new Padding(0, 14, 0, 14);
             _chatFlow.HandleCreated += delegate { Native.ApplyScrollTheme(_chatFlow); };
-            _chatFlow.Resize += delegate { RelayoutMessages(); };
-            _sheet.Controls.Add(_chatFlow);
-            _chatFlow.BringToFront();
+            _chatFlow.Scroll += delegate
+            {
+                int curY = -_chatFlow.AutoScrollPosition.Y;
+                int maxY = GetChatMaxScrollY();
+                _chatFollowBottom = (curY >= maxY - 24);
+                SyncChatScrollBar();
+            };
+
+            _chatScrollBar = new SlimOverlayScrollBar();
+            _chatScrollBar.TrackColor = Palette.CanvasBg;
+            _chatScrollBar.ScrollRequested += delegate(int targetY)
+            {
+                int maxY = GetChatMaxScrollY();
+                int clamped = Math.Max(0, Math.Min(maxY, targetY));
+                _chatFollowBottom = (clamped >= maxY - 24);
+                _chatFlow.AutoScrollPosition = new Point(0, clamped);
+                SyncChatScrollBar();
+            };
+
+            _chatViewportHost.Controls.Add(_chatFlow);
+            _chatViewportHost.Controls.Add(_chatScrollBar);
+            _chatScrollBar.BringToFront();
+            _chatViewportHost.Resize += delegate { LayoutChatViewport(); RelayoutMessages(); };
+            _sheet.Controls.Add(_chatViewportHost);
+            _chatViewportHost.BringToFront();
 
             _welcomePanel = new WelcomeSurface();
             _welcomePanel.Dock = DockStyle.Fill;
@@ -2104,6 +2124,8 @@ namespace LoomC
             UpdateToolToggleStyles();
             RefreshSendButtonLabel();
 
+            if (_chatViewportHost != null) _chatViewportHost.BackColor = Palette.CanvasBg;
+            if (_chatScrollBar != null) { _chatScrollBar.TrackColor = Palette.CanvasBg; _chatScrollBar.Invalidate(); }
             _chatFlow.BackColor = Palette.CanvasBg;
             Native.ApplyScrollTheme(_chatFlow);
             foreach (Control c in _chatFlow.Controls) { MessageView mv = c as MessageView; if (mv != null) mv.ApplyTheme(); }
@@ -2298,7 +2320,7 @@ namespace LoomC
             _jobsTree.Visible = showJobs;
             bool showBlankWelcome = !showJobs && IsBlankSession(_currentSession);
             if (_welcomePanel != null) _welcomePanel.Visible = showBlankWelcome;
-            _chatFlow.Visible = !showJobs && !showBlankWelcome;
+            if (_chatViewportHost != null) _chatViewportHost.Visible = !showJobs && !showBlankWelcome;
             _composerHost.Visible = !showJobs;
             _agentWorkspace.Visible = showJobs;
             _ddEffort.Visible = !showJobs && (_backend != null && _backend.SupportsReasoningEffort);
@@ -2744,10 +2766,10 @@ namespace LoomC
                 _welcomePanel.Visible = !_viewingJobsTab && blank;
                 if (blank) RefreshBlankWelcomeMessage();
             }
-            _chatFlow.Visible = !_viewingJobsTab && !blank;
+            if (_chatViewportHost != null) _chatViewportHost.Visible = !_viewingJobsTab && !blank;
             if (!blank)
             {
-                int w = Math.Max(400, _chatFlow.ClientSize.Width - 20);
+                int w = ChatViewportWidth();
                 for (int i = 0; i < _currentSession.Messages.Count; i++)
                 {
                     ChatMessage m = _currentSession.Messages[i];
@@ -2756,21 +2778,99 @@ namespace LoomC
                     _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w);
                 }
             }
-            _chatFlow.ResumeLayout(); ScrollChatToBottom();
+            _chatFlow.ResumeLayout();
+            _chatFollowBottom = true;
+            ScrollChatToBottom(true);
+        }
+
+        private void LayoutChatViewport()
+        {
+            if (_chatViewportHost == null || _chatFlow == null || _chatScrollBar == null) return;
+            int sbW = SystemInformation.VerticalScrollBarWidth;
+            int w = Math.Max(100, _chatViewportHost.ClientSize.Width);
+            int h = Math.Max(60, _chatViewportHost.ClientSize.Height);
+            _chatFlow.SetBounds(0, 0, w + sbW, h);
+            _chatScrollBar.SetBounds(w - 10, 0, 10, h);
+            _chatScrollBar.BringToFront();
+            SyncChatScrollBar();
+        }
+
+        private int ChatViewportWidth()
+        {
+            int w = (_chatViewportHost != null && _chatViewportHost.ClientSize.Width > 0)
+                ? _chatViewportHost.ClientSize.Width
+                : (_chatFlow != null ? _chatFlow.ClientSize.Width : 600);
+            return Math.Max(400, w - 16);
+        }
+
+        private int GetChatMaxScrollY()
+        {
+            if (_chatFlow == null) return 0;
+            return Math.Max(0, _chatFlow.DisplayRectangle.Height - _chatFlow.ClientSize.Height);
+        }
+
+        private void SyncChatScrollBar()
+        {
+            if (_chatScrollBar == null || _chatFlow == null) return;
+            int contentH = Math.Max(1, _chatFlow.DisplayRectangle.Height);
+            int viewH = Math.Max(1, _chatFlow.ClientSize.Height);
+            int offset = Math.Max(0, -_chatFlow.AutoScrollPosition.Y);
+            _chatScrollBar.Sync(contentH, viewH, offset);
         }
 
         private void RelayoutMessages()
         {
             if (_chatFlow == null) return;
-            int w = Math.Max(400, _chatFlow.ClientSize.Width - 20);
+            int savedY = -_chatFlow.AutoScrollPosition.Y;
+            int w = ChatViewportWidth();
             _chatFlow.SuspendLayout();
             foreach (Control c in _chatFlow.Controls) { MessageView mv = c as MessageView; if (mv != null) mv.LayoutForWidth(w); }
             _chatFlow.ResumeLayout();
+            if (!_chatFollowBottom)
+            {
+                _chatFlow.AutoScrollPosition = new Point(0, Math.Min(savedY, GetChatMaxScrollY()));
+            }
+            SyncChatScrollBar();
         }
 
         private void ScrollChatToBottom()
         {
-            try { if (_chatFlow.Controls.Count > 0) _chatFlow.ScrollControlIntoView(_chatFlow.Controls[_chatFlow.Controls.Count - 1]); } catch { }
+            ScrollChatToBottom(true);
+        }
+
+        private void ScrollChatToBottom(bool force)
+        {
+            if (_chatFlow == null) return;
+            if (!force && !_chatFollowBottom) { SyncChatScrollBar(); return; }
+            try
+            {
+                int maxY = GetChatMaxScrollY();
+                _chatFlow.AutoScrollPosition = new Point(0, maxY);
+                SyncChatScrollBar();
+            }
+            catch { }
+        }
+
+        private void UpdateStreamingMessageView(MessageView aView, bool streaming)
+        {
+            if (IsDisposed || aView == null || _chatFlow == null) return;
+            bool follow = _chatFollowBottom;
+            int savedY = -_chatFlow.AutoScrollPosition.Y;
+            if (!follow) Native.SendMessage(_chatFlow.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            aView.UpdateContent(streaming);
+            aView.LayoutForWidth(ChatViewportWidth());
+            if (follow)
+            {
+                ScrollChatToBottom(false);
+            }
+            else
+            {
+                int maxY = GetChatMaxScrollY();
+                _chatFlow.AutoScrollPosition = new Point(0, Math.Min(savedY, maxY));
+                Native.SendMessage(_chatFlow.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                _chatFlow.Invalidate(true);
+                SyncChatScrollBar();
+            }
         }
 
         private async Task EnsureBackendOnStartupAsync()
@@ -3256,7 +3356,7 @@ namespace LoomC
                                         aMsg.Meta = (useTools && (round > 1 || toolCountSoFar > 0))
                                             ? string.Format("第 {0} 轮 · {1} 次工具 · {2:0.0}s", round, toolCountSoFar, Math.Max(0.1, sw.Elapsed.TotalSeconds))
                                             : string.Format("输出中 {0:0.0}s", Math.Max(0.1, sw.Elapsed.TotalSeconds));
-                                        aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                                        UpdateStreamingMessageView(aView, true);
                                     }
                                 }
                             }
@@ -3330,7 +3430,7 @@ namespace LoomC
                         aMsg.ToolCalls.Add(liveRec);
                         aMsg.Meta = string.Format("第 {0} 轮 · 执行 {1}…", round, ptc.Name);
                         _lblFootStatus.Text = string.Format("第 {0} 轮 · 第 {1} 步：{2}", round, liveIdx + 1, brief);
-                        aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                        UpdateStreamingMessageView(aView, true);
 
                         ToolExecutionPolicy policy = ToolExecutionPolicy.FromPrefs(_prefs);
                         string preDeny = AgentToolRegistry.PrecheckPolicy(ptc.Name, parsedArgs, policy);
@@ -3371,7 +3471,7 @@ namespace LoomC
                         }
                         rec.Running = false;
                         aMsg.ToolCalls[liveIdx] = rec;
-                        aView.UpdateContent(true); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                        UpdateStreamingMessageView(aView, true);
 
                         string toolOutputForModel = rec.Output ?? "";
                         int repeatCount = stuckDetector.RecordCall(ptc.Name, ptc.Args.ToString());
@@ -3405,7 +3505,7 @@ namespace LoomC
                 aMsg.Meta = finalTps > 0 ? string.Format("{0:0.0} tok/s", finalTps) : "";
                 if (!IsDisposed)
                 {
-                    aView.UpdateContent(false); aView.LayoutForWidth(Math.Max(400, _chatFlow.ClientSize.Width - 20)); ScrollChatToBottom();
+                    UpdateStreamingMessageView(aView, false);
                     _lblFootStatus.Text = isPlanStage ? "计划已生成，点击「批准」执行" : "";
                 }
                 SaveCurrentSession();
@@ -3449,12 +3549,12 @@ namespace LoomC
             if (_welcomePanel != null && _welcomePanel.Visible)
             {
                 _welcomePanel.Visible = false;
-                if (!_viewingJobsTab) _chatFlow.Visible = true;
+                if (!_viewingJobsTab && _chatViewportHost != null) _chatViewportHost.Visible = true;
             }
-            int w = Math.Max(400, _chatFlow.ClientSize.Width - 20);
+            int w = ChatViewportWidth();
             bool canMod = !(_currentSession != null && _currentSession.Messages.Count > 0 && object.ReferenceEquals(_currentSession.Messages[0], m) && m.Role == "assistant");
             MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, canMod);
-            _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w); ScrollChatToBottom();
+            _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w); _chatFollowBottom = true; ScrollChatToBottom(true);
             return mv;
         }
     }
