@@ -1,9 +1,10 @@
 ﻿$ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$winDir = if ($env:WINDIR) { $env:WINDIR } else { "C:\Windows" }
 $cscCandidates = @(
-    "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
-    "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+    (Join-Path $winDir "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+    (Join-Path $winDir "Microsoft.NET\Framework\v4.0.30319\csc.exe")
 )
 $csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $csc) {
@@ -16,7 +17,7 @@ if (-not (Test-Path $testSrc)) {
     exit 0
 }
 
-$mcpSrcs = Get-ChildItem (Join-Path $repoRoot "src\console\mcp\*.cs") | Sort-Object Name | ForEach-Object { $_.FullName }
+$mcpSrcs = @(Get-ChildItem (Join-Path $repoRoot "src\console\mcp\*.cs") | Sort-Object Name | ForEach-Object { $_.FullName })
 $agentLoopHelperSrc = Join-Path $repoRoot "src\console\plugins\AgentLoopHelper.cs"
 if (Test-Path $agentLoopHelperSrc) { $mcpSrcs += $agentLoopHelperSrc }
 $mdParserSrc = Join-Path $repoRoot "src\console\plugins\MarkdownParser.cs"

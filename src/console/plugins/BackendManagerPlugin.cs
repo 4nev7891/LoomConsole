@@ -535,12 +535,33 @@ namespace LoomC
             psi.CreateNoWindow = true;
             psi.StandardOutputEncoding = Encoding.UTF8;
             psi.StandardErrorEncoding = Encoding.UTF8;
-            using (Process p = Process.Start(psi))
+            ManagedProcessResult mpr = ManagedProcessRunner.Run(psi, 15000, System.Threading.CancellationToken.None, 512 * 1024, 64 * 1024);
+            return mpr.Stdout ?? "";
+        }
+
+        private static Dictionary<string, object> LoadBackendRootSafe()
+        {
+            Dictionary<string, object> root = null;
+            if (System.IO.File.Exists(AppPaths.BackendJsonPath))
             {
-                string outTxt = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(15000);
-                return outTxt;
+                string raw = System.IO.File.ReadAllText(AppPaths.BackendJsonPath, Encoding.UTF8);
+                root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(raw);
             }
+            if (root == null) root = new Dictionary<string, object>();
+            if (!root.ContainsKey("version")) root["version"] = 1;
+            Dictionary<string, object> map = root.ContainsKey("backends") ? root["backends"] as Dictionary<string, object> : null;
+            if (map == null)
+            {
+                map = new Dictionary<string, object>();
+                root["backends"] = map;
+            }
+            return root;
+        }
+
+        private static void SaveBackendRootSafe(Dictionary<string, object> root)
+        {
+            string json = new JavaScriptSerializer().Serialize(root);
+            AppPaths.AtomicWriteText(AppPaths.BackendJsonPath, json);
         }
 
         private async Task BrowseAndImportFolderAsync()
@@ -602,6 +623,27 @@ namespace LoomC
                 _lblStatus.ForeColor = Palette.AmberText;
                 _lblStatus.Text = res != null ? res.Summary : "未识别到已知本地 AI 引擎";
                 return;
+            }
+
+            if (!string.IsNullOrEmpty(res.StartCmd) || !string.IsNullOrEmpty(res.StopCmd))
+            {
+                StringBuilder prompt = new StringBuilder();
+                prompt.AppendLine("检测到该目录包含自动启停命令，请确认来源可信后再启用：");
+                if (!string.IsNullOrEmpty(res.StartCmd)) prompt.AppendLine("\n启动命令：\n" + res.StartCmd);
+                if (!string.IsNullOrEmpty(res.StopCmd)) prompt.AppendLine("\n停止命令：\n" + res.StopCmd);
+                prompt.AppendLine("\n选「是」保存并允许自动启停；选「否」仅保存连接地址（禁用自动启停）；选「取消」放弃导入。");
+                DialogResult dr = MessageBox.Show(this, prompt.ToString(), "导入后端安全确认", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+                if (dr == DialogResult.Cancel)
+                {
+                    _lblStatus.ForeColor = Palette.Muted;
+                    _lblStatus.Text = "已取消目录导入";
+                    return;
+                }
+                if (dr == DialogResult.No)
+                {
+                    res.StartCmd = "";
+                    res.StopCmd = "";
+                }
             }
 
             try
@@ -712,16 +754,51 @@ namespace LoomC
             _btnUse.Text = "切换中…";
             _lblStatus.ForeColor = Palette.AmberText;
             _lblStatus.Text = "正在切换至 " + b.DisplayName + "…";
-            string args = string.Format("select --id \"{0}\" --model \"{1}\"", bid.Replace("\"", ""), model.Replace("\"", ""));
-            await Task.Run(delegate { return RunDiscovery(args); });
-            if (IsDisposed) return;
-            Changed = true;
-            await ScanAsync();
-            if (IsDisposed) return;
-            _btnUse.Text = "切换并应用";
-            _btnUse.Enabled = true;
-            _lblStatus.ForeColor = Palette.Ink;
-            _lblStatus.Text = "已切换到：" + b.DisplayName + " (" + model + ")";
+            try
+            {
+                await Task.Run(delegate
+                {
+                    Dictionary<string, object> root = LoadBackendRootSafe();
+                    Dictionary<string, object> map = (Dictionary<string, object>)root["backends"];
+                    Dictionary<string, object> entry = map.ContainsKey(bid) ? map[bid] as Dictionary<string, object> : null;
+                    if (entry == null)
+                    {
+                        entry = new Dictionary<string, object>();
+                        entry["display_name"] = b.DisplayName;
+                        entry["subtitle"] = b.Engine;
+                        entry["engine"] = b.Engine;
+                        entry["base_url"] = b.BaseUrl;
+                        entry["supports_reasoning_effort"] = b.SupportsReasoning;
+                        entry["default_temperature"] = 0.3;
+                        map[bid] = entry;
+                    }
+                    entry["model_alias"] = model;
+                    root["active"] = bid;
+                    SaveBackendRootSafe(root);
+                });
+                if (IsDisposed) return;
+                Changed = true;
+                await ScanAsync();
+                if (IsDisposed) return;
+                _lblStatus.ForeColor = Palette.Ink;
+                _lblStatus.Text = "已切换到：" + b.DisplayName + " (" + model + ")";
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                {
+                    _lblStatus.ForeColor = Palette.RedText;
+                    _lblStatus.Text = "切换失败：" + ex.Message;
+                }
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    _btnUse.Text = "切换并应用";
+                    _btnUse.Enabled = true;
+                }
+            }
         }
 
         private async Task AddCustomAsync()
@@ -737,35 +814,85 @@ namespace LoomC
                 _lblStatus.Text = "请填写名称与接口地址";
                 return;
             }
+            Uri parsedUri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out parsedUri) ||
+                (!string.Equals(parsedUri.Scheme, "http", StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(parsedUri.Scheme, "https", StringComparison.OrdinalIgnoreCase)))
+            {
+                _lblStatus.ForeColor = Palette.RedText;
+                _lblStatus.Text = "接口地址必须是合法的 http:// 或 https:// URL";
+                return;
+            }
             if (string.IsNullOrEmpty(model)) model = "auto";
             string id = "custom-" + Guid.NewGuid().ToString("N").Substring(0, 6);
-            string args = string.Format(
-                "upsert --id \"{0}\" --name \"{1}\" --engine openai --url \"{2}\" --model \"{3}\" --api-key \"{4}\" {5} --activate",
-                id,
-                name.Replace("\"", ""),
-                url.Replace("\"", ""),
-                model.Replace("\"", ""),
-                key.Replace("\"", ""),
-                reason ? "--reasoning" : "");
-            await Task.Run(delegate { return RunDiscovery(args); });
-            Changed = true;
-            _txtName.Text = "";
-            _txtKey.Text = "";
-            _lblStatus.ForeColor = Palette.Ink;
-            _lblStatus.Text = "已添加并切换至：" + name;
-            await ScanAsync();
+            try
+            {
+                await Task.Run(delegate
+                {
+                    Dictionary<string, object> root = LoadBackendRootSafe();
+                    Dictionary<string, object> map = (Dictionary<string, object>)root["backends"];
+                    Dictionary<string, object> entry = new Dictionary<string, object>();
+                    entry["display_name"] = name;
+                    entry["subtitle"] = "openai";
+                    entry["engine"] = "openai";
+                    entry["base_url"] = url.TrimEnd('/');
+                    entry["model_alias"] = model;
+                    entry["supports_reasoning_effort"] = reason;
+                    entry["default_temperature"] = 0.3;
+                    if (!string.IsNullOrEmpty(key)) entry["api_key"] = key;
+                    map[id] = entry;
+                    root["active"] = id;
+                    SaveBackendRootSafe(root);
+                });
+                if (IsDisposed) return;
+                Changed = true;
+                _txtName.Text = "";
+                _txtKey.Text = "";
+                _lblStatus.ForeColor = Palette.Ink;
+                _lblStatus.Text = "已添加并切换至：" + name;
+                await ScanAsync();
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                {
+                    _lblStatus.ForeColor = Palette.RedText;
+                    _lblStatus.Text = "添加失败：" + ex.Message;
+                }
+            }
         }
 
         private async Task RemoveSelectedAsync()
         {
             DiscoveredBackend b = _list.SelectedItem;
             if (b == null || !b.IsSaved || b.IsActive) return;
-            string args = "remove --id \"" + b.Id.Replace("\"", "") + "\"";
-            await Task.Run(delegate { return RunDiscovery(args); });
-            Changed = true;
-            _lblStatus.ForeColor = Palette.Muted;
-            _lblStatus.Text = "已移除：" + b.DisplayName;
-            await ScanAsync();
+            string bid = b.Id;
+            try
+            {
+                await Task.Run(delegate
+                {
+                    Dictionary<string, object> root = LoadBackendRootSafe();
+                    Dictionary<string, object> map = (Dictionary<string, object>)root["backends"];
+                    if (map.ContainsKey(bid))
+                    {
+                        map.Remove(bid);
+                        SaveBackendRootSafe(root);
+                    }
+                });
+                if (IsDisposed) return;
+                Changed = true;
+                _lblStatus.ForeColor = Palette.Muted;
+                _lblStatus.Text = "已移除：" + b.DisplayName;
+                await ScanAsync();
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                {
+                    _lblStatus.ForeColor = Palette.RedText;
+                    _lblStatus.Text = "移除失败：" + ex.Message;
+                }
+            }
         }
     }
 }

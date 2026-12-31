@@ -110,7 +110,7 @@ namespace LoomC
             { "gemini-cli", ".gemini|GEMINI.md" }
         };
 
-        private static readonly Regex TomlHeaderRegex = new Regex(@"^\s*\[([^\]]+)\]\s*(?:#.*)?$", RegexOptions.Compiled);
+        private static readonly Regex TomlHeaderRegex = new Regex(@"^\s*\[\s*\[?([^\[\]]+)\]?\s*\]\s*(?:#.*)?$", RegexOptions.Compiled);
         private static readonly Regex TomlServerRegex = new Regex(@"^mcp_servers\.(?:""([^""]+)""|'([^']+)'|([A-Za-z0-9_-]+))(?:\..+)?$", RegexOptions.Compiled);
         private static readonly Regex PythonVersionRegex = new Regex(@"Python\s+(\d+)\.(\d+)(?:\.(\d+))?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex SlugRegex = new Regex(@"[^a-z0-9]+", RegexOptions.Compiled);
@@ -131,7 +131,7 @@ namespace LoomC
 
         private static string DefaultPrefsPath()
         {
-            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "console_prefs.json");
+            return McpPaths.PrefsPath;
         }
 
         private static string ResolvePrefsPath(string prefsPath)
@@ -193,7 +193,7 @@ namespace LoomC
             {
                 Directory.CreateDirectory(dir);
             }
-            string tmp = path + ".tmp." + Process.GetCurrentProcess().Id;
+            string tmp = path + ".tmp." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 8);
             try
             {
                 File.WriteAllText(tmp, content, Utf8NoBom);
@@ -308,15 +308,9 @@ namespace LoomC
                 psi.UseShellExecute = false;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
-                Process proc = Process.Start(psi);
-                string stdout = proc.StandardOutput.ReadToEnd();
-                if (!proc.WaitForExit(2500))
-                {
-                    try { proc.Kill(); }
-                    catch { }
-                    return null;
-                }
-                return stdout;
+                ManagedProcessResult mpr = ManagedProcessRunner.Run(psi, 2500, System.Threading.CancellationToken.None, 8192, 4096);
+                if (mpr.TimedOut) return null;
+                return !string.IsNullOrEmpty(mpr.Stdout) ? mpr.Stdout : mpr.Stderr;
             }
             catch
             {
@@ -535,6 +529,17 @@ namespace LoomC
             if (value == null) return "null";
             if (value is bool) return ((bool)value) ? "true" : "false";
             if (value is string) return QuoteJson((string)value);
+            if (value is DateTime) return QuoteJson(((DateTime)value).ToString("o", CultureInfo.InvariantCulture));
+            if (value is double)
+            {
+                double dv = (double)value;
+                return (double.IsNaN(dv) || double.IsInfinity(dv)) ? "null" : dv.ToString(CultureInfo.InvariantCulture);
+            }
+            if (value is float)
+            {
+                float fv = (float)value;
+                return (float.IsNaN(fv) || float.IsInfinity(fv)) ? "null" : fv.ToString(CultureInfo.InvariantCulture);
+            }
             if (value is Dictionary<object, object> || value is Dictionary<string, object>)
             {
                 Dictionary<string, object> dict = new Dictionary<string, object>();
@@ -724,7 +729,12 @@ namespace LoomC
 
         private static string TomlEscape(string s)
         {
-            return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            return (s ?? string.Empty)
+                .Replace("\\", "\\\\")
+                .Replace("\"", "\\\"")
+                .Replace("\r", "\\r")
+                .Replace("\n", "\\n")
+                .Replace("\t", "\\t");
         }
 
         private static string BuildTomlBlock(McpLaunchSpec spec)
@@ -757,10 +767,16 @@ namespace LoomC
             {
                 merged[kv.Key] = kv.Value;
             }
-            if (!(merged["custom_agents"] is List<object>))
+            List<object> customList = new List<object>();
+            object rawCustom;
+            if (merged.TryGetValue("custom_agents", out rawCustom) && rawCustom is System.Collections.IEnumerable && !(rawCustom is string))
             {
-                merged["custom_agents"] = new List<object>();
+                foreach (object item in (System.Collections.IEnumerable)rawCustom)
+                {
+                    if (item != null) customList.Add(item);
+                }
             }
+            merged["custom_agents"] = customList;
             return merged;
         }
 

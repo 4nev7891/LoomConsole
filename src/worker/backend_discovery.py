@@ -51,11 +51,22 @@ def _normalize_base_url(raw_url: str) -> str:
     return clean
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"Redirect blocked ({code})", headers, fp
+        )
+
+
 def _validate_http_url(url: str) -> str:
     clean = _normalize_base_url(url)
     parsed = urlparse(clean)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"invalid http(s) base_url: {url!r}")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"invalid port in base_url {url!r}: {exc}") from exc
     return clean
 
 
@@ -69,7 +80,7 @@ def _redact_profile(profile: dict) -> dict:
 def _http_get(
     url: str, api_key: str = "", timeout: float = 1.2
 ) -> Tuple[Optional[int], str]:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
     headers = {"Accept": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -77,7 +88,7 @@ def _http_get(
     try:
         with opener.open(req, timeout=timeout) as resp:
             status = getattr(resp, "status", 200)
-            body = resp.read().decode("utf-8", errors="replace")
+            body = resp.read(1024 * 1024).decode("utf-8", errors="replace")
             return status, body
     except urllib.error.HTTPError as exc:
         code = exc.code

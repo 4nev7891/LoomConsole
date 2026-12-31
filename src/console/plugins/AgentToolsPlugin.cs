@@ -65,12 +65,98 @@ namespace LoomC
         static AgentToolRegistry()
         {
             var handler = new HttpClientHandler();
+            handler.AllowAutoRedirect = false;
             try { handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate; } catch { }
             _httpClient = new HttpClient(handler);
             _httpClient.Timeout = TimeSpan.FromSeconds(12);
             _httpClient.DefaultRequestHeaders.Add("User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
             _httpClient.DefaultRequestHeaders.Add("Accept-Charset", "utf-8, gbk;q=0.8, *;q=0.5");
+        }
+
+        private static bool IsPrivateOrLoopbackIp(IPAddress ip)
+        {
+            if (ip == null) return true;
+            if (IPAddress.IsLoopback(ip)) return true;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            byte[] b = ip.GetAddressBytes();
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && b.Length == 4)
+            {
+                if (b[0] == 0) return true;                                  // 0.0.0.0/8
+                if (b[0] == 10) return true;                                 // 10.0.0.0/8
+                if (b[0] == 127) return true;                                // 127.0.0.0/8
+                if (b[0] == 169 && b[1] == 254) return true;                 // 169.254.0.0/16 (link-local / cloud metadata)
+                if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;    // 172.16.0.0/12
+                if (b[0] == 192 && b[1] == 168) return true;                 // 192.168.0.0/16
+                if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;   // 100.64.0.0/10 (CGNAT)
+                return false;
+            }
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && b.Length == 16)
+            {
+                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast) return true;
+                if ((b[0] & 0xFE) == 0xFC) return true;                      // fc00::/7 (ULA)
+                return false;
+            }
+            return true;
+        }
+
+        private static bool IsBlockedSsrfUrl(string url, out string reason)
+        {
+            reason = null;
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri))
+            {
+                reason = "无效 URL";
+                return true;
+            }
+            if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "仅允许 http:// 或 https:// 协议";
+                return true;
+            }
+            string host = (uri.Host ?? "").Trim().Trim('[', ']');
+            if (string.IsNullOrEmpty(host) ||
+                string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "出于安全策略，web_fetch 禁止访问本机/回环地址";
+                return true;
+            }
+            IPAddress literalIp;
+            if (IPAddress.TryParse(host, out literalIp))
+            {
+                if (IsPrivateOrLoopbackIp(literalIp))
+                {
+                    reason = "出于安全策略，web_fetch 禁止访问回环、私网或链路本地 IP";
+                    return true;
+                }
+                return false;
+            }
+            try
+            {
+                IPAddress[] addrs = Dns.GetHostAddresses(host);
+                if (addrs == null || addrs.Length == 0)
+                {
+                    reason = "DNS 无法解析目标主机";
+                    return true;
+                }
+                for (int i = 0; i < addrs.Length; i++)
+                {
+                    if (IsPrivateOrLoopbackIp(addrs[i]))
+                    {
+                        reason = "出于安全策略，web_fetch 禁止访问解析到回环/私网 IP 的目标";
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                reason = "DNS 解析失败: " + ex.Message;
+                return true;
+            }
+            return false;
         }
 
         private static string DecodeBytesSmart(byte[] data, int count, string headerCharset)
@@ -528,6 +614,7 @@ namespace LoomC
                     }
                 }
 
+                bool unknownTool = false;
                 string output;
                 switch (name)
                 {
@@ -575,16 +662,20 @@ namespace LoomC
                         break;
                     default:
                         output = "未知工具: " + name;
-                        record.Ok = false;
+                        unknownTool = true;
                         break;
                 }
 
                 record.Output = output;
                 record.Summary = output.Length > 200 ? output.Substring(0, 200) + "..." : output;
-                if (record.Output == null || (!record.Output.StartsWith("错误") && record.Output.IndexOf("ACCESS_DENIED", StringComparison.Ordinal) < 0))
-                {
-                    record.Ok = true;
-                }
+                bool isAccessDenied = record.Output != null &&
+                    record.Output.StartsWith("{", StringComparison.Ordinal) &&
+                    record.Output.IndexOf("\"ACCESS_DENIED\"", StringComparison.Ordinal) >= 0;
+                bool isNonZeroExit = string.Equals(name, "run_command", StringComparison.Ordinal) &&
+                    record.Output != null &&
+                    record.Output.IndexOf("[EXIT CODE:", StringComparison.Ordinal) >= 0;
+                record.Ok = !unknownTool && !isAccessDenied && !isNonZeroExit &&
+                    (record.Output == null || !record.Output.StartsWith("错误", StringComparison.Ordinal));
             }
             catch (Exception ex)
             {
@@ -659,19 +750,26 @@ namespace LoomC
                 return "错误: url 参数为空";
             }
 
-            if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            string ssrfReason;
+            if (IsBlockedSsrfUrl(url, out ssrfReason))
             {
-                return "错误: 仅允许 http:// 或 https:// 协议";
+                return "错误: " + ssrfReason;
             }
 
             int maxChars = GetArgInt(args, "max_chars", 8000);
+            if (maxChars < 100) maxChars = 100;
+            if (maxChars > 64000) maxChars = 64000;
 
             try
             {
                 string html;
                 using (var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
                 {
+                    int statusCode = (int)response.StatusCode;
+                    if (statusCode >= 300 && statusCode < 400)
+                    {
+                        return "错误: 出于安全策略，web_fetch 已拦截 HTTP " + statusCode + " 重定向";
+                    }
                     html = await ReadResponseTextSmartAsync(response, 512 * 1024, ct);
                 }
 
@@ -769,6 +867,8 @@ namespace LoomC
             }
 
             int maxEntries = GetArgInt(args, "max_entries", 60);
+            if (maxEntries < 1) maxEntries = 1;
+            if (maxEntries > 500) maxEntries = 500;
             var sb = new StringBuilder();
             int count = 0;
 
@@ -807,6 +907,8 @@ namespace LoomC
             string root = GetArgString(args, "root", "");
             string pattern = GetArgString(args, "pattern", "");
             int maxResults = GetArgInt(args, "max_results", 30);
+            if (maxResults < 1) maxResults = 1;
+            if (maxResults > 200) maxResults = 200;
 
             if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
             {
@@ -842,6 +944,7 @@ namespace LoomC
                 foreach (var file in Directory.GetFiles(dir))
                 {
                     if (results.Count >= maxResults) return;
+                    try { if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue; } catch { continue; }
                     string fileName = Path.GetFileName(file);
                     if (pattern.Contains("*") || pattern.Contains("?"))
                     {
@@ -861,6 +964,7 @@ namespace LoomC
                     if (results.Count >= maxResults) return;
                     try
                     {
+                        if ((File.GetAttributes(subDir) & FileAttributes.ReparsePoint) != 0) continue;
                         SearchFilesRecursive(subDir, pattern, maxResults, results, depth + 1);
                     }
                     catch { }
@@ -871,8 +975,15 @@ namespace LoomC
 
         private static bool MatchesWildcard(string input, string pattern)
         {
-            string regexPattern = "^" + Regex.Escape(pattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
-            return Regex.IsMatch(input, regexPattern, RegexOptions.IgnoreCase);
+            try
+            {
+                string regexPattern = "^" + Regex.Escape(pattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
+                return Regex.IsMatch(input, regexPattern, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(500));
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static string GetSystemInfo()

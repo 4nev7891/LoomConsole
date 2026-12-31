@@ -84,12 +84,16 @@ namespace LoomC
             Dictionary<string, object> root = null;
             if (File.Exists(ConfigPath))
             {
-                try
+                string raw = File.ReadAllText(ConfigPath, Encoding.UTF8);
+                root = js.Deserialize<Dictionary<string, object>>(raw);
+                if (root == null)
                 {
-                    if (!string.IsNullOrEmpty(BackupPath)) File.Copy(ConfigPath, BackupPath, true);
-                    root = js.Deserialize<Dictionary<string, object>>(File.ReadAllText(ConfigPath, Encoding.UTF8));
+                    throw new InvalidDataException("无法解析现有配置文件（内容为空或非 JSON 对象），已中止保存以防覆写丢失引擎配置。");
                 }
-                catch { }
+                if (!string.IsNullOrEmpty(BackupPath))
+                {
+                    try { File.Copy(ConfigPath, BackupPath, true); } catch { }
+                }
             }
             if (root == null) root = new Dictionary<string, object>();
             root["version"] = 2;
@@ -121,8 +125,16 @@ namespace LoomC
         public static bool RestoreBackup()
         {
             if (string.IsNullOrEmpty(BackupPath) || !File.Exists(BackupPath) || string.IsNullOrEmpty(ConfigPath)) return false;
-            File.Copy(BackupPath, ConfigPath, true);
-            return true;
+            try
+            {
+                string raw = File.ReadAllText(BackupPath, Encoding.UTF8);
+                AppPaths.AtomicWriteText(ConfigPath, raw);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static string FormatPrettyJson(string json)

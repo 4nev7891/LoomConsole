@@ -196,12 +196,22 @@ namespace LoomC
                 return string.Empty;
             }
 
+            const int maxTableCols = 24;
+            const int maxColWidth = 100;
+            const int maxTableOutputChars = 256 * 1024;
+            if (cols > maxTableCols)
+            {
+                cols = maxTableCols;
+            }
+
             int[] widths = new int[cols];
             for (int r = 0; r < rows.Count; r++)
             {
-                for (int c = 0; c < rows[r].Length; c++)
+                int rowCols = Math.Min(rows[r].Length, cols);
+                for (int c = 0; c < rowCols; c++)
                 {
                     int w = GetDisplayWidth(rows[r][c]);
+                    if (w > maxColWidth) w = maxColWidth;
                     if (w > widths[c])
                     {
                         widths[c] = w;
@@ -212,6 +222,11 @@ namespace LoomC
             StringBuilder sb = new StringBuilder();
             for (int r = 0; r < rows.Count; r++)
             {
+                if (sb.Length > maxTableOutputChars)
+                {
+                    sb.Append("\n... (表格过大已截断)");
+                    break;
+                }
                 if (r > 0)
                 {
                     sb.Append("\n");

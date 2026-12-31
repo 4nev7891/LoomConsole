@@ -119,16 +119,8 @@ namespace LoomC
                 return;
             }
 
-            string prev = box.Text;
-            if (prev == null)
-            {
-                prev = string.Empty;
-            }
-
-            if (newText == null)
-            {
-                newText = string.Empty;
-            }
+            string prev = (box.Text ?? string.Empty).Replace("\r\n", "\n");
+            string normNew = (newText ?? string.Empty).Replace("\r\n", "\n");
 
             bool follow = forceBottom || IsRichBoxNearBottom(box, 36);
             POINT saved = GetRichScrollPos(box);
@@ -137,20 +129,17 @@ namespace LoomC
 
             if (handleOk)
             {
-                POINT off = new POINT();
-                off.X = 0;
-                off.Y = 0;
-                SendMessage(box.Handle, Native.WM_SETREDRAW, IntPtr.Zero, ref off);
+                Native.SendMessage(box.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
             }
 
             try
             {
                 bool incremental = false;
                 if (isSameDoc
-                    && newText.Length > prev.Length
-                    && newText.StartsWith(prev, StringComparison.Ordinal))
+                    && normNew.Length > prev.Length
+                    && normNew.StartsWith(prev, StringComparison.Ordinal))
                 {
-                    string delta = newText.Substring(prev.Length);
+                    string delta = normNew.Substring(prev.Length);
                     if (delta.Length > 0)
                     {
                         box.AppendText(delta);
@@ -160,17 +149,14 @@ namespace LoomC
 
                 if (!incremental)
                 {
-                    box.Text = newText;
+                    box.Text = normNew;
                 }
             }
             finally
             {
                 if (handleOk)
                 {
-                    POINT on = new POINT();
-                    on.X = 1;
-                    on.Y = 0;
-                    SendMessage(box.Handle, Native.WM_SETREDRAW, (IntPtr)1, ref on);
+                    Native.SendMessage(box.Handle, Native.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
                 }
 
                 box.Invalidate();
@@ -630,6 +616,7 @@ namespace LoomC
             _bar.TrackColor = Palette.CanvasBg;
             _bar.ScrollRequested += new Action<int>(Bar_ScrollRequested);
             Controls.Add(_bar);
+            _bar.BringToFront();
 
             this.Resize += new EventHandler(SeamlessRichTextHost_Resize);
         }

@@ -254,10 +254,20 @@ namespace LoomCSetup
 
     public static class InstallEngine
     {
-        public const string AppVersion = "1.0.1";
+        public const string AppVersion = "1.1.0";
+
+        private static readonly char[] UnsafeDirChars = new char[] { '&', '|', '<', '>', '^', '%', '"', '\r', '\n', '\0' };
 
         public static void RunInstall(InstallOptions opts, Action<float, string> onProgress)
         {
+            if (opts == null || string.IsNullOrEmpty(opts.InstallDir) || opts.InstallDir.Trim().Length == 0)
+            {
+                throw new ArgumentException("安装目录不能为空。");
+            }
+            if (opts.InstallDir.IndexOfAny(UnsafeDirChars) >= 0)
+            {
+                throw new ArgumentException("安装目录包含不安全字符（& | < > ^ % \"），请更换常规路径。");
+            }
             if (onProgress != null) onProgress(0.08f, "正在检查运行中的进程…");
             StopRunningLoomC(opts.InstallDir);
 
@@ -371,16 +381,20 @@ namespace LoomCSetup
             string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "LoomC.lnk");
             string smDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "LoomC");
 
+            string cleanDir = Path.GetFullPath(installDir).TrimEnd('\\');
+            string psCleanup = "Start-Sleep -Seconds 2; Remove-Item -LiteralPath '" + cleanDir.Replace("'", "''") + "' -Recurse -Force -ErrorAction SilentlyContinue";
+            string psEncoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psCleanup));
+
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("@echo off");
             sb.AppendLine("chcp 65001 >nul");
             sb.AppendLine("echo 正在卸载 LoomC...");
             sb.AppendLine("taskkill /F /IM LoomC.exe >nul 2>&1");
-            sb.AppendLine("if exist \"" + desktopLnk + "\" del /F /Q \"" + desktopLnk + "\" >nul 2>&1");
-            sb.AppendLine("if exist \"" + smDir + "\" rmdir /S /Q \"" + smDir + "\" >nul 2>&1");
+            sb.AppendLine("if exist \"" + desktopLnk.Replace("\"", "") + "\" del /F /Q \"" + desktopLnk.Replace("\"", "") + "\" >nul 2>&1");
+            sb.AppendLine("if exist \"" + smDir.Replace("\"", "") + "\" rmdir /S /Q \"" + smDir.Replace("\"", "") + "\" >nul 2>&1");
             sb.AppendLine("reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LoomC\" /f >nul 2>&1");
             sb.AppendLine("echo 已移除快捷方式与卸载注册信息。");
-            sb.AppendLine("start \"\" /b cmd /c \"ping 127.0.0.1 -n 3 >nul & rmdir /S /Q \"\"" + installDir.TrimEnd('\\') + "\"\"\"");
+            sb.AppendLine("start \"\" /b powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand " + psEncoded);
             sb.AppendLine("echo 卸载完成，用户对话与工单数据仍保留在 %%LOCALAPPDATA%%\\LoomC。");
             File.WriteAllText(uninstCmd, sb.ToString(), new UTF8Encoding(false));
 
@@ -454,7 +468,6 @@ namespace LoomCSetup
                                             entry["base_url"] = spec[2];
                                             entry["model_alias"] = "auto";
                                             entry["supports_reasoning_effort"] = (spec[4] == "1");
-                                            entry["default_max_tokens"] = 8192;
                                             entry["default_temperature"] = 0.3;
                                             lock (lockObj)
                                             {

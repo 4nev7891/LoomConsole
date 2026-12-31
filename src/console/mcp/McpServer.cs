@@ -351,10 +351,11 @@ namespace LoomC
                 string method = McpJson.GetString(msg, "method", "");
                 if (method == "tools/call")
                 {
-                    throttle.Wait();
                     Dictionary<string, object> captured = msg;
-                    Task task = Task.Run(delegate
+                    Task task = null;
+                    task = Task.Run(delegate
                     {
+                        throttle.Wait();
                         try
                         {
                             Dictionary<string, object> resp = HandleMessage(captured);
@@ -370,6 +371,10 @@ namespace LoomC
                         finally
                         {
                             throttle.Release();
+                            lock (activeLock)
+                            {
+                                active.Remove(task);
+                            }
                         }
                     });
                     lock (activeLock)
@@ -727,49 +732,6 @@ namespace LoomC
 
         // ----- 进程辅助 -----
 
-        private static void RunShell(string cwd, string command, out int exitCode, out string output)
-        {
-            exitCode = 1;
-            output = "";
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = "cmd.exe";
-                psi.Arguments = "/c " + command;
-                if (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd))
-                {
-                    psi.WorkingDirectory = cwd;
-                }
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.RedirectStandardInput = true;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
-                using (Process proc = Process.Start(psi))
-                {
-                    proc.StandardInput.Close(); // 立即关闭 stdin，防止子进程继承管道
-                    string stdout = proc.StandardOutput.ReadToEnd();
-                    string stderr = proc.StandardError.ReadToEnd();
-                    if (!proc.WaitForExit(120000))
-                    {
-                        try { proc.Kill(); } catch { }
-                        output = "verify_cmd timed out (120s)";
-                        exitCode = 124;
-                        return;
-                    }
-                    output = stderr.Length > 0 ? stderr : stdout;
-                    exitCode = proc.ExitCode;
-                }
-            }
-            catch (Exception exc)
-            {
-                output = exc.GetType().Name + ": " + exc.Message;
-                exitCode = 1;
-            }
-        }
-
         private static Dictionary<string, object> RunGit(string repoDir, string gitArgs)
         {
             Dictionary<string, object> result = new Dictionary<string, object>();
@@ -789,16 +751,11 @@ namespace LoomC
                 psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.StandardErrorEncoding = Encoding.UTF8;
-                using (Process proc = Process.Start(psi))
-                {
-                    proc.StandardInput.Close();
-                    string stdout = proc.StandardOutput.ReadToEnd();
-                    string stderr = proc.StandardError.ReadToEnd();
-                    proc.WaitForExit();
-                    result["exit_code"] = proc.ExitCode;
-                    result["stdout"] = stdout;
-                    result["stderr"] = stderr;
-                }
+                psi.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
+                ManagedProcessResult mpr = ManagedProcessRunner.Run(psi, 60000, CancellationToken.None, 262144, 65536);
+                result["exit_code"] = mpr.TimedOut ? 124 : mpr.ExitCode;
+                result["stdout"] = mpr.Stdout ?? "";
+                result["stderr"] = mpr.TimedOut ? "git command timed out (60s)" : (mpr.Stderr ?? "");
             }
             catch (Exception exc)
             {
@@ -807,6 +764,27 @@ namespace LoomC
                 result["stderr"] = exc.Message;
             }
             return result;
+        }
+
+        private static void LoadWorkspaceSecurityPrefs(out string permMode, out string wsRoot, out bool strictNoShell)
+        {
+            permMode = "workspace";
+            wsRoot = "";
+            strictNoShell = false;
+            try
+            {
+                string prefsPath = McpPaths.PrefsPath;
+                if (File.Exists(prefsPath))
+                {
+                    Dictionary<string, object> prefs = McpJson.DeserializeDict(File.ReadAllText(prefsPath, Encoding.UTF8));
+                    permMode = McpJson.GetString(prefs, "permission_mode", "workspace").Trim().ToLowerInvariant();
+                    wsRoot = McpJson.GetString(prefs, "workspace_root", "").Trim();
+                    strictNoShell = McpJson.GetBool(prefs, "strict_workspace_no_shell", false);
+                }
+            }
+            catch
+            {
+            }
         }
 
         private static void RecordVerifySafe(string liveDir, string jobId, string result, string note)
@@ -919,6 +897,47 @@ namespace LoomC
             string writeToFile = McpJson.GetString(args, "write_to_file", "").Trim();
             string verifyCmd = McpJson.GetString(args, "verify_cmd", "").Trim();
             string verifyCwd = McpJson.GetString(args, "verify_cwd", "").Trim();
+
+            string permMode, cfgWs;
+            bool strictNoShell;
+            LoadWorkspaceSecurityPrefs(out permMode, out cfgWs, out strictNoShell);
+            string enforcedRoot = (permMode != "full" && cfgWs.Length > 0 && Directory.Exists(cfgWs)) ? cfgWs : null;
+
+            // Fail-fast 安全边界预检
+            if (writeToFile.Length > 0)
+            {
+                string preWs;
+                try { preWs = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, writeToFile, enforcedRoot); }
+                catch (Exception ex) { return PathGuardResult.Deny(ex.Message).ToAccessDeniedJson(); }
+                PathGuardResult preGuard = WorkspacePathGuard.ValidatePath(preWs, writeToFile, true);
+                if (!preGuard.Allowed) { return preGuard.ToAccessDeniedJson(); }
+            }
+            if (verifyCmd.Length > 0)
+            {
+                if (strictNoShell)
+                {
+                    return PathGuardResult.Deny("strict_workspace_no_shell is enabled; verify_cmd blocked").ToAccessDeniedJson();
+                }
+                CommandCheckResult preCmd = (enforcedRoot != null)
+                    ? CommandSafetyGuard.CheckWorkspaceCommand(verifyCmd, enforcedRoot)
+                    : CommandSafetyGuard.CheckDisasterDeny(verifyCmd);
+                if (!preCmd.Allowed) { return PathGuardResult.Deny(preCmd.Reason).ToAccessDeniedJson(); }
+                if (verifyCwd.Length > 0 && enforcedRoot != null)
+                {
+                    PathGuardResult cwdCheck = WorkspacePathGuard.ValidatePath(enforcedRoot, verifyCwd, false);
+                    if (!cwdCheck.Allowed) { return cwdCheck.ToAccessDeniedJson(); }
+                }
+            }
+
+            List<string> contextFiles = ToStringList(GetVal(args, "context_files"));
+            if (enforcedRoot != null)
+            {
+                for (int ci = 0; ci < contextFiles.Count; ci++)
+                {
+                    PathGuardResult cCheck = WorkspacePathGuard.ValidatePath(enforcedRoot, contextFiles[ci], false);
+                    if (!cCheck.Allowed) { return cCheck.ToAccessDeniedJson(); }
+                }
+            }
             int autoRetry = McpJson.GetInt(args, "auto_retry", 0);
             if (autoRetry < 0) { autoRetry = 0; }
             if (autoRetry > 2) { autoRetry = 2; }
@@ -948,8 +967,6 @@ namespace LoomC
             double temperature = McpJson.GetDouble(args, "temperature", 0.3);
             int maxTokens = McpJson.GetInt(args, "max_tokens", 0);
             bool openConsole = McpJson.GetBool(args, "open_console", true);
-
-            List<string> contextFiles = ToStringList(GetVal(args, "context_files"));
 
             if (project.Length == 0)
             {
@@ -1052,7 +1069,7 @@ namespace LoomC
                 {
                     if (fence.Code.Trim().Length > 0)
                     {
-                        string jobWs = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, writeToFile);
+                        string jobWs = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, writeToFile, enforcedRoot);
                         PathGuardResult guardRes = WorkspacePathGuard.ValidatePath(jobWs, writeToFile, true);
                         if (!guardRes.Allowed)
                         {
@@ -1069,7 +1086,7 @@ namespace LoomC
                         {
                             Directory.CreateDirectory(parent);
                         }
-                        File.WriteAllText(target, fence.Code, new UTF8Encoding(false));
+                        McpPaths.AtomicWriteText(target, fence.Code);
                         writtenFile = target;
                         linesWritten = fence.Code.Split('\n').Length;
                     }
@@ -1081,7 +1098,9 @@ namespace LoomC
 
                 if (verifyCmd.Length > 0 && writtenFile.Length > 0)
                 {
-                    CommandCheckResult cmdCheck = CommandSafetyGuard.CheckDisasterDeny(verifyCmd);
+                    CommandCheckResult cmdCheck = (enforcedRoot != null)
+                        ? CommandSafetyGuard.CheckWorkspaceCommand(verifyCmd, enforcedRoot)
+                        : CommandSafetyGuard.CheckDisasterDeny(verifyCmd);
                     if (!cmdCheck.Allowed)
                     {
                         Dictionary<string, object> denied = new Dictionary<string, object>();
@@ -1202,6 +1221,18 @@ namespace LoomC
             if (question.Length == 0)
             {
                 throw new ArgumentException("question is required");
+            }
+
+            string permMode, cfgWs;
+            bool strictNoShell;
+            LoadWorkspaceSecurityPrefs(out permMode, out cfgWs, out strictNoShell);
+            if (permMode != "full" && cfgWs.Length > 0 && Directory.Exists(cfgWs))
+            {
+                for (int fi = 0; fi < files.Count; fi++)
+                {
+                    PathGuardResult check = WorkspacePathGuard.ValidatePath(cfgWs, files[fi], false);
+                    if (!check.Allowed) { return check.ToAccessDeniedJson(); }
+                }
             }
 
             McpBackendConfig cfg = McpBackendClient.LoadBackendConfig(null, McpJson.GetString(args, "backend", ""));
@@ -1342,27 +1373,32 @@ namespace LoomC
             bool force = McpJson.GetBool(args, "force", false);
             bool deleteBranch = McpJson.GetBool(args, "delete_branch", false);
 
-            if (baseRef.StartsWith("-") || baseRef.Contains("\""))
+            if (baseRef.StartsWith("-") || baseRef.Contains("\"") || baseRef.EndsWith("\\") || baseRef.IndexOf('\n') >= 0 || baseRef.IndexOf('\r') >= 0)
             {
-                throw new ArgumentException("base_ref must not start with '-' or contain '\"' (option injection blocked)");
+                throw new ArgumentException("base_ref contains unsafe characters (option/quote injection blocked)");
             }
+            if (wtPath.Length > 0 && (wtPath.StartsWith("-") || wtPath.Contains("\"") || wtPath.IndexOf('\n') >= 0 || wtPath.IndexOf('\r') >= 0))
+            {
+                throw new ArgumentException("worktree_path contains unsafe characters (option/quote injection blocked)");
+            }
+            string cleanWtPath = wtPath.TrimEnd('\\');
 
             Dictionary<string, object> gitResult;
             if (action == "create")
             {
-                string branch = "agent/" + SanitizeSlug(agentName) + "/" + SanitizeSlug(taskSlug);
-                if (wtPath.Length == 0)
+                string branch = "agent/" + SanitizeSlug(agentName) + "/" + SanitizeSlug(taskSlug) + "-" + Guid.NewGuid().ToString("N").Substring(0, 4);
+                if (cleanWtPath.Length == 0)
                 {
-                    wtPath = Path.Combine(Path.GetTempPath(), "loomc_worktrees", branch.Replace('/', '_'));
+                    cleanWtPath = Path.Combine(Path.GetTempPath(), "loomc_worktrees", branch.Replace('/', '_'));
                 }
-                string parent = Path.GetDirectoryName(wtPath);
+                string parent = Path.GetDirectoryName(cleanWtPath);
                 if (!string.IsNullOrEmpty(parent))
                 {
                     Directory.CreateDirectory(parent);
                 }
-                gitResult = RunGit(repoDir, "worktree add -b \"" + branch + "\" \"" + wtPath + "\" \"" + baseRef + "\"");
+                gitResult = RunGit(repoDir, "worktree add -b \"" + branch + "\" \"" + cleanWtPath + "\" \"" + baseRef + "\"");
                 gitResult["branch"] = branch;
-                gitResult["worktree_path"] = wtPath;
+                gitResult["worktree_path"] = cleanWtPath;
             }
             else if (action == "list")
             {
@@ -1370,24 +1406,66 @@ namespace LoomC
             }
             else if (action == "diff")
             {
-                if (wtPath.Length == 0)
+                if (cleanWtPath.Length == 0)
                 {
                     throw new ArgumentException("worktree_path is required");
                 }
                 string diffArgs = "diff";
                 if (baseRef.Length > 0 && !baseRef.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
                 {
-                    diffArgs = diffArgs + " \"" + baseRef + "\"";
+                    diffArgs = diffArgs + " \"" + baseRef + "\" --";
                 }
-                gitResult = RunGit(wtPath, diffArgs);
+                gitResult = RunGit(cleanWtPath, diffArgs);
             }
             else if (action == "remove")
             {
-                if (wtPath.Length == 0)
+                if (cleanWtPath.Length == 0)
                 {
                     throw new ArgumentException("worktree_path is required");
                 }
-                string removeArgs = "worktree remove \"" + wtPath + "\"";
+                string absRepo = Path.GetFullPath(repoDir).TrimEnd('\\');
+                string absWt = Path.GetFullPath(cleanWtPath).TrimEnd('\\');
+                if (string.Equals(absRepo, absWt, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ArgumentException("refusing to remove main repository worktree");
+                }
+                // 先在主仓库查询 worktree list，获取绑定分支并拒绝非 agent/* 工作区，避免删后查分支回退 CWD
+                Dictionary<string, object> listRes = RunGit(repoDir, "worktree list --porcelain");
+                string listOut = GetVal(listRes, "stdout") as string ?? "";
+                string boundBranch = "";
+                bool foundWt = false;
+                string curWt = "";
+                foreach (string rawLine in listOut.Replace("\r\n", "\n").Split('\n'))
+                {
+                    string ln = rawLine.Trim();
+                    if (ln.StartsWith("worktree ", StringComparison.Ordinal))
+                    {
+                        curWt = Path.GetFullPath(ln.Substring(9).Trim()).TrimEnd('\\');
+                    }
+                    else if (ln.StartsWith("branch ", StringComparison.Ordinal) && string.Equals(curWt, absWt, StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundWt = true;
+                        string b = ln.Substring(7).Trim();
+                        if (b.StartsWith("refs/heads/", StringComparison.Ordinal)) b = b.Substring(11);
+                        boundBranch = b;
+                    }
+                    else if (ln.Length == 0)
+                    {
+                        if (string.Equals(curWt, absWt, StringComparison.OrdinalIgnoreCase)) foundWt = true;
+                        curWt = "";
+                    }
+                }
+                if (string.Equals(curWt, absWt, StringComparison.OrdinalIgnoreCase)) foundWt = true;
+                if (!foundWt)
+                {
+                    throw new ArgumentException("worktree_path is not a registered worktree of repo_dir");
+                }
+                if (!boundBranch.StartsWith("agent/", StringComparison.Ordinal))
+                {
+                    throw new ArgumentException("refusing to remove non-agent worktree (branch=" + boundBranch + ")");
+                }
+
+                string removeArgs = "worktree remove \"" + absWt + "\"";
                 if (force)
                 {
                     removeArgs = removeArgs + " --force";
@@ -1396,24 +1474,9 @@ namespace LoomC
 
                 if (deleteBranch && McpJson.GetInt(gitResult, "exit_code", -1) == 0)
                 {
-                    Dictionary<string, object> br = RunGit(wtPath, "rev-parse --abbrev-ref HEAD");
-                    string branch = "";
-                    object brOut = GetVal(br, "stdout");
-                    if (brOut is string)
-                    {
-                        branch = ((string)brOut).Trim();
-                    }
-                    if (branch.StartsWith("agent/"))
-                    {
-                        Dictionary<string, object> del = RunGit(repoDir, "branch -D \"" + branch + "\"");
-                        gitResult["branch_deleted"] = branch;
-                        gitResult["branch_delete_result"] = GetVal(del, "exit_code");
-                    }
-                    else
-                    {
-                        gitResult["branch_deleted"] = "";
-                        gitResult["branch_delete_note"] = "refused: only agent/* branches may be deleted";
-                    }
+                    Dictionary<string, object> del = RunGit(repoDir, "branch -D \"" + boundBranch + "\"");
+                    gitResult["branch_deleted"] = boundBranch;
+                    gitResult["branch_delete_result"] = GetVal(del, "exit_code");
                 }
             }
             else

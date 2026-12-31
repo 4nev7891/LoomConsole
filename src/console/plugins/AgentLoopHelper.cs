@@ -93,11 +93,17 @@ namespace LoomC
             return "成功修改文件: " + filePath + "（替换 " + replaceCount + " 处，当前共 " + lines + " 行）";
         }
 
+        private const long MaxEditFileBytes = 16 * 1024 * 1024; // 16MB
+
         private static string ReadFileWithEncodingFallback(string path, out Encoding detectedEncoding)
         {
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 long len = fs.Length;
+                if (len > MaxEditFileBytes)
+                {
+                    throw new IOException("文件超过 16 MB 限制，拒绝整文件编辑");
+                }
                 byte[] buf = new byte[len];
                 int read = 0;
                 while (read < buf.Length)
@@ -309,6 +315,18 @@ namespace LoomC
                 {
                     continue;
                 }
+                // 跳过符号链接/NTFS Junction，防止 grep_search 穿透工作区边界
+                try
+                {
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
                 SearchDirRecursive(sub, rootFull, query, filePattern, isRegex, regex, maxResults, hits, depth + 1, ref truncated);
                 if (truncated)
                 {
@@ -340,6 +358,10 @@ namespace LoomC
                 long size;
                 try
                 {
+                    if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
                     size = new FileInfo(file).Length;
                 }
                 catch
@@ -358,43 +380,48 @@ namespace LoomC
                 int lineNo = 0;
                 try
                 {
-                    foreach (string line in File.ReadLines(file, Encoding.UTF8))
+                    using (FileStream fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (StreamReader sr = new StreamReader(fs, Encoding.UTF8, true))
                     {
-                        lineNo++;
-                        bool matched;
-                        if (isRegex && regex != null)
+                        string line;
+                        while ((line = sr.ReadLine()) != null)
                         {
-                            try
+                            lineNo++;
+                            bool matched;
+                            if (isRegex && regex != null)
                             {
-                                matched = regex.IsMatch(line);
+                                try
+                                {
+                                    matched = regex.IsMatch(line);
+                                }
+                                catch (RegexMatchTimeoutException)
+                                {
+                                    matched = false;
+                                }
+                                catch
+                                {
+                                    matched = false;
+                                }
                             }
-                            catch (RegexMatchTimeoutException)
+                            else
                             {
-                                matched = false;
+                                matched = line.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
                             }
-                            catch
-                            {
-                                matched = false;
-                            }
-                        }
-                        else
-                        {
-                            matched = line.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
-                        }
 
-                        if (matched)
-                        {
-                            string rel = file;
-                            if (file.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                            if (matched)
                             {
-                                rel = file.Substring(rootFull.Length);
-                            }
-                            string show = line.Length > 200 ? line.Substring(0, 200) : line;
-                            hits.Add(rel + ":" + lineNo + ": " + show);
-                            if (hits.Count >= maxResults)
-                            {
-                                truncated = true;
-                                return;
+                                string rel = file;
+                                if (file.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    rel = file.Substring(rootFull.Length);
+                                }
+                                string show = line.Length > 200 ? line.Substring(0, 200) : line;
+                                hits.Add(rel + ":" + lineNo + ": " + show);
+                                if (hits.Count >= maxResults)
+                                {
+                                    truncated = true;
+                                    return;
+                                }
                             }
                         }
                     }

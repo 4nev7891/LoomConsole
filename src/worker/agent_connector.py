@@ -87,7 +87,7 @@ _BUILTIN = [
     ("gemini-cli", "Gemini CLI", "json", (".gemini", "settings.json"), (".gemini",)),
 ]
 
-_TOML_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+_TOML_HEADER_RE = re.compile(r"^\s*\[\s*\[?([^\[\]]+)\]?\s*\]\s*(?:#.*)?$")
 _TOML_SERVER_RE = re.compile(
     r"^mcp_servers\.(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_-]+))(?:\..+)?$"
 )
@@ -334,8 +334,9 @@ def _remove_toml_server_sections(text: str) -> Tuple[str, bool]:
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
+    import uuid as _uuid
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{_uuid.uuid4().hex[:8]}")
     try:
         tmp.write_text(content, encoding="utf-8")
         wb.atomic_replace_with_retry(str(tmp), str(path))
@@ -374,7 +375,7 @@ def scan_agents(user_home: Optional[str] = None, prefs_path: Optional[str] = Non
             continue
         try:
             if a["format"] == "toml":
-                a["connected"] = _toml_connected(cfg.read_text(encoding="utf-8", errors="replace"))
+                a["connected"] = _toml_connected(cfg.read_text(encoding="utf-8-sig", errors="replace"))
             else:
                 a["connected"] = _json_connected(_read_json(cfg))
         except (OSError, ValueError):
@@ -394,7 +395,13 @@ def _backup(config_path: str) -> Optional[str]:
 
 
 def _toml_escape(s: str) -> str:
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    return (
+        s.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace("\t", "\\t")
+    )
 
 
 def _toml_block(mcp_script: str, py_cmd: Optional[str] = None, py_args: Optional[List[str]] = None) -> str:
@@ -426,22 +433,28 @@ def install_agent(
         backup_path = _backup(str(path))
         if fmt == "json":
             data = _read_json(path)
+            preferred_root = "mcp_servers" if ("mcp_servers" in data and "mcpServers" not in data) else "mcpServers"
             for root in ("mcpServers", "mcp_servers"):
                 existing = data.get(root)
                 if isinstance(existing, dict):
                     for key in [k for k in list(existing.keys()) if _is_server_key(k)]:
                         existing.pop(key, None)
-            servers = data.get("mcpServers")
+            servers = data.get(preferred_root)
             if not isinstance(servers, dict):
                 servers = {}
-            data["mcpServers"] = servers
+            data[preferred_root] = servers
             servers[MCP_SERVER_NAME] = {"command": py_cmd, "args": list(py_args) + [mcp_script]}
             wb.atomic_write_json(str(path), data)
         else:
-            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
             text, _ = _remove_toml_server_sections(text)
             text = text.rstrip("\n")
             text = (text + "\n" if text else "") + _toml_block(mcp_script, py_cmd, py_args)
+            try:
+                import tomllib as _tomllib
+                _tomllib.loads(text)
+            except ImportError:
+                pass
             _atomic_write_text(path, text)
         return {"ok": True, "config_path": str(path), "backup_path": backup_path}
     except (OSError, ValueError) as exc:
@@ -468,7 +481,7 @@ def uninstall_agent(config_path: str, fmt: str) -> dict:
             if removed:
                 wb.atomic_write_json(str(path), data)
         else:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")
             cleaned, removed = _remove_toml_server_sections(text)
             backup_path = _backup(str(path)) if removed else None
             if removed:

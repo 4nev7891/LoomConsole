@@ -134,9 +134,9 @@ namespace LoomC
             {
                 StringBuilder sb = new StringBuilder(PathBufferChars);
                 uint len = GetFinalPathNameByHandleW(handle, sb, PathBufferChars, FILE_NAME_NORMALIZED);
-                if (len == 0)
+                if (len == 0 || len >= PathBufferChars)
                 {
-                    error = "GetFinalPathNameByHandleW failed (Win32Error=" + Marshal.GetLastWin32Error() + ")";
+                    error = "GetFinalPathNameByHandleW failed or buffer too small (len=" + len + ", Win32Error=" + Marshal.GetLastWin32Error() + ")";
                     return false;
                 }
 
@@ -220,25 +220,34 @@ namespace LoomC
                 return false;
             }
 
-            // 红线 1：设备 / 长路径命名空间前缀
-            if (rawPath.StartsWith(@"\\?\", StringComparison.Ordinal) ||
-                rawPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+            // 红线 0：NUL 字节
+            if (rawPath.IndexOf('\0') >= 0)
+            {
+                reason = "NUL byte in path is not allowed";
+                return false;
+            }
+
+            string slashNorm = rawPath.Replace('/', '\\');
+
+            // 红线 1：设备 / 长路径命名空间前缀（含正斜杠变形 //?/、//./）
+            if (slashNorm.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                slashNorm.StartsWith(@"\\.\", StringComparison.Ordinal))
             {
                 reason = "device/long-path namespace prefix is not allowed";
                 return false;
             }
 
-            // 红线 2：UNC 共享路径
-            if (rawPath.StartsWith(@"\\", StringComparison.Ordinal))
+            // 红线 2：UNC 共享路径（含 //server/share、/\server\share 等变形）
+            if (slashNorm.StartsWith(@"\\", StringComparison.Ordinal))
             {
                 reason = "UNC remote path is not allowed";
                 return false;
             }
 
-            // 红线 3：非盘符位置的冒号（NTFS ADS / 备用数据流）
+            // 红线 3：非盘符位置的冒号（NTFS ADS / 备用数据流，含 .:stream 等）
             for (int i = 0; i < rawPath.Length; i++)
             {
-                if (rawPath[i] == ':' && i != 1)
+                if (rawPath[i] == ':' && (i != 1 || !char.IsLetter(rawPath[0])))
                 {
                     reason = "colon at unexpected position (NTFS ADS / alternate stream) is not allowed";
                     return false;
@@ -291,7 +300,7 @@ namespace LoomC
             int dot = seg.IndexOf('.');
             if (dot > 0)
             {
-                string stem = seg.Substring(0, dot);
+                string stem = seg.Substring(0, dot).TrimEnd(' ');
                 if (ReservedDevices.Contains(stem))
                 {
                     return true;
@@ -443,6 +452,24 @@ namespace LoomC
         // ----- 工单工作区自动锁定 -----
         public static string InferJobWorkspaceRoot(string verifyCwd, string writeToFile)
         {
+            return InferJobWorkspaceRoot(verifyCwd, writeToFile, null);
+        }
+
+        public static string InferJobWorkspaceRoot(string verifyCwd, string writeToFile, string configuredRoot)
+        {
+            if (!string.IsNullOrEmpty(configuredRoot) && configuredRoot.Trim().Length > 0)
+            {
+                try
+                {
+                    return NormalizeWorkspaceRoot(configuredRoot);
+                }
+                catch
+                {
+                    // 配置根目录无效时拒绝回退至不可信自举
+                    throw new ArgumentException("configured workspace_root is invalid: " + configuredRoot);
+                }
+            }
+
             if (!string.IsNullOrEmpty(verifyCwd) && verifyCwd.Trim().Length > 0)
             {
                 try
@@ -464,7 +491,8 @@ namespace LoomC
                     string cur = dir;
                     for (int i = 0; i < 32 && !string.IsNullOrEmpty(cur); i++)
                     {
-                        if (Directory.Exists(Path.Combine(cur, ".git")))
+                        string gitMarker = Path.Combine(cur, ".git");
+                        if (Directory.Exists(gitMarker) || File.Exists(gitMarker))
                         {
                             return NormalizeWorkspaceRoot(cur);
                         }

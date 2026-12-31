@@ -738,6 +738,10 @@ namespace LoomC
                 return;
             }
             SetContent(_lastText, _lastStreaming);
+            if (Width > 0)
+            {
+                LayoutForWidth(Width);
+            }
         }
 
         // -------------------------------------------------------------------

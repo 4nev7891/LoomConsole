@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 try:
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -185,11 +186,17 @@ def _probe_health(base_url: str, api_key: str = "", engine: str = "", timeout: f
     return pr
 
 
+_START_LOCK = threading.Lock()
+_START_GEN = 0
+
+
 def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, str]:
     """Ensure active local AI backend is reachable; auto-start via start_cmd when configured."""
+    global _START_GEN
     base_url = str(backend_cfg.get("base_url") or "").rstrip("/")
     api_key = wb.load_api_key(backend_cfg)
     engine = str(backend_cfg.get("engine") or "")
+    gen_before = _START_GEN
     health = _probe_health(base_url, api_key=api_key, engine=engine)
     if health is not None and health.get("loaded", True):
         return (True, "already_ready")
@@ -206,33 +213,40 @@ def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, st
             return (False, f"{base_url} unreachable; detected running: {', '.join(others)}")
         return (False, f"{base_url} unreachable and no start_cmd configured")
 
-    creationflags = 0
-    if sys.platform == "win32":
-        DETACHED_PROCESS = 0x00000008
-        CREATE_NEW_PROCESS_GROUP = 0x00000200
-        CREATE_NO_WINDOW = 0x08000000
-        creationflags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    with _START_LOCK:
+        if _START_GEN != gen_before:
+            health2 = _probe_health(base_url, api_key=api_key, engine=engine)
+            if health2 is not None and health2.get("loaded", True):
+                return (True, "already_ready")
 
-    try:
-        subprocess.Popen(
-            ["cmd.exe", "/c", start_cmd] if sys.platform == "win32" else ["sh", "-c", start_cmd],
-            creationflags=creationflags,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-        )
-    except OSError as exc:
-        return (False, f"start_cmd failed: {exc}")
+        creationflags = 0
+        if sys.platform == "win32":
+            DETACHED_PROCESS = 0x00000008
+            CREATE_NEW_PROCESS_GROUP = 0x00000200
+            CREATE_NO_WINDOW = 0x08000000
+            creationflags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
 
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        time.sleep(2)
-        health = _probe_health(base_url, api_key=api_key, engine=engine)
-        if health is not None and health.get("loaded", True):
-            return (True, "auto_started")
+        try:
+            subprocess.Popen(
+                ["cmd.exe", "/c", start_cmd] if sys.platform == "win32" else ["sh", "-c", start_cmd],
+                creationflags=creationflags,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            _START_GEN += 1
+        except OSError as exc:
+            return (False, f"start_cmd failed: {exc}")
 
-    return (False, f"backend not ready after {timeout}s")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(2)
+            health = _probe_health(base_url, api_key=api_key, engine=engine)
+            if health is not None and health.get("loaded", True):
+                return (True, "auto_started")
+
+        return (False, f"backend not ready after {timeout}s")
 
 
 _FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -356,7 +370,6 @@ TOOLS: List[Dict[str, Any]] = [
                 "conversation_title": {"type": "string", "default": ""},
                 "title": {"type": "string", "default": ""},
                 "context_files": {"type": "array", "items": {"type": "string"}},
-                "out_file": {"type": "string"},
                 "session_id": {"type": "string"},
                 "reasoning_effort": {"type": "string", "enum": _REASONING_EFFORT, "default": "low"},
                 "temperature": {"type": "number", "default": 0.3},
@@ -501,10 +514,8 @@ def _build_worker_cmd(args: Dict[str, Any], cfg: dict) -> List[str]:
     ]
     if args.get("open_console", True) is False:
         cmd.append("--no-auto-open")
-    if args.get("context_files"):
-        cmd += ["--context-files"] + [str(p) for p in args["context_files"]]
-    if args.get("out_file"):
-        cmd.append(f"--out-file={args['out_file']}")
+    if args.get("_context_manifest"):
+        cmd.append(f"--context-manifest={args['_context_manifest']}")
     if args.get("session_id"):
         cmd.append(f"--session-id={args['session_id']}")
 
@@ -548,11 +559,112 @@ def _decode_subprocess_bytes(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _load_workspace_security_prefs() -> Tuple[str, str, bool]:
+    """Return (permission_mode, workspace_root, strict_workspace_no_shell) from console_prefs.json."""
+    prefs_path = os.path.join(wb.resolve_data_dir(), "console_prefs.json")
+    try:
+        if os.path.isfile(prefs_path):
+            with open(prefs_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                mode = str(data.get("permission_mode") or "workspace").strip().lower()
+                ws = str(data.get("workspace_root") or "").strip()
+                no_shell = bool(data.get("strict_workspace_no_shell", False))
+                return (mode, ws, no_shell)
+    except Exception:
+        pass
+    return ("workspace", "", False)
+
+
+def _create_context_manifest(raw_files: Any, configured_root: str = "") -> Tuple[Optional[str], Optional[str]]:
+    """Validate context file list and write a temp JSON manifest to prevent CLI argparse injection.
+    Returns (manifest_path_or_none, error_or_none)."""
+    if raw_files is None:
+        return (None, None)
+    if not isinstance(raw_files, list):
+        return (None, "context_files/files must be a list of file paths")
+    cleaned: List[str] = []
+    for item in raw_files:
+        p = str(item or "").strip()
+        if not p:
+            continue
+        if "\x00" in p:
+            return (None, "NUL byte in context path is not allowed")
+        slash_norm = p.replace("/", "\\")
+        if slash_norm.startswith("\\\\?\\") or slash_norm.startswith("\\\\.\\") or slash_norm.startswith("\\\\"):
+            return (None, f"forbidden UNC/device path in context_files: {p!r}")
+        if configured_root and os.path.isdir(configured_root):
+            ok_c, _, err_c = wg.validate_workspace_path(configured_root, p, is_write=False)
+            if not ok_c:
+                return (None, f"context file outside workspace: {err_c}")
+        cleaned.append(p)
+    if not cleaned:
+        return (None, None)
+    fd, mpath = tempfile.mkstemp(prefix="loomc_ctx_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cleaned, fh, ensure_ascii=False)
+    except Exception:
+        try:
+            os.remove(mpath)
+        except OSError:
+            pass
+        raise
+    return (mpath, None)
+
+
 def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     task = str(args.get("task") or "").strip()
     if not task:
         raise ValueError("task is required")
 
+    perm_mode, cfg_ws, strict_no_shell = _load_workspace_security_prefs()
+    enforced_root = cfg_ws if (perm_mode != "full" and cfg_ws and os.path.isdir(cfg_ws)) else ""
+
+    write_to_file = str(args.get("write_to_file") or "").strip()
+    verify_cmd = str(args.get("verify_cmd") or "").strip()
+    verify_cwd = str(args.get("verify_cwd") or "").strip()
+
+    # Fail-fast security precheck before burning local LLM compute
+    if write_to_file:
+        job_ws_pre = wg.infer_job_workspace_root(verify_cwd, write_to_file, configured_root=enforced_root)
+        ok_pre, _, err_pre = wg.validate_workspace_path(job_ws_pre, write_to_file, is_write=True)
+        if not ok_pre:
+            return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": err_pre}, ensure_ascii=False)
+    if verify_cmd:
+        if strict_no_shell:
+            return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": "strict_workspace_no_shell is enabled; verify_cmd blocked"}, ensure_ascii=False)
+        cmd_denied_pre, cmd_err_pre = wg.check_disaster_command(verify_cmd)
+        if cmd_denied_pre:
+            return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": cmd_err_pre}, ensure_ascii=False)
+        if verify_cwd and enforced_root:
+            ok_cwd, _, err_cwd = wg.validate_workspace_path(enforced_root, verify_cwd, is_write=False)
+            if not ok_cwd:
+                return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": f"verify_cwd denied: {err_cwd}"}, ensure_ascii=False)
+
+    manifest_path, manifest_err = _create_context_manifest(args.get("context_files"), configured_root=enforced_root)
+    if manifest_err:
+        return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": manifest_err}, ensure_ascii=False)
+
+    try:
+        return _tool_dispatch_local_worker_inner(args, task, write_to_file, verify_cmd, verify_cwd, enforced_root, manifest_path)
+    finally:
+        if manifest_path:
+            try:
+                os.remove(manifest_path)
+            except OSError:
+                pass
+
+
+def _tool_dispatch_local_worker_inner(
+    args: Dict[str, Any],
+    task: str,
+    write_to_file: str,
+    verify_cmd: str,
+    verify_cwd: str,
+    enforced_root: str,
+    manifest_path: Optional[str],
+) -> str:
     cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
     live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
 
@@ -561,9 +673,6 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
         if not ready:
             return json.dumps({"ok": False, "error": f"backend not ready: {reason}"}, ensure_ascii=False)
 
-    write_to_file = str(args.get("write_to_file") or "").strip()
-    verify_cmd = str(args.get("verify_cmd") or "").strip()
-    verify_cwd = str(args.get("verify_cwd") or "").strip()
     auto_retry = max(0, min(_opt_int(args.get("auto_retry"), 0), 2))
     return_content = args.get("return_content")
     if return_content is None:
@@ -572,6 +681,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     eff_timeout = max(30, min(_opt_int(args.get("timeout_sec"), load_worker_timeout_sec()), 3600))
     cur_args = dict(args)
     cur_args["timeout_sec"] = eff_timeout
+    cur_args["_context_manifest"] = manifest_path
     cmd_base = _build_worker_cmd(cur_args, cfg)
     retries_used = 0
     current_task = task
@@ -650,7 +760,7 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
         )
         if safe_to_write:
             if code.strip():
-                job_ws = wg.infer_job_workspace_root(verify_cwd, write_to_file)
+                job_ws = wg.infer_job_workspace_root(verify_cwd, write_to_file, configured_root=enforced_root)
                 allowed_w, resolved_target, guard_err = wg.validate_workspace_path(job_ws, write_to_file, is_write=True)
                 if not allowed_w:
                     return json.dumps({
@@ -661,8 +771,10 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
                     }, ensure_ascii=False)
                 target = resolved_target or os.path.abspath(os.path.expanduser(write_to_file))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                with open(target, "w", encoding="utf-8") as fh:
+                tmp_target = f"{target}.tmp.{os.getpid()}.{int(time.monotonic() * 1000)}"
+                with open(tmp_target, "w", encoding="utf-8") as fh:
                     fh.write(code)
+                wb.atomic_replace_with_retry(tmp_target, target)
                 written_file = target
                 lines_written = code.count("\n") + (1 if code else 0)
             else:
@@ -761,55 +873,70 @@ def _tool_local_digest(args: Dict[str, Any]) -> str:
     if not question:
         raise ValueError("question is required")
 
-    cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
-    if args.get("auto_start", True):
-        ready, reason = ensure_backend_ready(cfg)
-        if not ready:
-            return json.dumps({"ok": False, "error": f"backend not ready: {reason}"}, ensure_ascii=False)
+    perm_mode, cfg_ws, _ = _load_workspace_security_prefs()
+    enforced_root = cfg_ws if (perm_mode != "full" and cfg_ws and os.path.isdir(cfg_ws)) else ""
+    manifest_path, manifest_err = _create_context_manifest(files, configured_root=enforced_root)
+    if manifest_err:
+        return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": manifest_err}, ensure_ascii=False)
 
-    cmd_base = [
-        sys.executable, "-X", "utf8", LOCAL_WORKER_PY,
-        f"--caller={args.get('caller') or 'mcp'}",
-        f"--title={args.get('title') or ''}",
-        f"--reasoning-effort={args.get('reasoning_effort') or 'none'}",
-        "--temperature=0.1",
-        f"--max-tokens={_opt_int(args.get('max_tokens'), 1024)}",
-        "--stage=execute",
-        "--context-files",
-    ] + [str(f) for f in files]
-    if args.get("open_console", True) is False:
-        cmd_base.append("--no-auto-open")
-    if args.get("backend"):
-        cmd_base.append(f"--backend={args['backend']}")
+    try:
+        cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
+        if args.get("auto_start", True):
+            ready, reason = ensure_backend_ready(cfg)
+            if not ready:
+                return json.dumps({"ok": False, "error": f"backend not ready: {reason}"}, ensure_ascii=False)
 
-    inferred_proj = wb.infer_project_name(str(args.get("project") or ""), [str(f) for f in files])
-    if inferred_proj:
-        cmd_base.append(f"--project={inferred_proj}")
-    if args.get("conversation_id"):
-        cmd_base.append(f"--conversation-id={args['conversation_id']}")
-    if args.get("conversation_title"):
-        cmd_base.append(f"--conversation-title={args['conversation_title']}")
+        eff_timeout = load_worker_timeout_sec()
+        cmd_base = [
+            sys.executable, "-X", "utf8", LOCAL_WORKER_PY,
+            f"--caller={args.get('caller') or 'mcp'}",
+            f"--title={args.get('title') or ''}",
+            f"--reasoning-effort={args.get('reasoning_effort') or 'none'}",
+            "--temperature=0.1",
+            f"--max-tokens={_opt_int(args.get('max_tokens'), 1024)}",
+            f"--timeout={eff_timeout}",
+            "--stage=execute",
+            f"--context-manifest={manifest_path}",
+        ]
+        if args.get("open_console", True) is False:
+            cmd_base.append("--no-auto-open")
+        if args.get("backend"):
+            cmd_base.append(f"--backend={args['backend']}")
 
-    t0 = time.monotonic()
-    rc, content, stderr_text, metrics = _run_local_worker(cmd_base, question, [])
-    elapsed = round(time.monotonic() - t0, 2)
+        inferred_proj = wb.infer_project_name(str(args.get("project") or ""), [str(f) for f in files])
+        if inferred_proj:
+            cmd_base.append(f"--project={inferred_proj}")
+        if args.get("conversation_id"):
+            cmd_base.append(f"--conversation-id={args['conversation_id']}")
+        if args.get("conversation_title"):
+            cmd_base.append(f"--conversation-title={args['conversation_title']}")
 
-    if rc != 0:
+        t0 = time.monotonic()
+        rc, content, stderr_text, metrics = _run_local_worker(cmd_base, question, [], timeout_sec=eff_timeout)
+        elapsed = round(time.monotonic() - t0, 2)
+
+        if rc != 0:
+            return json.dumps({
+                "ok": False,
+                "job_id": metrics.get("job_id", ""),
+                "error": stderr_text[-1000:],
+                "elapsed_sec": elapsed,
+            }, ensure_ascii=False)
+
         return json.dumps({
-            "ok": False,
+            "ok": True,
             "job_id": metrics.get("job_id", ""),
-            "error": stderr_text[-1000:],
+            "digest": content,
+            "saved_input_tokens": int(metrics.get("prompt_tokens") or 0),
             "elapsed_sec": elapsed,
+            "participation_level": load_participation_level(),
         }, ensure_ascii=False)
-
-    return json.dumps({
-        "ok": True,
-        "job_id": metrics.get("job_id", ""),
-        "digest": content,
-        "saved_input_tokens": int(metrics.get("prompt_tokens") or 0),
-        "elapsed_sec": elapsed,
-        "participation_level": load_participation_level(),
-    }, ensure_ascii=False)
+    finally:
+        if manifest_path:
+            try:
+                os.remove(manifest_path)
+            except OSError:
+                pass
 
 
 def _tool_record_worker_verify(args: Dict[str, Any]) -> str:

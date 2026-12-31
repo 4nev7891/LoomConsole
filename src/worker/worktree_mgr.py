@@ -91,7 +91,7 @@ def find_git_exe() -> str:
     # 3) 常见标准安装路径
     for candidate in (
         r"C:\Program Files\Git\cmd\git.exe",
-        r"D:\git\cmd\git.exe",
+        r"C:\Program Files (x86)\Git\cmd\git.exe",
     ):
         if os.path.isfile(candidate):
             return os.path.abspath(candidate)
@@ -145,16 +145,22 @@ def run_git(
     args: List[str],
     check: bool = True,
     git_exe: Optional[str] = None,
+    timeout: int = 60,
 ) -> subprocess.CompletedProcess:
-    """在 ``repo_dir`` 中执行 ``git -C <repo_dir> <args...>``，UTF-8 解码。"""
+    """在 ``repo_dir`` 中执行 ``git -C <repo_dir> <args...>``，UTF-8 解码，隔离 stdin 与凭证提示。"""
     exe = git_exe or find_git_exe()
     cmd = [exe, "-C", str(repo_dir)] + [str(a) for a in args]
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
     proc = subprocess.run(
         cmd,
         encoding="utf-8",
         errors="replace",
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        timeout=timeout,
+        env=env,
     )
     if check and proc.returncode != 0:
         stderr = (proc.stderr or "").strip()
@@ -169,8 +175,8 @@ def run_git(
 # 4. 列举 worktree
 # --------------------------------------------------------------------------- #
 def _norm_path(path: str) -> str:
-    """Windows 友好的路径归一化（大小写不敏感 + 绝对路径）。"""
-    return os.path.normcase(os.path.abspath(os.path.expanduser(str(path))))
+    """Windows 友好的路径归一化（大小写不敏感 + 真实物理路径）。"""
+    return os.path.normcase(os.path.realpath(os.path.abspath(os.path.expanduser(str(path)))))
 
 
 def list_worktrees(repo_dir: str, git_exe: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -302,7 +308,7 @@ def diff_worktree(
     status_short = (run_git(abs_wt, ["-c", "core.quotepath=false", "status", "--short"], git_exe=git_exe).stdout or "").rstrip("\r\n")
 
     diff_target = _validate_ref(base_ref) if base_ref else "HEAD"
-    diff_args = ["-c", "core.quotepath=false", "diff", "--stat", diff_target]
+    diff_args = ["-c", "core.quotepath=false", "diff", "--stat", diff_target, "--"]
     diff_stat = (run_git(abs_wt, diff_args, git_exe=git_exe).stdout or "").strip()
 
     changed_files = _parse_status_paths(status_short)
@@ -333,11 +339,18 @@ def remove_worktree(
         raise ValueError(f"refusing to remove main repository worktree: {abs_wt}")
 
     bound_branch: Optional[str] = None
+    found_wt = False
     target = _norm_path(abs_wt)
     for wt in list_worktrees(abs_repo, git_exe=git_exe):
         if _norm_path(wt.get("path", "")) == target:
+            found_wt = True
             bound_branch = wt.get("branch") or None
             break
+
+    if not found_wt:
+        raise ValueError(f"worktree_path is not a registered worktree of {abs_repo}: {abs_wt}")
+    if not bound_branch or not bound_branch.startswith(AGENT_BRANCH_PREFIX):
+        raise ValueError(f"refusing to remove non-agent worktree (branch={bound_branch!r}): {abs_wt}")
 
     branch = bound_branch
     if branch_name and bound_branch and branch_name == bound_branch:

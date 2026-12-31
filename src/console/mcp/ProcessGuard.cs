@@ -237,11 +237,11 @@ namespace LoomC
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex DelRootRegex = new Regex(
-            @"\b(?:del|erase|rd|rmdir)\s+(?:/[\w:.-]+\s+)*/s\s+/q\s+[a-z]:\\(?:\*|\s|$)",
+            @"\b(?:del|erase|rd|rmdir)\s+(?:/[\w:.-]+\s*)+""?[a-z]:[\\/](?:\*|\s|""|$)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex RemoveItemRecurseRegex = new Regex(
-            @"\bremove-item\b(?=[^|;&]*-(?:recurse|rec|rf|fo)\b)[^|;&]*(?:[a-z]:\\(?:\*|\s|$)|\$env:SystemRoot|%systemroot%|c:\\windows|c:\\winnt|c:\\program\s+files)",
+            @"\b(?:remove-item|ri|rm)\b(?=[^|;&]*-(?:recurse|rec|r|rf|fo|force)\b)[^|;&]*(?:""?[a-z]:[\\/](?:\*|\s|""|$)|\$env:SystemRoot|%systemroot%|c:[\\/]windows|c:[\\/]winnt|c:[\\/]program\s+files)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex FormatDriveRegex = new Regex(
@@ -296,15 +296,15 @@ namespace LoomC
         private static readonly Regex UncPathRegex = new Regex(@"\\\\(?![?.])", RegexOptions.Compiled);
 
         private static readonly Regex ProtectedDirRegex = new Regex(
-            @"\.(?:git|claude|codex|agents)(?=[\\/\s]|$)",
+            @"\.(?:git|claude|codex|agents)(?=[\\/\s""']|$)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex WriteDeleteRegex = new Regex(
-            @"\b(?:rm|del|erase|rd|rmdir|remove-item|ri|rm-item|mv|move-item)\b|>(?!&)|out-file|set-content|add-content|tee-object|new-item|set-item|clear-content",
+            @"\b(?:rm|del|erase|rd|rmdir|remove-item|ri|rm-item|mv|move-item|copy|xcopy|robocopy|ren|rename|mklink|icacls|attrib)\b|>(?!&)|out-file|set-content|add-content|tee-object|new-item|set-item|clear-content",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex SystemDirDestructiveRegex = new Regex(
-            @"\b(?:rm|del|erase|rd|rmdir|remove-item|format|format-volume|clear-disk|move-item|mv)\b[^|;&]*(?:c:\\windows|c:\\winnt|c:\\program\s+files(?:\s+\(x86\))?|c:\\programdata|%systemroot%|\$env:SystemRoot)",
+            @"\b(?:rm|del|erase|rd|rmdir|remove-item|ri|format|format-volume|clear-disk|move-item|mv)\b[^|;&]*(?:c:[\\/]windows|c:[\\/]winnt|c:[\\/]program\s+files(?:\s+\(x86\))?|c:[\\/]programdata|%systemroot%|\$env:SystemRoot)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static string Normalize(string command)
@@ -368,7 +368,7 @@ namespace LoomC
                 return Allow("OK", "空命令", true);
             }
 
-            if (norm.Contains(@"\\?\") || norm.Contains(@"\\.\\"))
+            if (norm.Contains(@"\\?\") || norm.Contains(@"\\.\") || norm.Contains("//?/") || norm.Contains("//./"))
             {
                 return Deny("DEVICE_PATH_DENIED", "禁止使用设备前缀路径（\\\\?\\ 或 \\\\.\\）");
             }
@@ -454,6 +454,7 @@ namespace LoomC
             ManagedProcessResult result = new ManagedProcessResult();
             StringBuilder stdout = new StringBuilder();
             StringBuilder stderr = new StringBuilder();
+            object outLock = new object();
             bool stdoutTruncated = false;
             bool stderrTruncated = false;
 
@@ -471,7 +472,7 @@ namespace LoomC
             {
                 proc.StartInfo = psi;
                 proc.Start();
-                job.Assign(proc);
+                bool assigned = job.Assign(proc);
 
                 try
                 {
@@ -485,7 +486,10 @@ namespace LoomC
                 {
                     proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
                     {
-                        AppendCapped(stdout, e.Data, maxStdoutChars, ref stdoutTruncated);
+                        lock (outLock)
+                        {
+                            AppendCapped(stdout, e.Data, maxStdoutChars, ref stdoutTruncated);
+                        }
                     };
                     proc.BeginOutputReadLine();
                 }
@@ -493,7 +497,10 @@ namespace LoomC
                 {
                     proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
                     {
-                        AppendCapped(stderr, e.Data, maxStderrChars, ref stderrTruncated);
+                        lock (outLock)
+                        {
+                            AppendCapped(stderr, e.Data, maxStderrChars, ref stderrTruncated);
+                        }
                     };
                     proc.BeginErrorReadLine();
                 }
@@ -501,6 +508,10 @@ namespace LoomC
                 CancellationTokenRegistration reg = ct.Register(delegate
                 {
                     job.TerminateAll(1);
+                    if (!assigned)
+                    {
+                        try { if (!proc.HasExited) proc.Kill(); } catch { }
+                    }
                 });
 
                 try
@@ -520,9 +531,14 @@ namespace LoomC
                     {
                         result.TimedOut = true;
                         job.TerminateAll(1);
+                        if (!assigned)
+                        {
+                            try { if (!proc.HasExited) proc.Kill(); } catch { }
+                        }
                         // 有界等待退出与管道排空，防止逃逸子进程/提权进程继承管道导致无参 WaitForExit() 永久死锁
                         if (!proc.WaitForExit(2000))
                         {
+                            try { if (!proc.HasExited) proc.Kill(); } catch { }
                             try { proc.CancelOutputRead(); } catch { }
                             try { proc.CancelErrorRead(); } catch { }
                         }
@@ -555,8 +571,11 @@ namespace LoomC
                 // job.Dispose() 由 using 保证：任何存活的子/孙进程被内核级 KILL_ON_JOB_CLOSE 回收
             }
 
-            result.Stdout = stdout.ToString();
-            result.Stderr = stderr.ToString();
+            lock (outLock)
+            {
+                result.Stdout = stdout.ToString();
+                result.Stderr = stderr.ToString();
+            }
             return result;
         }
     }

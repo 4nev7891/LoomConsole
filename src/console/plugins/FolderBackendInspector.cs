@@ -80,13 +80,24 @@ namespace LoomC
             public int Depth;
         }
 
+        private const int MaxScannedFiles = 2000;
+
+        private static bool IsReparsePoint(string path)
+        {
+            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+            catch { return true; }
+        }
+
         private static void CollectFiles(string dir, int depth, int maxDepth, List<FileEntry> acc)
         {
+            if (acc.Count >= MaxScannedFiles) return;
             try
             {
                 string[] files = Directory.GetFiles(dir);
                 for (int i = 0; i < files.Length; i++)
                 {
+                    if (acc.Count >= MaxScannedFiles) return;
+                    if (IsReparsePoint(files[i])) continue;
                     FileEntry fe = new FileEntry();
                     fe.FullPath = files[i];
                     fe.LowerName = Path.GetFileName(files[i]).ToLowerInvariant();
@@ -102,8 +113,10 @@ namespace LoomC
                 string[] subDirs = Directory.GetDirectories(dir);
                 for (int i = 0; i < subDirs.Length; i++)
                 {
+                    if (acc.Count >= MaxScannedFiles) return;
                     string name = Path.GetFileName(subDirs[i]);
                     if (SkipDirs.Contains(name)) continue;
+                    if (IsReparsePoint(subDirs[i])) continue;
                     CollectFiles(subDirs[i], depth + 1, maxDepth, acc);
                 }
             }

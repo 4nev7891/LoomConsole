@@ -180,12 +180,16 @@ namespace LoomC
             string[] parts = pathEnv.Split(';');
             for (int i = 0; i < parts.Length; i++)
             {
-                string dir = parts[i].Trim();
+                string dir = parts[i].Trim().Trim('"');
                 if (dir.Length == 0 || dir.ToLowerInvariant().Contains("windowsapps")) continue;
-                string candPy = Path.Combine(dir, "py.exe");
-                if (File.Exists(candPy)) { exe = candPy; prefixArgs = "-3 -X utf8"; return; }
-                string candPython = Path.Combine(dir, "python.exe");
-                if (File.Exists(candPython)) { exe = candPython; prefixArgs = "-X utf8"; return; }
+                try
+                {
+                    string candPy = Path.Combine(dir, "py.exe");
+                    if (File.Exists(candPy)) { exe = candPy; prefixArgs = "-3 -X utf8"; return; }
+                    string candPython = Path.Combine(dir, "python.exe");
+                    if (File.Exists(candPython)) { exe = candPython; prefixArgs = "-X utf8"; return; }
+                }
+                catch { }
             }
             exe = "py";
             prefixArgs = "-3 -X utf8";
@@ -387,7 +391,8 @@ namespace LoomC
                                 {
                                     using (System.Net.Http.HttpResponseMessage r = hc.GetAsync(spec[2] + spec[3], cts.Token).GetAwaiter().GetResult())
                                     {
-                                        if ((int)r.StatusCode >= 200 && (int)r.StatusCode < 500)
+                                        int code = (int)r.StatusCode;
+                                        if (code == 200 || code == 401 || code == 403)
                                         {
                                             Dictionary<string, object> entry = new Dictionary<string, object>();
                                             entry["display_name"] = spec[1];
@@ -396,7 +401,6 @@ namespace LoomC
                                             entry["base_url"] = spec[2];
                                             entry["model_alias"] = "auto";
                                             entry["supports_reasoning_effort"] = (spec[4] == "1");
-                                            entry["default_max_tokens"] = 8192;
                                             entry["default_temperature"] = 0.3;
                                             lock (lockObj)
                                             {

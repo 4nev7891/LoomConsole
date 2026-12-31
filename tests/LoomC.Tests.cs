@@ -123,6 +123,10 @@ namespace LoomC.Tests
             actions.Add(new Action(TestEditFilePreservesEncoding));
             names.Add("TestNativeCompletionTimeoutAfterHeaders");
             actions.Add(new Action(TestNativeCompletionTimeoutAfterHeaders));
+            names.Add("TestSecurityP0Regressions");
+            actions.Add(new Action(TestSecurityP0Regressions));
+            names.Add("TestBatch2ReliabilityRegressions");
+            actions.Add(new Action(TestBatch2ReliabilityRegressions));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -1022,6 +1026,112 @@ namespace LoomC.Tests
             // 验证 CJK 视觉宽度计算
             AssertEqual(4, MarkdownBlockParser.GetDisplayWidth("中文"), "2 个汉字视觉宽度应为 4");
             AssertEqual(4, MarkdownBlockParser.GetDisplayWidth("A中B"), "A(1)+中(2)+B(1) 视觉宽度应为 4");
+        }
+
+        // ------------------------------------------------------------------
+        // 16. Batch 1 P0 安全与核心回归测试
+        // ------------------------------------------------------------------
+
+        private static void TestSecurityP0Regressions()
+        {
+            string temp = NewTempDir();
+            try
+            {
+                // 1) WorkspacePathGuard: NUL / 正斜杠 UNC / //./ / .:stream / "CON .txt"
+                AssertTrue(!WorkspacePathGuard.ValidateStaticPathOnly("a\0b", false).Allowed, "应拦截 NUL 字节");
+                AssertTrue(!WorkspacePathGuard.ValidateStaticPathOnly("//evil-server/share/a.txt", false).Allowed, "应拦截正斜杠 UNC");
+                AssertTrue(!WorkspacePathGuard.ValidateStaticPathOnly("//./pipe/test", false).Allowed, "应拦截 //./ 设备前缀");
+                AssertTrue(!WorkspacePathGuard.ValidateStaticPathOnly(".:hidden", true).Allowed, "应拦截 .:hidden ADS");
+                AssertTrue(!WorkspacePathGuard.ValidateStaticPathOnly("CON .txt", true).Allowed, "应拦截 CON .txt 保留设备名");
+
+                // 2) InferJobWorkspaceRoot: configuredRoot 硬边界 + Worktree .git 文件兼容
+                string wtDir = Path.Combine(temp, "wt");
+                Directory.CreateDirectory(wtDir);
+                File.WriteAllText(Path.Combine(wtDir, ".git"), "gitdir: ../main/.git/worktrees/wt", Encoding.UTF8);
+                string inferredWt = WorkspacePathGuard.InferJobWorkspaceRoot("", Path.Combine(wtDir, "a.cs"));
+                AssertTrue(inferredWt.TrimEnd('\\').Equals(Path.GetFullPath(wtDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
+                    "InferJobWorkspaceRoot 应识别 Worktree .git 文件");
+                string locked = WorkspacePathGuard.InferJobWorkspaceRoot("", "C:\\outside\\x.cs", temp);
+                AssertTrue(locked.TrimEnd('\\').Equals(Path.GetFullPath(temp).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase),
+                    "configuredRoot 存在时禁止用 writeToFile 自举");
+
+                // 3) ProcessGuard: \\.\ 设备路径 + 灾难黑名单变形 + ".git" 引号保护
+                AssertTrue(!CommandSafetyGuard.CheckWorkspaceCommand("type \\\\.\\PhysicalDrive0", temp).Allowed, "应拦截 \\\\.\\PhysicalDrive0");
+                AssertTrue(!CommandSafetyGuard.CheckWorkspaceCommand("del /q /s C:\\*", temp).Allowed, "应拦截 del /q /s C:\\*");
+                AssertTrue(!CommandSafetyGuard.CheckWorkspaceCommand("rmdir /s /q \".git\"", temp).Allowed, "应拦截引号包裹的 .git 删除");
+                AssertTrue(!CommandSafetyGuard.CheckWorkspaceCommand("Remove-Item -r -fo C:/Windows", temp).Allowed, "应拦截正斜杠 C:/Windows 删除");
+
+                // 4) McpJson.GetDouble 支持 decimal；McpCodeFence 取最长块与缩进闭合
+                Dictionary<string, object> jd = McpJson.DeserializeDict("{\"temperature\": 0.75, \"count\": 3}");
+                AssertTrue(Math.Abs(McpJson.GetDouble(jd, "temperature", 0.3) - 0.75) < 0.0001, "GetDouble 必须支持 System.Decimal");
+                CodeFenceResult cf = McpCodeFence.Extract("示例：\n```bash\necho 1\n```\n主代码：\n```csharp\npublic class Alpha { public int X = 42; }\n  ```\nSTATUS: DONE");
+                AssertTrue(cf.HasFencedBlock && !cf.UnclosedFence, "缩进闭合围栏应正常闭合");
+                AssertTrue(cf.Code.Contains("public class Alpha") && !cf.Code.Contains("echo 1"), "多代码块应取最长块而非拼接");
+
+                // 5) RecordVerify 保留已有 steps（兼容 object[] 反序列化）
+                string jobPath = McpPaths.SafeJobFile(temp, "J-20270101-test", ".json");
+                File.WriteAllText(jobPath,
+                    "{\"job_id\":\"J-20270101-test\",\"steps\":[{\"id\":\"accept\",\"label\":\"接收工单\",\"status\":\"done\",\"detail\":\"\"},{\"id\":\"generate\",\"label\":\"流式生成\",\"status\":\"done\",\"detail\":\"ok\"}]}",
+                    new UTF8Encoding(false));
+                Dictionary<string, object> updated = McpBackendClient.RecordVerify(temp, "J-20270101-test", "pass", "verified");
+                IList steps = updated["steps"] as IList;
+                AssertTrue(steps != null && steps.Count == 3, "RecordVerify 不得清空已有 steps，期望 3 步");
+            }
+            finally
+            {
+                DeleteTemp(temp);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 17. Batch 2 可靠性回归：TOML [[array_of_tables]] / CustomAgents / 表格防 OOM
+        // ------------------------------------------------------------------
+
+        private static void TestBatch2ReliabilityRegressions()
+        {
+            string temp = NewTempDir();
+            try
+            {
+                // 1) TOML [[projects]] 数组表不得被 RemoveTomlServerSections 误删
+                string toml =
+                    "[mcp_servers.loomc]\n" +
+                    "command = \"py\"\n" +
+                    "args = [\"-3\"]\n\n" +
+                    "[[projects]]\n" +
+                    "name = \"keep-me\"\n";
+                bool removed;
+                string cleaned = AgentConfigWriter.RemoveTomlServerSections(toml, out removed);
+                AssertTrue(removed, "应移除 [mcp_servers.loomc]");
+                AssertTrue(cleaned.Contains("[[projects]]") && cleaned.Contains("keep-me"),
+                    "RemoveTomlServerSections 不得误删后续 [[projects]] 数组表");
+
+                // 2) AddCustomAgent 连续添加 2 个自定义平台后 ScanAgents 均可读回（修复 object[] 清空 Bug）
+                string prefsPath = Path.Combine(temp, "console_prefs.json");
+                string cfg1 = Path.Combine(temp, "a1.json");
+                string cfg2 = Path.Combine(temp, "a2.json");
+                AgentConfigWriter.AddCustomAgent("MyAgent1", cfg1, "json", prefsPath);
+                AgentConfigWriter.AddCustomAgent("MyAgent2", cfg2, "json", prefsPath);
+                List<AgentConfigInfo> scanned = AgentConfigWriter.ScanAgents(temp, prefsPath);
+                int customCount = 0;
+                for (int i = 0; i < scanned.Count; i++)
+                {
+                    if (scanned[i].IsCustom) customCount++;
+                }
+                AssertEqual(2, customCount, "两次 AddCustomAgent 后应完整保留 2 个自定义 Agent");
+
+                // 3) FormatAlignedTable 超宽单元格不得导致内存放大 OOM
+                List<string> bigTable = new List<string>();
+                bigTable.Add("| col1 | col2 |");
+                bigTable.Add("| --- | --- |");
+                bigTable.Add("| " + new string('X', 20000) + " | ok |");
+                for (int i = 0; i < 50; i++) bigTable.Add("| a | b |");
+                string formatted = MarkdownBlockParser.FormatAlignedTable(bigTable);
+                AssertTrue(formatted.Length < 100000, "表格列宽受限后输出不应膨胀为数百 KB，实际=" + formatted.Length);
+            }
+            finally
+            {
+                DeleteTemp(temp);
+            }
         }
     }
 }

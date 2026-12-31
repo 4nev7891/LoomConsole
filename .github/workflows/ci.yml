@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   windows-build-and-test:
     runs-on: windows-latest
@@ -32,7 +35,6 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/package_release.ps1 -Version "ci"
-          ./scripts/build_installer.ps1 -Version "ci"
 
       - name: Check zero hardcoded personal paths & secrets
         shell: pwsh
@@ -50,7 +52,7 @@ jobs:
 
           $patterns = @(
             '(?i)[A-Za-z]:\\{1,2}Users\\{1,2}(?!<|\[|\{|u\\|alice\\|bob\\|test\\|Public\\|Default\\)[A-Za-z0-9._-]{2,}\\{1,2}',
-            '[D-Z]:\\{1,2}(?:AI|AI-Workspaces|Models|LLM|Workspaces)\\{1,2}',
+            '(?i)[D-Z]:\\{1,2}(?:AI|AI-Workspaces|Models|LLM|Workspaces)\\{1,2}',
             '\bsk-[A-Za-z0-9_-]{20,}\b',
             '\bsk-ant-[A-Za-z0-9_-]{20,}\b',
             '\bgh[pousr]_[A-Za-z0-9]{20,}\b',

@@ -19,35 +19,74 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Run full Python regression tests
+      - name: Run full Python & C# regression tests
         shell: pwsh
         run: |
           python -m unittest discover -s tests -p "test_*.py" -v
+          ./scripts/test_csharp.ps1
 
-      - name: Check zero hardcoded personal paths
+      - name: Check zero hardcoded personal paths, secrets & residuals
         shell: pwsh
         run: |
-          $hits = Select-String -Path "src\console\*.cs","src\console\plugins\*.cs","src\installer\*.cs","src\worker\*.py" -Pattern "C:\\Users\\[^\\]+\\|D:\\AI\\"
-          if ($hits) {
-            $hits | ForEach-Object { Write-Error "$($_.Filename):$($_.LineNumber): $($_.Line)" }
+          $forbidden = Get-ChildItem -Path . -Recurse -Force -ErrorAction SilentlyContinue |
+            Where-Object {
+              $_.FullName -notmatch '\\\.git(\\|$)' -and
+              (-not $_.PSIsContainer) -and
+              ($_.Name -match '\.(bak|orig|key|pem)$' -or $_.Name.ToLowerInvariant().EndsWith('.code-' + 'workspace') -or $_.FullName -match 'dist[\\/]LoomC[\\/]portable\.flag$')
+            }
+          $findings = @()
+          foreach ($f in $forbidden) {
+            $findings += "$($f.FullName): forbidden residual or sensitive file"
+          }
+          $patterns = @(
+            '(?i)[A-Za-z]:\\{1,2}Users\\{1,2}(?!<|\[|\{|u\\|alice\\|bob\\|test\\|Public\\|Default\\)[A-Za-z0-9._-]{2,}\\{1,2}',
+            '(?i)[D-Z]:\\{1,2}(?:AI|AI-Workspaces|Models|LLM|Workspaces)\\{1,2}',
+            '\bsk-[A-Za-z0-9_-]{20,}\b',
+            '\bsk-ant-[A-Za-z0-9_-]{20,}\b',
+            '\bgh[pousr]_[A-Za-z0-9]{20,}\b',
+            '\bgithub_pat_[A-Za-z0-9_]{20,}\b',
+            '\bAIza[0-9A-Za-z_-]{30,}\b',
+            '\bAKIA[0-9A-Z]{16}\b',
+            '-----BEGIN (?:RSA |EC |OPENSSH |PRIVATE )?PRIVATE KEY-----'
+          )
+          $combined = ($patterns -join '|')
+          $targets = @(Get-ChildItem -Path src,scripts,tests,docs -Recurse -File -Include *.cs,*.py,*.ps1,*.md,*.cmd,*.json,*.toml,*.yml,*.yaml -ErrorAction SilentlyContinue)
+          foreach ($doc in @('AGENTS.md', 'README.md')) {
+            if (Test-Path $doc) { $targets += (Get-Item $doc) }
+          }
+          foreach ($file in $targets) {
+            $lines = Get-Content -Path $file.FullName -ErrorAction SilentlyContinue
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ([regex]::IsMatch($lines[$i], $combined)) {
+                $findings += "$($file.FullName):$($i + 1): matched hygiene rule"
+              }
+            }
+          }
+          if ($findings.Count -gt 0) {
+            $findings | ForEach-Object { Write-Error $_ }
             exit 1
           }
+          Write-Host "Release hygiene check passed ($($targets.Count) files scanned)."
 
       - name: Build portable ZIP, GUI installer, and SHA256SUMS
         shell: pwsh
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } else { $env:GITHUB_REF_NAME.Trim() }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$') {
+            throw "Invalid release tag format: $tag"
+          }
           $ver = $tag.TrimStart('v')
           ./scripts/package_release.ps1 -Version $ver
-          ./scripts/build_installer.ps1 -Version $ver
 
           $setup = "dist/LoomCSetup-v$ver-win64.exe"
           $zip = "dist/LoomC-v$ver-win64.zip"

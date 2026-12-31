@@ -86,20 +86,41 @@ def _read_text_limited(path: str, max_bytes: int = 65536) -> str:
         return ""
 
 
-def _walk_limited(root: str, max_depth: int = 3) -> List[Tuple[str, str]]:
-    """Return list of (abs_path, lower_filename) within max_depth of root."""
+def _is_reparse_or_link(path: str) -> bool:
+    if os.path.islink(path):
+        return True
+    isj = getattr(os.path, "isjunction", None)
+    if callable(isj):
+        try:
+            if isj(path):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _walk_limited(root: str, max_depth: int = 3, max_files: int = 2000) -> List[Tuple[str, str]]:
+    """Return list of (abs_path, lower_filename) within max_depth of root (skipping symlinks/junctions)."""
     hits: List[Tuple[str, str]] = []
     root_abs = os.path.abspath(root)
     base_sep = root_abs.rstrip("\\/").count(os.sep)
 
-    for cur_dir, dirs, files in os.walk(root_abs):
+    for cur_dir, dirs, files in os.walk(root_abs, followlinks=False):
         depth = cur_dir.rstrip("\\/").count(os.sep) - base_sep
         if depth >= max_depth:
             dirs[:] = []
         else:
-            dirs[:] = [d for d in dirs if d.lower() not in _SKIP_DIRS]
+            dirs[:] = [
+                d for d in dirs
+                if d.lower() not in _SKIP_DIRS and not _is_reparse_or_link(os.path.join(cur_dir, d))
+            ]
         for fname in files:
-            hits.append((os.path.join(cur_dir, fname), fname.lower()))
+            fpath = os.path.join(cur_dir, fname)
+            if _is_reparse_or_link(fpath):
+                continue
+            hits.append((fpath, fname.lower()))
+            if len(hits) >= max_files:
+                return hits
     return hits
 
 

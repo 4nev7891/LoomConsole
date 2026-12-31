@@ -11,9 +11,10 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
+$winDir = if ($env:WINDIR) { $env:WINDIR } else { "C:\Windows" }
 $cscCandidates = @(
-    "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
-    "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+    (Join-Path $winDir "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+    (Join-Path $winDir "Microsoft.NET\Framework\v4.0.30319\csc.exe")
 )
 $csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $csc) {
@@ -22,11 +23,11 @@ if (-not $csc) {
 
 $srcMain = Join-Path $repoRoot "src\console\LoomC.cs"
 $srcUiKit = Join-Path $repoRoot "src\console\UiKit.cs"
-$srcPlugins = Get-ChildItem (Join-Path $repoRoot "src\console\plugins\*.cs") | Sort-Object Name | ForEach-Object { $_.FullName }
+$srcPlugins = @(Get-ChildItem (Join-Path $repoRoot "src\console\plugins\*.cs") | Sort-Object Name | ForEach-Object { $_.FullName })
 $srcMcp = @()
 $mcpDir = Join-Path $repoRoot "src\console\mcp"
 if (Test-Path $mcpDir) {
-    $srcMcp = Get-ChildItem (Join-Path $mcpDir "*.cs") | Sort-Object Name | ForEach-Object { $_.FullName }
+    $srcMcp = @(Get-ChildItem (Join-Path $mcpDir "*.cs") | Sort-Object Name | ForEach-Object { $_.FullName })
 }
 $ico = Join-Path $repoRoot "src\console\loomc.ico"
 $mark = Join-Path $repoRoot "src\console\loomc_mark.png"

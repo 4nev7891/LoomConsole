@@ -297,6 +297,37 @@ namespace LoomC
             return raw;
         }
 
+        private const long MaxOoxmlEntryBytes = 16 * 1024 * 1024; // 16MB 防 Zip Bomb
+
+        private static XDocument LoadXmlSafe(Stream entryStream)
+        {
+            using (MemoryStream ms = new MemoryStream())
+            {
+                byte[] buf = new byte[16384];
+                long total = 0;
+                int n;
+                while ((n = entryStream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += n;
+                    if (total > MaxOoxmlEntryBytes)
+                    {
+                        throw new InvalidDataException("OOXML XML entry exceeds 16 MiB safety limit");
+                    }
+                    ms.Write(buf, 0, n);
+                }
+                ms.Position = 0;
+                XmlReaderSettings settings = new XmlReaderSettings();
+                settings.DtdProcessing = DtdProcessing.Prohibit;
+                settings.XmlResolver = null;
+                settings.MaxCharactersInDocument = MaxOoxmlEntryBytes;
+                settings.MaxCharactersFromEntities = 1024;
+                using (XmlReader xr = XmlReader.Create(ms, settings))
+                {
+                    return XDocument.Load(xr);
+                }
+            }
+        }
+
         private static string ExtractDocxText(string path)
         {
             StringBuilder sb = new StringBuilder();
@@ -311,7 +342,7 @@ namespace LoomC
 
                 using (Stream entryStream = entry.Open())
                 {
-                    XDocument doc = XDocument.Load(entryStream);
+                    XDocument doc = LoadXmlSafe(entryStream);
                     XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
                     IEnumerable<XElement> paragraphs = doc.Descendants(w + "p");
@@ -346,7 +377,7 @@ namespace LoomC
                 {
                     using (Stream ssStream = ssEntry.Open())
                     {
-                        XDocument ssDoc = XDocument.Load(ssStream);
+                        XDocument ssDoc = LoadXmlSafe(ssStream);
                         XNamespace ns = ssDoc.Root.Name.Namespace;
                         IEnumerable<XElement> siElements = ssDoc.Root.Elements(ns + "si");
                         foreach (XElement si in siElements)
@@ -380,7 +411,7 @@ namespace LoomC
                     {
                         using (Stream sheetStream = entry.Open())
                         {
-                            XDocument sheetDoc = XDocument.Load(sheetStream);
+                            XDocument sheetDoc = LoadXmlSafe(sheetStream);
                             XNamespace ws = sheetDoc.Root.Name.Namespace;
 
                             IEnumerable<XElement> rows = sheetDoc.Descendants(ws + "row");
@@ -475,7 +506,7 @@ namespace LoomC
                 {
                     using (Stream slideStream = entry.Open())
                     {
-                        XDocument slideDoc = XDocument.Load(slideStream);
+                        XDocument slideDoc = LoadXmlSafe(slideStream);
                         XNamespace a = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
                         IEnumerable<XElement> paragraphs = slideDoc.Descendants(a + "p");

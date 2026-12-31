@@ -89,6 +89,14 @@ namespace LoomC
             {
                 return (int)v;
             }
+            if (v is long)
+            {
+                return (int)(long)v;
+            }
+            if (v is decimal)
+            {
+                return (int)Math.Round((decimal)v, MidpointRounding.AwayFromZero);
+            }
             if (v is double)
             {
                 return (int)Math.Round((double)v, MidpointRounding.AwayFromZero);
@@ -145,6 +153,18 @@ namespace LoomC
             if (v is double)
             {
                 return (double)v;
+            }
+            if (v is decimal)
+            {
+                return (double)(decimal)v;
+            }
+            if (v is float)
+            {
+                return (double)(float)v;
+            }
+            if (v is long)
+            {
+                return (double)(long)v;
             }
             if (v is int)
             {
@@ -327,7 +347,7 @@ namespace LoomC
             return "";
         }
 
-        private static string ExpandUser(string path)
+        public static string ExpandUser(string path)
         {
             if (path == "~" || path.StartsWith("~/") || path.StartsWith("~\\"))
             {
@@ -736,7 +756,8 @@ namespace LoomC
 
             string src = text ?? "";
             string[] lines = src.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
-            List<string> codeLines = new List<string>();
+            List<string> blocks = new List<string>();
+            List<string> curLines = new List<string>();
             bool inBlock = false;
             char fenceChar = '`';
             int fenceLen = 0;
@@ -757,12 +778,13 @@ namespace LoomC
                         inBlock = true;
                         fenceChar = c;
                         fenceLen = len;
+                        curLines.Clear();
                         result.HasFencedBlock = true;
                     }
                 }
                 else
                 {
-                    string trimmed = line.TrimEnd();
+                    string trimmed = line.Trim();
                     bool isClose = trimmed.Length >= fenceLen;
                     if (isClose)
                     {
@@ -773,24 +795,35 @@ namespace LoomC
                                 isClose = false;
                             }
                         }
-                        if (isClose && trimmed.TrimEnd(fenceChar).Trim().Length == 0)
+                        if (isClose)
                         {
+                            blocks.Add(string.Join("\n", curLines.ToArray()));
+                            curLines.Clear();
                             inBlock = false;
                             continue;
                         }
                     }
-                    codeLines.Add(line);
+                    curLines.Add(line);
                 }
             }
 
             if (inBlock)
             {
                 result.UnclosedFence = true;
+                blocks.Add(string.Join("\n", curLines.ToArray()));
             }
 
             if (result.HasFencedBlock)
             {
-                result.Code = string.Join("\n", codeLines.ToArray());
+                string best = "";
+                for (int i = 0; i < blocks.Count; i++)
+                {
+                    if (blocks[i].Length > best.Length)
+                    {
+                        best = blocks[i];
+                    }
+                }
+                result.Code = best;
             }
             else
             {
@@ -839,7 +872,7 @@ namespace LoomC
                 }
                 else
                 {
-                    string trimmed = line.TrimEnd();
+                    string trimmed = line.Trim();
                     bool isClose = trimmed.Length >= fenceLen;
                     if (isClose)
                     {
@@ -850,7 +883,7 @@ namespace LoomC
                                 isClose = false;
                             }
                         }
-                        if (isClose && trimmed.TrimEnd(fenceChar).Trim().Length == 0)
+                        if (isClose)
                         {
                             inBlock = false;
                         }
@@ -1318,13 +1351,37 @@ namespace LoomC
             return alias.Length > 0 ? alias : "default";
         }
 
+        private const long MaxContextFileBytes = 8 * 1024 * 1024;
+        private const long MaxContextTotalBytes = 32 * 1024 * 1024;
+
         private static string BuildContextBlock(IList<string> paths)
         {
             StringBuilder sb = new StringBuilder();
             sb.Append("\n\nREFERENCE CONTEXT (read-only; cached across retries/subtasks):\n\n");
+            long totalBytes = 0;
             foreach (string rawPath in paths)
             {
-                string norm = Path.GetFullPath(rawPath);
+                string expanded = McpPaths.ExpandUser(rawPath);
+                PathGuardResult check = WorkspacePathGuard.ValidateStaticPathOnly(expanded, false);
+                if (!check.Allowed)
+                {
+                    throw new UnauthorizedAccessException("context file blocked: " + check.Reason);
+                }
+                string norm = Path.GetFullPath(expanded);
+                FileInfo fi = new FileInfo(norm);
+                if (!fi.Exists)
+                {
+                    throw new FileNotFoundException("context file not found: " + rawPath);
+                }
+                if (fi.Length > MaxContextFileBytes)
+                {
+                    throw new IOException("context file exceeds 8 MiB limit: " + rawPath);
+                }
+                totalBytes += fi.Length;
+                if (totalBytes > MaxContextTotalBytes)
+                {
+                    throw new IOException("total context files exceed 32 MiB limit");
+                }
                 string content = File.ReadAllText(norm, Encoding.UTF8);
                 sb.Append("--- FILE: ").Append(rawPath).Append(" ---\n").Append(content).Append("\n--- END FILE: ").Append(rawPath).Append(" ---\n\n");
             }
@@ -2109,12 +2166,20 @@ namespace LoomC
             verify["at"] = NowIso();
             data["verify"] = verify;
 
-            List<Dictionary<string, object>> steps = data["steps"] as List<Dictionary<string, object>>;
-            if (steps == null)
+            List<Dictionary<string, object>> steps = new List<Dictionary<string, object>>();
+            object stepsObj = null;
+            if (data.TryGetValue("steps", out stepsObj) && stepsObj is IEnumerable && !(stepsObj is string))
             {
-                steps = new List<Dictionary<string, object>>();
-                data["steps"] = steps;
+                foreach (object item in (IEnumerable)stepsObj)
+                {
+                    Dictionary<string, object> sd = item as Dictionary<string, object>;
+                    if (sd != null)
+                    {
+                        steps.Add(sd);
+                    }
+                }
             }
+            data["steps"] = steps;
             string detail = !string.IsNullOrEmpty(note) ? result + ": " + note : result;
             Dictionary<string, object> target = null;
             foreach (Dictionary<string, object> step in steps)
@@ -2227,13 +2292,17 @@ namespace LoomC
             {
                 return (int)v;
             }
-            if (v is double)
-            {
-                return (long)(double)v;
-            }
             if (v is long)
             {
                 return (long)v;
+            }
+            if (v is decimal)
+            {
+                return (long)(decimal)v;
+            }
+            if (v is double)
+            {
+                return (long)(double)v;
             }
             return 0;
         }

@@ -15,9 +15,11 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -29,6 +31,51 @@ if _HERE not in sys.path:
 
 import backend_discovery as bd
 import worker_bus as wb
+import workspace_guard as wg
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block 3xx redirects to prevent cross-host Authorization header leakage and SSRF."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"Redirect blocked ({code} -> {newurl})", headers, fp
+        )
+
+
+_MAX_CONTEXT_FILE_BYTES = 8 * 1024 * 1024
+_MAX_CONTEXT_TOTAL_BYTES = 32 * 1024 * 1024
+_MAX_NONSTREAM_RESP_BYTES = 32 * 1024 * 1024
+
+
+def _validate_static_file_path(raw_path: str, is_write: bool = False) -> str:
+    if not raw_path or not str(raw_path).strip():
+        raise ValueError("empty path")
+    raw = str(raw_path)
+    if "\x00" in raw:
+        raise ValueError("NUL byte in path is not allowed")
+    s = raw.strip()
+    slash_norm = s.replace("/", "\\")
+    if slash_norm.startswith("\\\\?\\") or slash_norm.startswith("\\\\.\\") or slash_norm.startswith("\\\\"):
+        raise ValueError(f"forbidden UNC/device path: {raw_path!r}")
+    for idx, ch in enumerate(s):
+        if ch == ":" and (idx != 1 or not s[0].isalpha()):
+            raise ValueError(f"alternate data stream colon detected: {raw_path!r}")
+    segs = re.split(r"[\\/]", s)
+    if segs and re.match(r"^[A-Za-z]:$", segs[0]):
+        segs = segs[1:]
+    protected_upper = {d.upper() for d in wg.PROTECTED_DIRS}
+    for seg in segs:
+        if not seg or seg in (".", ".."):
+            continue
+        if seg[-1] in (" ", "."):
+            raise ValueError(f"segment has trailing space or dot: {seg!r}")
+        stem = seg.split(".", 1)[0].rstrip(" ").upper()
+        if stem in wg.RESERVED_DEVICE_NAMES:
+            raise ValueError(f"reserved Windows device name: {seg!r}")
+        if is_write and seg.upper() in protected_upper:
+            raise ValueError(f"write to protected directory denied: {seg!r}")
+    return os.path.abspath(os.path.expanduser(s))
 
 SYSTEM_PROMPT = (
     "You are a local worker (coding / QA contractor) executing ONE bounded work order assigned by a supervising AI orchestrator (or a human orchestrator). "
@@ -106,8 +153,15 @@ def _coerce_text_piece(val: Any) -> str:
 
 def _build_context_block(paths: List[str]) -> str:
     parts: List[str] = []
+    total_bytes = 0
     for raw_path in paths:
-        norm = os.path.abspath(os.path.expanduser(raw_path))
+        norm = _validate_static_file_path(raw_path, is_write=False)
+        size = os.path.getsize(norm)
+        if size > _MAX_CONTEXT_FILE_BYTES:
+            raise ValueError(f"context file exceeds 8 MiB limit: {raw_path} ({size} bytes)")
+        total_bytes += size
+        if total_bytes > _MAX_CONTEXT_TOTAL_BYTES:
+            raise ValueError("total context files exceed 32 MiB limit")
         with open(norm, "r", encoding="utf-8", errors="replace") as fh:
             content = fh.read()
         parts.append(f"--- FILE: {raw_path} ---\n{content}\n--- END FILE: {raw_path} ---")
@@ -116,6 +170,10 @@ def _build_context_block(paths: List[str]) -> str:
 
 def _normalize_completions_url(raw_url: str) -> str:
     url = (raw_url or "http://127.0.0.1:11434").strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"invalid http(s) endpoint url: {raw_url!r}")
+    _ = parsed.port  # validate port range 0-65535
     if url.endswith("/v1/chat/completions"):
         return url
     if url.endswith("/v1"):
@@ -170,6 +228,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--task-file", default=None)
     ap.add_argument("--context-files", nargs="*", default=None)
+    ap.add_argument("--context-manifest", default=None)
     ap.add_argument("--out-file", default=None)
     ap.add_argument("--session-id", default=None)
     ap.add_argument("--caller", default="manual")
@@ -224,11 +283,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     max_tokens = args.max_tokens if (args.max_tokens is not None and args.max_tokens > 0) else 0
     temperature = args.temperature if args.temperature is not None else float(backend_cfg.get("default_temperature", 0.3))
 
+    context_files: List[str] = list(args.context_files or [])
+    if args.context_manifest:
+        try:
+            with open(args.context_manifest, "r", encoding="utf-8") as mf:
+                loaded_list = json.load(mf)
+            if not isinstance(loaded_list, list):
+                raise ValueError("context manifest must be a JSON array")
+            for item in loaded_list:
+                if item is not None and str(item).strip():
+                    context_files.append(str(item))
+        except Exception as exc:
+            print(f"ERROR: failed to read --context-manifest: {exc}", file=sys.stderr)
+            return 2
+
     path_hints: List[str] = []
     if args.out_file:
         path_hints.append(args.out_file)
-    if args.context_files:
-        path_hints.extend(args.context_files)
+    if context_files:
+        path_hints.extend(context_files)
     inferred_project = wb.infer_project_name(args.project, path_hints)
 
     recorder = wb.JobRecorder(
@@ -240,7 +313,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         model=model_name,
         stage=args.stage,
         prompt_preview=task,
-        context_files=args.context_files or [],
+        context_files=context_files,
         project=inferred_project,
         conversation_id=(args.conversation_id or args.session_id or ""),
         conversation_title=(args.conversation_title or ""),
@@ -249,13 +322,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not args.no_auto_open:
         wb.notify_console_dispatch(recorder.job_id)
 
-    recorder.set_step("context", "in_progress", f"加载 {len(args.context_files or [])} 个参考文件")
+    recorder.set_step("context", "in_progress", f"加载 {len(context_files)} 个参考文件")
 
     system_prompt = SYSTEM_PROMPT
     user_content = task
     try:
-        if args.context_files:
-            system_prompt += _build_context_block(args.context_files)
+        if context_files:
+            system_prompt += _build_context_block(context_files)
         if args.stage == "plan":
             system_prompt += PLAN_SUFFIX
         elif args.approved_plan_file:
@@ -280,11 +353,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.session_id:
         headers["x-session-id"] = args.session_id
 
-    recorder.set_step("context", "done", f"参考文件 {len(args.context_files or [])} 个已就绪", flush=False)
+    recorder.set_step("context", "done", f"参考文件 {len(context_files)} 个已就绪", flush=False)
     recorder.set_step("generate", "in_progress", "等待首字响应…", flush=True)
 
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    t0 = time.time()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    t0 = time.monotonic()
     ttft: Optional[float] = None
     content_parts: List[str] = []
     reasoning_parts: List[str] = []
@@ -292,6 +365,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     timings: Dict[str, Any] = {}
     finish_reason: Optional[str] = None
     cancelled = False
+    timed_out = False
 
     include_stream_opts = use_stream
     for try_idx in range(2):
@@ -308,7 +382,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             with opener.open(req, timeout=args.timeout) as resp:
                 if not use_stream:
-                    data = json.loads(resp.read().decode("utf-8"))
+                    raw_body = resp.read(_MAX_NONSTREAM_RESP_BYTES + 1)
+                    if len(raw_body) > _MAX_NONSTREAM_RESP_BYTES:
+                        raise RuntimeError("response body exceeds 32 MiB safety limit")
+                    data = json.loads(raw_body.decode("utf-8"))
                     choices = data.get("choices") or [{}]
                     msg = choices[0].get("message") or {}
                     if choices and isinstance(choices[0], dict) and choices[0].get("finish_reason"):
@@ -324,7 +401,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                     timings = data.get("timings", {}) or {}
                 else:
                     stream_done = False
+                    last_stream_flush = 0.0
                     for raw_line in resp:
+                        if args.timeout > 0 and (time.monotonic() - t0) > args.timeout:
+                            timed_out = True
+                            break
                         if recorder.is_cancel_requested():
                             cancelled = True
                             break
@@ -357,24 +438,27 @@ def main(argv: Optional[List[str]] = None) -> int:
                             c_part = _coerce_text_piece(delta.get("content"))
                             if r_part:
                                 if ttft is None:
-                                    ttft = round(time.time() - t0, 2)
+                                    ttft = round(time.monotonic() - t0, 2)
                                 reasoning_parts.append(r_part)
                             if c_part:
                                 if ttft is None:
-                                    ttft = round(time.time() - t0, 2)
+                                    ttft = round(time.monotonic() - t0, 2)
                                 content_parts.append(c_part)
-                        recorder.update_stream(
-                            content="".join(content_parts),
-                            reasoning="".join(reasoning_parts),
-                            metrics={"elapsed_sec": round(time.time() - t0, 1), "ttft_sec": ttft},
-                            state="running",
-                            min_interval=0.12,
-                        )
-                    if not cancelled and not stream_done and not finish_reason and not content_parts:
+                        now_mono = time.monotonic()
+                        if now_mono - last_stream_flush >= 0.12:
+                            last_stream_flush = now_mono
+                            recorder.update_stream(
+                                content="".join(content_parts),
+                                reasoning="".join(reasoning_parts),
+                                metrics={"elapsed_sec": round(now_mono - t0, 1), "ttft_sec": ttft},
+                                state="running",
+                                min_interval=0.12,
+                            )
+                    if not cancelled and not timed_out and not stream_done and not finish_reason and not content_parts:
                         raise RuntimeError("SSE stream closed prematurely without content or [DONE]")
             break
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")[:2000]
+            body = exc.read(4096).decode("utf-8", "replace")[:2000]
             # Graceful fallback for servers rejecting stream_options
             if try_idx == 0 and include_stream_opts and exc.code in (400, 422) and "stream_options" in body.lower():
                 include_stream_opts = False
@@ -389,9 +473,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("ERROR: request failed: " + err, file=sys.stderr)
             return 1
 
-    elapsed = round(time.time() - t0, 2)
+    elapsed = round(time.monotonic() - t0, 2)
     content = "".join(content_parts)
     reasoning = "".join(reasoning_parts)
+
+    if timed_out:
+        err = f"Worker timed out after {args.timeout}s"
+        recorder.finish("failed", content=content, reasoning=reasoning, status_badge="BLOCKED", error=err)
+        print("ERROR: " + err, file=sys.stderr)
+        return 124
 
     cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     if cached_tokens is None:
@@ -433,15 +523,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("ERROR: cancelled by user", file=sys.stderr)
         return 130
 
+    if args.out_file:
+        try:
+            safe_out = _validate_static_file_path(args.out_file, is_write=True)
+            out_dir = os.path.dirname(safe_out)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            tmp_out = f"{safe_out}.tmp.{os.getpid()}.{int(time.monotonic() * 1000)}"
+            with open(tmp_out, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            wb.atomic_replace_with_retry(tmp_out, safe_out)
+        except Exception as exc:
+            err = f"out_file write failed: {exc}"
+            recorder.finish("failed", content=content, reasoning=reasoning, error=err)
+            print("ERROR: " + err, file=sys.stderr)
+            return 1
+
     recorder.set_step("generate", "done", gen_detail, flush=False)
     recorder.finish("done", content=content, reasoning=reasoning, status_badge=status, receipt=receipt, metrics=metrics)
-
-    if args.out_file:
-        out_dir = os.path.dirname(os.path.abspath(args.out_file))
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-        with open(args.out_file, "w", encoding="utf-8") as fh:
-            fh.write(content)
 
     print(content)
     if not args.quiet:

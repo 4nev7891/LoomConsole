@@ -19,12 +19,19 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_RESERVED_JOB_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CLOCK$", "CONIN$", "CONOUT$"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 
 
 def _safe_job_file(live_dir: str, job_id: str, suffix: str) -> str:
     jid = str(job_id or "").strip()
     if not _SAFE_JOB_ID_RE.match(jid) or ".." in jid:
         raise ValueError(f"invalid job_id: {job_id!r}")
+    if jid.split(".", 1)[0].upper() in _RESERVED_JOB_NAMES:
+        raise ValueError(f"reserved Windows device name not allowed as job_id: {job_id!r}")
     base = os.path.abspath(live_dir)
     target = os.path.abspath(os.path.join(base, f"{jid}{suffix}"))
     if os.path.commonpath([base, target]) != base:
