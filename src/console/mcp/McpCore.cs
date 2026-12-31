@@ -1532,6 +1532,23 @@ namespace LoomC
                 {
                     cts.CancelAfter(timeoutSec * 1000);
                 }
+                // 控制台取消只写 .cancel 文件；模型停滞时流式读取不会返回新行，
+                // 因此用定时器轮询并触发取消，让取消与超时一样能立即打断阻塞读取。
+                Timer cancelWatcher = new Timer(delegate
+                {
+                    try
+                    {
+                        if (File.Exists(cancelPath))
+                        {
+                            cts.Cancel();
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }, null, 250, 250);
+                try
+                {
                 using (HttpClient client = new HttpClient())
                 {
                     client.Timeout = Timeout.InfiniteTimeSpan;
@@ -1546,6 +1563,20 @@ namespace LoomC
                         }
 
                         HttpResponseMessage resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
+                        // SendAsync 的取消令牌只约束到响应头返回；之后 reader.ReadLine() 不会感知取消。
+                        // 无论是否设置了 timeoutSec，均注册回调在超时或控制台 .cancel 触发时释放响应，让阻塞的流读取立即解除。
+                        CancellationTokenRegistration cancelReg = cts.Token.Register(delegate
+                        {
+                            try
+                            {
+                                resp.Dispose();
+                            }
+                            catch
+                            {
+                            }
+                        });
+                        try
+                        {
                         if (!resp.IsSuccessStatusCode)
                         {
                             string body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
@@ -1686,11 +1717,30 @@ namespace LoomC
                                         }
                                     }
                                 }
+                                // 取消/超时后流可能以 ReadLine()==null 正常收尾（而非抛异常），
+                                // 此时必须按取消令牌状态归类，不能把半截内容当成完成。
+                                if (!cancelled && cts.IsCancellationRequested)
+                                {
+                                    if (File.Exists(cancelPath))
+                                    {
+                                        cancelled = true;
+                                    }
+                                    else
+                                    {
+                                        timedOut = true;
+                                    }
+                                }
                                 if (!cancelled && !timedOut && httpError == null && !streamDone && finishReason == null && contentSb.Length == 0)
                                 {
                                     httpError = "SSE stream closed prematurely without content or [DONE]";
                                 }
                             }
+                        }
+                        }
+                        finally
+                        {
+                            cancelReg.Dispose();
+                            try { resp.Dispose(); } catch { }
                         }
                     }
                     catch (OperationCanceledException)
@@ -1706,8 +1756,33 @@ namespace LoomC
                     }
                     catch (Exception exc)
                     {
-                        httpError = exc.GetType().Name + ": " + exc.Message;
+                        // 超时回调释放 resp 后，流读取会抛出 ObjectDisposedException / IOException 等；
+                        // 此时必须按取消令牌状态归类为 timeout 或用户取消，而不是当成 HTTP 错误。
+                        if (cts.IsCancellationRequested)
+                        {
+                            if (File.Exists(cancelPath))
+                            {
+                                cancelled = true;
+                            }
+                            else
+                            {
+                                timedOut = true;
+                            }
+                        }
+                        else if (File.Exists(cancelPath))
+                        {
+                            cancelled = true;
+                        }
+                        else
+                        {
+                            httpError = exc.GetType().Name + ": " + exc.Message;
+                        }
                     }
+                }
+                }
+                finally
+                {
+                    cancelWatcher.Dispose();
                 }
             }
 

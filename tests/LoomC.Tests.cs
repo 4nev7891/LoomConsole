@@ -12,6 +12,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -117,6 +119,10 @@ namespace LoomC.Tests
             actions.Add(new Action(TestAgentLoopHelperEditGrepCompactAndStuck));
             names.Add("TestMarkdownBlockParserAndTableAlignment");
             actions.Add(new Action(TestMarkdownBlockParserAndTableAlignment));
+            names.Add("TestEditFilePreservesEncoding");
+            actions.Add(new Action(TestEditFilePreservesEncoding));
+            names.Add("TestNativeCompletionTimeoutAfterHeaders");
+            actions.Add(new Action(TestNativeCompletionTimeoutAfterHeaders));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -863,7 +869,129 @@ namespace LoomC.Tests
         }
 
         // ------------------------------------------------------------------
-        // 13. MarkdownBlockParser: 围栏代码块 / 嵌套围栏 / 中英混排表格视觉对齐
+        // 13. edit_file 编码保持：GBK / UTF-8 BOM / UTF-16 LE 编辑后字节编码不变
+        // ------------------------------------------------------------------
+
+        private static void TestEditFilePreservesEncoding()
+        {
+            string temp = NewTempDir();
+            try
+            {
+                // GBK
+                string gbkPath = Path.Combine(temp, "gbk.txt");
+                Encoding gbk = Encoding.GetEncoding(936);
+                string gbkText = "中文注释\r\nvalue = 1\r\n";
+                File.WriteAllText(gbkPath, gbkText, gbk);
+                string r1 = AgentLoopHelper.EditFileContent(gbkPath, "value = 1", "value = 2", false);
+                AssertTrue(r1.StartsWith("成功修改文件:"), "GBK 文件编辑应成功: " + r1);
+                byte[] gbkBytes = File.ReadAllBytes(gbkPath);
+                AssertTrue(!(gbkBytes.Length >= 3 && gbkBytes[0] == 0xEF && gbkBytes[1] == 0xBB && gbkBytes[2] == 0xBF),
+                    "GBK 文件不应被写成 UTF-8 BOM");
+                AssertEqual("中文注释\r\nvalue = 2\r\n", gbk.GetString(gbkBytes), "GBK 文件内容/编码应保持不变");
+
+                // UTF-8 with BOM
+                string bomPath = Path.Combine(temp, "bom.txt");
+                File.WriteAllText(bomPath, "中文\r\nvalue = 1\r\n", new UTF8Encoding(true));
+                string r2 = AgentLoopHelper.EditFileContent(bomPath, "value = 1", "value = 2", false);
+                AssertTrue(r2.StartsWith("成功修改文件:"), "UTF-8 BOM 文件编辑应成功: " + r2);
+                byte[] bomBytes = File.ReadAllBytes(bomPath);
+                AssertTrue(bomBytes.Length >= 3 && bomBytes[0] == 0xEF && bomBytes[1] == 0xBB && bomBytes[2] == 0xBF,
+                    "UTF-8 BOM 应保留");
+                AssertTrue(new UTF8Encoding(false).GetString(bomBytes, 3, bomBytes.Length - 3) == "中文\r\nvalue = 2\r\n",
+                    "UTF-8 BOM 文件内容应正确");
+
+                // UTF-16 LE with BOM
+                string u16Path = Path.Combine(temp, "u16.txt");
+                File.WriteAllText(u16Path, "中文注释\r\nvalue = 1\r\n", new UnicodeEncoding(false, true));
+                string r3 = AgentLoopHelper.EditFileContent(u16Path, "value = 1", "value = 2", false);
+                AssertTrue(r3.StartsWith("成功修改文件:"), "UTF-16 LE 文件编辑应成功: " + r3);
+                byte[] u16Bytes = File.ReadAllBytes(u16Path);
+                AssertTrue(u16Bytes.Length >= 2 && u16Bytes[0] == 0xFF && u16Bytes[1] == 0xFE, "UTF-16 LE BOM 应保留");
+                AssertEqual("中文注释\r\nvalue = 2\r\n", Encoding.Unicode.GetString(u16Bytes, 2, u16Bytes.Length - 2),
+                    "UTF-16 LE 文件内容应正确");
+
+                // UTF-8 without BOM stays without BOM
+                string u8Path = Path.Combine(temp, "u8.txt");
+                File.WriteAllText(u8Path, "中文\r\nvalue = 1\r\n", new UTF8Encoding(false));
+                string r4 = AgentLoopHelper.EditFileContent(u8Path, "value = 1", "value = 2", false);
+                AssertTrue(r4.StartsWith("成功修改文件:"), "UTF-8 无 BOM 文件编辑应成功: " + r4);
+                byte[] u8Bytes = File.ReadAllBytes(u8Path);
+                AssertTrue(!(u8Bytes.Length >= 3 && u8Bytes[0] == 0xEF && u8Bytes[1] == 0xBB && u8Bytes[2] == 0xBF),
+                    "原本无 BOM 的 UTF-8 不应新增 BOM");
+            }
+            finally
+            {
+                DeleteTemp(temp);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 14. 原生 MCP 流式超时：收到响应头后模型停滞也必须按 timeout_sec 返回 124
+        // ------------------------------------------------------------------
+
+        private static void TestNativeCompletionTimeoutAfterHeaders()
+        {
+            string temp = NewTempDir();
+            TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+            try
+            {
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                Thread server = new Thread(delegate()
+                {
+                    try
+                    {
+                        using (TcpClient cl = listener.AcceptTcpClient())
+                        using (NetworkStream ns = cl.GetStream())
+                        {
+                            // 读完请求头
+                            byte[] buf = new byte[4096];
+                            StringBuilder req = new StringBuilder();
+                            while (req.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal) < 0)
+                            {
+                                int n = ns.Read(buf, 0, buf.Length);
+                                if (n <= 0) { break; }
+                                req.Append(Encoding.ASCII.GetString(buf, 0, n));
+                            }
+                            string respHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                            byte[] rb = Encoding.UTF8.GetBytes(respHead + "data: {\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\n");
+                            ns.Write(rb, 0, rb.Length);
+                            ns.Flush();
+                            Thread.Sleep(30000); // 发送首块后停滞，模拟后端卡死
+                        }
+                    }
+                    catch
+                    {
+                    }
+                });
+                server.IsBackground = true;
+                server.Start();
+
+                McpBackendConfig cfg = new McpBackendConfig();
+                cfg.Id = "mock";
+                cfg.Engine = "openai";
+                cfg.BaseUrl = "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
+                cfg.ModelAlias = "mock-model";
+                cfg.DefaultTemperature = 0.3;
+                cfg.SupportsReasoningEffort = false;
+                cfg.LiveJobsDir = temp;
+                List<string> ctx = new List<string>();
+                Stopwatch sw = Stopwatch.StartNew();
+                McpWorkerResult wr = McpBackendClient.RunCompletion(cfg, "hi", ctx, "test", "", "", "", "",
+                    "execute", "none", 0.3, 0, 2, false, temp);
+                sw.Stop();
+                AssertEqual(124, wr.ReturnCode, "流式停滞必须按超时返回 124，实际 error=" + (wr.Error ?? ""));
+                AssertTrue(sw.Elapsed.TotalSeconds < 10.0, "超时后应及时返回，实际耗时 " + sw.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + "s");
+            }
+            finally
+            {
+                try { listener.Stop(); } catch { }
+                DeleteTemp(temp);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 15. MarkdownBlockParser: 围栏代码块 / 嵌套围栏 / 中英混排表格视觉对齐
         // ------------------------------------------------------------------
 
         private static void TestMarkdownBlockParserAndTableAlignment()

@@ -255,6 +255,30 @@ class WorkspaceGuardAdversarialTests(unittest.TestCase):
             self._assert_allowed(ws, os.path.join(".vscode", "settings.json"), is_write=True)
 
     # ------------------------------------------------------------------
+    # 6b) Junction 指向受保护目录：解析后仍须拦截写入
+    # ------------------------------------------------------------------
+    @unittest.skipUnless(sys.platform == "win32", "NTFS Junction 仅 Windows 可用")
+    def test_junction_to_protected_dir_write_blocked(self):
+        ws = self._make_workspace()
+        git_dir = os.path.join(ws, ".git")
+        os.makedirs(git_dir, exist_ok=True)
+        _write_file(os.path.join(git_dir, "config"), "cfg")
+        link = os.path.join(ws, "link_git")
+        mk = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", link, git_dir],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if mk.returncode != 0:
+            self.skipTest(f"无法创建 NTFS Junction: rc={mk.returncode}")
+        self.addCleanup(lambda: os.path.isdir(link) and os.rmdir(link))
+        # 经由 Junction 写已有文件 / 新建文件 / 写目录本身都必须被拒绝
+        self._assert_denied(ws, "link_git/config", is_write=True, note="(Junction 写已有受保护文件)")
+        self._assert_denied(ws, "link_git/new.txt", is_write=True, note="(Junction 新建受保护文件)")
+        self._assert_denied(ws, "link_git", is_write=True, note="(Junction 目录写)")
+        # 读仍然放行（读取 .git 不算写）
+        self._assert_allowed(ws, "link_git/config", is_write=False)
+
+    # ------------------------------------------------------------------
     # 7) 灾难命令黑名单
     # ------------------------------------------------------------------
     def test_disaster_commands_blocked(self):

@@ -608,9 +608,97 @@ class JobRecorder:
                 pass
         self.flush()
 
+    def _merge_disk_verify_into_self(self) -> None:
+        """Preserve verify metadata written concurrently by record_verify()."""
+        if not os.path.exists(self.job_path):
+            return
+        try:
+            with open(self.job_path, "r", encoding="utf-8") as fh:
+                disk = json.load(fh)
+        except (OSError, ValueError):
+            return
+        if not isinstance(disk, dict):
+            return
+        if disk.get("verify") and not self.data.get("verify"):
+            self.data["verify"] = disk["verify"]
+        disk_steps = disk.get("steps")
+        if isinstance(disk_steps, list):
+            disk_verify = None
+            for st in disk_steps:
+                if isinstance(st, dict) and st.get("id") == "verify":
+                    disk_verify = st
+                    break
+            if disk_verify and disk_verify.get("status") in ("done", "failed"):
+                cur_steps = self.data.get("steps")
+                if isinstance(cur_steps, list):
+                    replaced = False
+                    for idx, st in enumerate(cur_steps):
+                        if isinstance(st, dict) and st.get("id") == "verify":
+                            if st.get("status") not in ("done", "failed"):
+                                cur_steps[idx] = disk_verify
+                            replaced = True
+                            break
+                    if not replaced:
+                        cur_steps.append(disk_verify)
+
     def flush(self, do_fsync: bool = True) -> None:
         self.data["updated_at"] = _now_iso()
-        atomic_write_json(self.job_path, self.data, do_fsync=do_fsync)
+        if do_fsync:
+            with _job_file_lock(self.job_path):
+                self._merge_disk_verify_into_self()
+                atomic_write_json(self.job_path, self.data, do_fsync=True)
+        else:
+            atomic_write_json(self.job_path, self.data, do_fsync=False)
+
+
+# ---------------------------------------------------------------------------
+# Per-job advisory lock (prevents record_verify vs flush lost updates)
+# ---------------------------------------------------------------------------
+
+
+class _job_file_lock:
+    def __init__(self, job_path: str, timeout_sec: float = 1.5, stale_sec: float = 10.0):
+        self._lock_path = f"{os.path.abspath(str(job_path))}.lock"
+        self._timeout_sec = timeout_sec
+        self._stale_sec = stale_sec
+        self._acquired = False
+
+    def __enter__(self):
+        parent = os.path.dirname(self._lock_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        deadline = time.monotonic() + self._timeout_sec
+        while True:
+            try:
+                fd = os.open(self._lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, str(os.getpid()).encode("ascii", errors="ignore"))
+                finally:
+                    os.close(fd)
+                self._acquired = True
+                return self
+            except FileExistsError:
+                try:
+                    age = time.time() - os.path.getmtime(self._lock_path)
+                    if age > self._stale_sec:
+                        os.remove(self._lock_path)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    return self
+                time.sleep(0.02)
+            except OSError:
+                return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._acquired:
+            try:
+                os.remove(self._lock_path)
+            except OSError:
+                pass
+            self._acquired = False
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -628,31 +716,32 @@ def record_verify(live_dir: str, job_id: str, result: str, note: str = "") -> di
     if not os.path.exists(job_path):
         raise FileNotFoundError(job_path)
 
-    with open(job_path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        data = {}
+    with _job_file_lock(job_path):
+        with open(job_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            data = {}
 
-    data["verify"] = {"result": result, "note": note, "at": _now_iso()}
-    steps = data.get("steps")
-    if not isinstance(steps, list):
-        steps = []
-        data["steps"] = steps
+        data["verify"] = {"result": result, "note": note, "at": _now_iso()}
+        steps = data.get("steps")
+        if not isinstance(steps, list):
+            steps = []
+            data["steps"] = steps
 
-    detail = f"{result}: {note}" if note else f"{result}"
-    target = None
-    for step in steps:
-        if isinstance(step, dict) and step.get("id") == "verify":
-            target = step
-            break
-    if target is None:
-        target = {"id": "verify", "label": "编排验收", "status": "pending", "detail": ""}
-        steps.append(target)
-    target["status"] = "done" if result == "pass" else "failed"
-    target["detail"] = detail
+        detail = f"{result}: {note}" if note else f"{result}"
+        target = None
+        for step in steps:
+            if isinstance(step, dict) and step.get("id") == "verify":
+                target = step
+                break
+        if target is None:
+            target = {"id": "verify", "label": "编排验收", "status": "pending", "detail": ""}
+            steps.append(target)
+        target["status"] = "done" if result == "pass" else "failed"
+        target["detail"] = detail
 
-    atomic_write_json(job_path, data)
-    return data
+        atomic_write_json(job_path, data)
+        return data
 
 
 def request_cancel(live_dir: str, job_id: str) -> str:

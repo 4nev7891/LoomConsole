@@ -33,9 +33,10 @@ namespace LoomC
             }
 
             string content;
+            Encoding sourceEncoding;
             try
             {
-                content = ReadFileWithEncodingFallback(filePath);
+                content = ReadFileWithEncodingFallback(filePath, out sourceEncoding);
             }
             catch (Exception exc)
             {
@@ -80,7 +81,8 @@ namespace LoomC
 
             try
             {
-                File.WriteAllText(filePath, result, new UTF8Encoding(false));
+                // 保持原文件编码（UTF-8 有/无 BOM、UTF-16 LE/BE、GBK），只改目标文本
+                File.WriteAllText(filePath, result, sourceEncoding);
             }
             catch (Exception exc)
             {
@@ -91,7 +93,7 @@ namespace LoomC
             return "成功修改文件: " + filePath + "（替换 " + replaceCount + " 处，当前共 " + lines + " 行）";
         }
 
-        private static string ReadFileWithEncodingFallback(string path)
+        private static string ReadFileWithEncodingFallback(string path, out Encoding detectedEncoding)
         {
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
@@ -108,16 +110,35 @@ namespace LoomC
                     read += n;
                 }
 
+                // 1) BOM 优先：UTF-8 with BOM / UTF-16 LE / UTF-16 BE
+                if (read >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF)
+                {
+                    detectedEncoding = new UTF8Encoding(true);
+                    return Encoding.UTF8.GetString(buf, 3, read - 3);
+                }
+                if (read >= 2 && buf[0] == 0xFF && buf[1] == 0xFE)
+                {
+                    detectedEncoding = new UnicodeEncoding(false, true);
+                    return Encoding.Unicode.GetString(buf, 2, read - 2);
+                }
+                if (read >= 2 && buf[0] == 0xFE && buf[1] == 0xFF)
+                {
+                    detectedEncoding = new UnicodeEncoding(true, true);
+                    return Encoding.BigEndianUnicode.GetString(buf, 2, read - 2);
+                }
+
                 try
                 {
                     // 严格 UTF-8（非法字节序列抛异常）
                     UTF8Encoding strict = new UTF8Encoding(false, true);
+                    detectedEncoding = new UTF8Encoding(false);
                     return strict.GetString(buf, 0, read);
                 }
                 catch (DecoderFallbackException)
                 {
                     // 回退 GBK（codepage 936）
                     Encoding gbk = Encoding.GetEncoding(936);
+                    detectedEncoding = gbk;
                     return gbk.GetString(buf, 0, read);
                 }
             }

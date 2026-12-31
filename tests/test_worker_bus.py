@@ -117,6 +117,22 @@ class WorkerBusTest(unittest.TestCase):
             self.assertEqual(len(jobs), 1)
             self.assertEqual(jobs[0]["project"], "demo")
 
+    def test_job_recorder_flush_preserves_concurrent_record_verify(self):
+        with tempfile.TemporaryDirectory() as td:
+            rec = wb.JobRecorder(live_dir=td, caller="antigravity", project="demo", title="竞态验收")
+            rec.set_step("generate", "in_progress", "running")
+            # Simulate concurrent record_verify before JobRecorder.finish() flushes
+            wb.record_verify(td, rec.job_id, "pass", "verified early")
+            rec.finish("done", content="OK", status_badge="DONE")
+            with open(rec.job_path, "r", encoding="utf-8") as fh:
+                final_data = json.load(fh)
+            self.assertEqual(final_data.get("state"), "done")
+            self.assertEqual(final_data.get("verify", {}).get("result"), "pass")
+            verify_steps = [s for s in final_data.get("steps", []) if s.get("id") == "verify"]
+            self.assertEqual(len(verify_steps), 1)
+            self.assertEqual(verify_steps[0].get("status"), "done")
+            self.assertFalse(os.path.exists(rec.job_path + ".lock"))
+
 
 if __name__ == "__main__":
     unittest.main()

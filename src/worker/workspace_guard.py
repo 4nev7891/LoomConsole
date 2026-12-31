@@ -142,10 +142,20 @@ def validate_workspace_path(
     if not contained:
         return (False, "", "path escapes workspace root")
 
-    # 6) 写操作时拦截受保护目录段
+    # 6) 写操作时拦截受保护目录段（原始路径段 + 解析后相对根的段，防 Junction/短名绕过）
     if is_write:
+        protected_upper = {d.upper() for d in PROTECTED_DIRS}
         for seg in segments:
-            if seg and seg.upper() in {d.upper() for d in PROTECTED_DIRS}:
+            if seg and seg.upper() in protected_upper:
+                return (False, "", f"write to protected directory denied: {seg!r}")
+        rel = ""
+        if _IS_WINDOWS:
+            if resolved.lower().startswith(norm_root.lower()):
+                rel = resolved[len(norm_root):]
+        elif resolved.startswith(norm_root):
+            rel = resolved[len(norm_root):]
+        for seg in re.split(r"[\\/]", rel):
+            if seg and seg.upper() in protected_upper:
                 return (False, "", f"write to protected directory denied: {seg!r}")
 
     return (True, resolved, "")

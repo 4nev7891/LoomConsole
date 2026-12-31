@@ -708,13 +708,9 @@ namespace LoomC
                 int cardH = CardHeaderH + codeH + CardPadBottom;
                 card.Card.SetBounds(0, y, width, cardH);
 
-                int btnW = TextRenderer.MeasureText("复制", card.Copy.Font).Width + 20;
-                if (btnW < 48)
-                {
-                    btnW = 48;
-                }
-                card.Copy.SetBounds(width - btnW - 8, 4, btnW, 20);
-                card.Lang.SetBounds(10, 6, Math.Max(40, width - btnW - 30), 18);
+                const int btnSize = 22;
+                card.Copy.SetBounds(width - btnSize - 8, 3, btnSize, btnSize);
+                card.Lang.SetBounds(10, 6, Math.Max(40, width - btnSize - 24), 18);
 
                 card.Code.SetBounds(
                     CardPadSide,
@@ -901,6 +897,15 @@ namespace LoomC
                 }
             }
             _codeCards.Clear();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                ClearBlocks();
+            }
+            base.Dispose(disposing);
         }
     }
 }

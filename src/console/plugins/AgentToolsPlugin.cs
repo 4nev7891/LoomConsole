@@ -76,6 +76,15 @@ namespace LoomC
         private static string DecodeBytesSmart(byte[] data, int count, string headerCharset)
         {
             if (data == null || count <= 0) return "";
+            if (string.IsNullOrEmpty(headerCharset))
+            {
+                if (count >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF)
+                    return Encoding.UTF8.GetString(data, 3, count - 3);
+                if (count >= 2 && data[0] == 0xFF && data[1] == 0xFE)
+                    return Encoding.Unicode.GetString(data, 2, count - 2);
+                if (count >= 2 && data[0] == 0xFE && data[1] == 0xFF)
+                    return Encoding.BigEndianUnicode.GetString(data, 2, count - 2);
+            }
             string cs = (headerCharset ?? "").Trim().Trim('"', '\'').ToLowerInvariant();
             if (string.IsNullOrEmpty(cs))
             {
