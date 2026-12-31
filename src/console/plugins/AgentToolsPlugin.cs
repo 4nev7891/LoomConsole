@@ -361,7 +361,8 @@ namespace LoomC
             }
             sb.AppendLine("执行规范：");
             sb.AppendLine("1. 自主完成端到端闭环：先用只读工具探索定位 → 再用 edit_file/write_file 实施改动 → 再用 run_command 编译或跑测试验证 → 若失败则根据报错继续排查修复，直到全部验证通过再输出最终简洁总结。");
-            sb.AppendLine("2. 不要执行一两步就中途停下让用户催促，也不要编造未读取或未验证的结果；只有在真正缺少用户决策或被权限拒绝时才停下询问。");
+            sb.AppendLine("2. 启动桌面程序、游戏或打开文件/网页时必须使用 open_target（立即返回且不阻塞），不要用 run_command 启动常驻 GUI 进程。");
+            sb.AppendLine("3. 不要执行一两步就中途停下让用户催促，也不要编造未读取或未验证的结果；只有在真正缺少用户决策或被权限拒绝时才停下询问。");
             return sb.ToString();
         }
 
@@ -570,7 +571,7 @@ namespace LoomC
                         output = await RunCommandAsync(effArgs, policy, ct).ConfigureAwait(false);
                         break;
                     case "open_target":
-                        output = OpenTarget(effArgs);
+                        output = await Task.Run(delegate { return OpenTarget(effArgs); }, ct).ConfigureAwait(false);
                         break;
                     default:
                         output = "未知工具: " + name;

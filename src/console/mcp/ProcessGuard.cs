@@ -467,8 +467,8 @@ namespace LoomC
             psi.UseShellExecute = false;
 
             using (Win32JobObject job = new Win32JobObject())
+            using (Process proc = new Process())
             {
-                Process proc = new Process();
                 proc.StartInfo = psi;
                 proc.Start();
                 job.Assign(proc);
@@ -520,12 +520,22 @@ namespace LoomC
                     {
                         result.TimedOut = true;
                         job.TerminateAll(1);
-                        proc.WaitForExit();
+                        // 有界等待退出与管道排空，防止逃逸子进程/提权进程继承管道导致无参 WaitForExit() 永久死锁
+                        if (!proc.WaitForExit(2000))
+                        {
+                            try { proc.CancelOutputRead(); } catch { }
+                            try { proc.CancelErrorRead(); } catch { }
+                        }
                     }
                     else
                     {
-                        // 等待异步输出回调全部完成，避免截断尾部输出
-                        proc.WaitForExit();
+                        // 最多等待 1500ms 排空异步输出；若后台/GUI 子进程继承了 stdout/stderr 管道，
+                        // 取消异步读取并立即返回，彻底避免无参 proc.WaitForExit() 永久卡死。
+                        if (!proc.WaitForExit(1500))
+                        {
+                            try { proc.CancelOutputRead(); } catch { }
+                            try { proc.CancelErrorRead(); } catch { }
+                        }
                     }
                 }
                 finally

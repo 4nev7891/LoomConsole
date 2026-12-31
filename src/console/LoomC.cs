@@ -736,6 +736,7 @@ namespace LoomC
         private string _pendingPlanTask = null;
         private CancellationTokenSource _cts = null;
         private bool _isGenerating = false;
+        private bool _pendingNewSession = false;
         private bool _serverLoaded = false;
         private bool _booting = false;
         private bool _switchingBackend = false;
@@ -1115,7 +1116,7 @@ namespace LoomC
             _btnNew.TopHighlight = true;
             _btnNew.Location = new Point(14, 6);
             _btnNew.Size = new Size(218, 34);
-            _btnNew.Click += delegate { if (!_isGenerating) { if (_viewingJobsTab) SwitchSidebarTab(false); CreateNewSession(true); } };
+            _btnNew.Click += delegate { RequestNewSessionFromUi(); };
             _sidebar.Controls.Add(_btnNew);
 
             // Compact Telemetry Instrument Card (tabular MonoSmall numbers)
@@ -1579,7 +1580,7 @@ namespace LoomC
             KeyDown += async delegate(object s, KeyEventArgs e)
             {
                 if (e.Control && e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await HandleSendOrStopAsync(); }
-                else if (e.Control && e.KeyCode == Keys.N) { e.SuppressKeyPress = true; if (!_isGenerating) { if (_viewingJobsTab) SwitchSidebarTab(false); CreateNewSession(true); } }
+                else if (e.Control && e.KeyCode == Keys.N) { e.SuppressKeyPress = true; RequestNewSessionFromUi(); }
                 else if (e.Control && e.KeyCode == Keys.Oemcomma) { e.SuppressKeyPress = true; await OpenSettingsDialogAsync(); }
             };
 
@@ -2617,6 +2618,19 @@ namespace LoomC
             first.ModelName = mName;
         }
 
+        private void RequestNewSessionFromUi()
+        {
+            if (_isGenerating)
+            {
+                _pendingNewSession = true;
+                if (_cts != null) { try { _cts.Cancel(); } catch { } }
+                if (_lblFootStatus != null) _lblFootStatus.Text = "正在中止当前生成并新建对话…";
+                return;
+            }
+            if (_viewingJobsTab) SwitchSidebarTab(false);
+            CreateNewSession(true);
+        }
+
         private void CreateNewSession(bool focusInput)
         {
             SaveCurrentSession();
@@ -3540,6 +3554,13 @@ namespace LoomC
                 if (!IsDisposed) RefreshSendButtonLabel();
             }
             if (IsDisposed) return;
+            if (_pendingNewSession)
+            {
+                _pendingNewSession = false;
+                if (_viewingJobsTab) SwitchSidebarTab(false);
+                CreateNewSession(true);
+                return;
+            }
             if (_pendingRestartForCtx) { _pendingRestartForCtx = false; await RestartBasaltForConfigAsync(ContextConfig.FormatCtxShort(_ctxCfg.MaxContext)); }
             if (!IsDisposed) await PollStatusAsync();
         }
