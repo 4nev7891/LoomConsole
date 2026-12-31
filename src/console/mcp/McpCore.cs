@@ -960,6 +960,12 @@ namespace LoomC
 
     public static class McpBackendClient
     {
+        static McpBackendClient()
+        {
+            try { System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072; } catch { }
+            try { System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)12288; } catch { }
+        }
+
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
         private static readonly Regex StatusRegex = new Regex(

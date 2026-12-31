@@ -3634,6 +3634,9 @@ namespace LoomC
         [STAThread]
         static void Main(string[] args)
         {
+            // .NET Framework 4.x 无 app.config 时默认仅启用 Ssl3/TLS 1.0，全局启用 TLS 1.2/1.3
+            try { System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072; } catch { }
+            try { System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)12288; } catch { }
             if (McpEntry.ShouldRunMcp(args))
             {
                 Environment.ExitCode = McpEntry.Run(args);

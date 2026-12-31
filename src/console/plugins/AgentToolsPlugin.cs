@@ -64,6 +64,9 @@ namespace LoomC
 
         static AgentToolRegistry()
         {
+            // .NET Framework 4.x 无 app.config 时默认仅启用 Ssl3/TLS 1.0，必须显式启用 TLS 1.2/1.3
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)12288; } catch { }
             var handler = new HttpClientHandler();
             handler.AllowAutoRedirect = false;
             try { handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate; } catch { }
@@ -72,6 +75,18 @@ namespace LoomC
             _httpClient.DefaultRequestHeaders.Add("User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
             _httpClient.DefaultRequestHeaders.Add("Accept-Charset", "utf-8, gbk;q=0.8, *;q=0.5");
+        }
+
+        private static string FormatNetException(Exception ex)
+        {
+            if (ex == null) return "未知网络错误";
+            Exception cur = ex;
+            while (cur.InnerException != null) cur = cur.InnerException;
+            if (!object.ReferenceEquals(cur, ex) && !string.IsNullOrEmpty(cur.Message))
+            {
+                return ex.Message + " (" + cur.GetType().Name + ": " + cur.Message + ")";
+            }
+            return ex.Message;
         }
 
         private static bool IsPrivateOrLoopbackIp(IPAddress ip)
@@ -738,7 +753,7 @@ namespace LoomC
             }
             catch (Exception ex)
             {
-                return "错误: 搜索失败 - " + ex.Message;
+                return "错误: 搜索失败 - " + FormatNetException(ex);
             }
         }
 
@@ -762,15 +777,37 @@ namespace LoomC
 
             try
             {
-                string html;
-                using (var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+                string html = "";
+                string currentUrl = url;
+                const int maxRedirects = 4;
+                for (int hop = 0; hop <= maxRedirects; hop++)
                 {
-                    int statusCode = (int)response.StatusCode;
-                    if (statusCode >= 300 && statusCode < 400)
+                    using (var response = await _httpClient.GetAsync(currentUrl, HttpCompletionOption.ResponseHeadersRead, ct))
                     {
-                        return "错误: 出于安全策略，web_fetch 已拦截 HTTP " + statusCode + " 重定向";
+                        int statusCode = (int)response.StatusCode;
+                        if ((statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308)
+                            && response.Headers.Location != null)
+                        {
+                            if (hop >= maxRedirects)
+                            {
+                                return "错误: 重定向次数过多（超过 " + maxRedirects + " 次）";
+                            }
+                            Uri baseUri = new Uri(currentUrl, UriKind.Absolute);
+                            Uri nextUri = response.Headers.Location.IsAbsoluteUri
+                                ? response.Headers.Location
+                                : new Uri(baseUri, response.Headers.Location);
+                            string nextUrl = nextUri.AbsoluteUri;
+                            string redirDeny;
+                            if (IsBlockedSsrfUrl(nextUrl, out redirDeny))
+                            {
+                                return "错误: 重定向目标被安全策略拦截 - " + redirDeny;
+                            }
+                            currentUrl = nextUrl;
+                            continue;
+                        }
+                        html = await ReadResponseTextSmartAsync(response, 512 * 1024, ct);
+                        break;
                     }
-                    html = await ReadResponseTextSmartAsync(response, 512 * 1024, ct);
                 }
 
                 html = Regex.Replace(html, @"<script[^>]*>[\s\S]*?</script>", "", RegexOptions.IgnoreCase);
@@ -788,7 +825,7 @@ namespace LoomC
             }
             catch (Exception ex)
             {
-                return "错误: 抓取失败 - " + ex.Message;
+                return "错误: 抓取失败 - " + FormatNetException(ex);
             }
         }
 

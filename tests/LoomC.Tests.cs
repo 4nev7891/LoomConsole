@@ -1076,6 +1076,8 @@ namespace LoomC.Tests
                 Dictionary<string, object> updated = McpBackendClient.RecordVerify(temp, "J-20270101-test", "pass", "verified");
                 IList steps = updated["steps"] as IList;
                 AssertTrue(steps != null && steps.Count == 3, "RecordVerify 不得清空已有 steps，期望 3 步");
+                AssertTrue((ServicePointManager.SecurityProtocol & (SecurityProtocolType)3072) != 0,
+                    "McpBackendClient 初始化后必须启用 TLS 1.2 (3072)");
             }
             finally
             {
