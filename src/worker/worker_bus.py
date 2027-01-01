@@ -442,6 +442,7 @@ def notify_console_dispatch(
         atomic_write_json(focus_path, {
             "job_id": str(job_id or ""),
             "tab": "jobs",
+            "no_activate": True,
             "ts": time.time(),
         })
     except Exception as exc:
@@ -456,10 +457,14 @@ def notify_console_dispatch(
 
     try:
         creationflags = 0
+        startupinfo = None
         if sys.platform == "win32":
             DETACHED_PROCESS = 0x00000008
             CREATE_NEW_PROCESS_GROUP = 0x00000200
             creationflags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 4  # SW_SHOWNOACTIVATE: never steal typing focus
         child_env = dict(os.environ)
         child_env["LOOMC_DATA"] = os.path.abspath(target_data)
         subprocess.Popen(
@@ -469,6 +474,7 @@ def notify_console_dispatch(
             stderr=subprocess.DEVNULL,
             env=child_env,
             creationflags=creationflags,
+            startupinfo=startupinfo,
             close_fds=True,
         )
         return {"triggered": True, "mode": "launched", "exe": exe}

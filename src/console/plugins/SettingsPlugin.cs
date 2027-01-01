@@ -221,7 +221,7 @@ namespace LoomC
                 _prefs.PlanFirst = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 301, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
+            AddSwitchRow(sec1, 301, "派单时自动打开控制台", "Agent 派发工单时静默弹出（不抢输入焦点）", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
             {
                 _prefs.AutoOpenOnDispatch = v;
                 SaveAndNotify();

@@ -849,6 +849,7 @@ namespace LoomC
         {
             _startupTab = startupTab ?? "";
             _startupJobId = startupJobId ?? "";
+            _launchWithoutActivation = string.Equals(_startupTab, "jobs", StringComparison.OrdinalIgnoreCase);
 
             _json = new JavaScriptSerializer();
             _json.MaxJsonLength = 32 * 1024 * 1024;
@@ -1054,6 +1055,13 @@ namespace LoomC
             catch { }
         }
 
+        private bool _launchWithoutActivation = false;
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return _launchWithoutActivation; }
+        }
+
         private void HandleFocusSignal()
         {
             try
@@ -1063,13 +1071,23 @@ namespace LoomC
                 Dictionary<string, object> d = _json.Deserialize<Dictionary<string, object>>(raw);
                 string tab = (d != null && d.ContainsKey("tab") && d["tab"] != null) ? d["tab"].ToString() : "jobs";
                 string jobId = (d != null && d.ContainsKey("job_id") && d["job_id"] != null) ? d["job_id"].ToString() : "";
+                bool noActivate = string.Equals(tab, "jobs", StringComparison.OrdinalIgnoreCase);
+                if (d != null && d.ContainsKey("no_activate") && d["no_activate"] is bool)
+                    noActivate = (bool)d["no_activate"];
 
-                if (WindowState == FormWindowState.Minimized) Native.ShowWindow(Handle, Native.SW_RESTORE);
-                bool prevTop = TopMost;
-                TopMost = true;
-                Activate();
-                Native.SetForegroundWindow(Handle);
-                TopMost = prevTop;
+                if (noActivate)
+                {
+                    Native.SurfaceWithoutActivation(Handle, WindowState == FormWindowState.Minimized, TopMost);
+                }
+                else
+                {
+                    if (WindowState == FormWindowState.Minimized) Native.ShowWindow(Handle, Native.SW_RESTORE);
+                    bool prevTop = TopMost;
+                    TopMost = true;
+                    Activate();
+                    Native.SetForegroundWindow(Handle);
+                    TopMost = prevTop;
+                }
 
                 if (string.Equals(tab, "jobs", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1709,11 +1727,7 @@ namespace LoomC
                 {
                     SwitchSidebarTab(true);
                     if (!string.IsNullOrEmpty(_startupJobId)) SelectWorkspaceNode("job:" + _startupJobId, true);
-                    bool prevTop = TopMost;
-                    TopMost = true;
-                    Activate();
-                    Native.SetForegroundWindow(Handle);
-                    TopMost = prevTop;
+                    Native.SurfaceWithoutActivation(Handle, false, TopMost);
                 }
                 else
                 {
@@ -4326,8 +4340,9 @@ namespace LoomC
                 {
                     JavaScriptSerializer js = new JavaScriptSerializer();
                     Dictionary<string, object> sig = new Dictionary<string, object>();
-                    sig["tab"] = string.IsNullOrEmpty(tab) ? "jobs" : tab;
+                    sig["tab"] = string.IsNullOrEmpty(tab) ? "chat" : tab;
                     sig["job_id"] = jobId;
+                    sig["no_activate"] = string.Equals(tab, "jobs", StringComparison.OrdinalIgnoreCase);
                     sig["ts"] = DateTime.UtcNow.Ticks;
                     AppPaths.AtomicWriteText(AppPaths.FocusSignalPath, js.Serialize(sig));
                 }

@@ -599,6 +599,7 @@ namespace LoomC
                     Dictionary<string, object> focus = new Dictionary<string, object>();
                     focus["job_id"] = jobId ?? "";
                     focus["tab"] = "jobs";
+                    focus["no_activate"] = true;
                     focus["ts"] = ts;
                     AtomicWriteJson(Path.Combine(targetData, "live", "console_focus.json"), focus);
                 }
