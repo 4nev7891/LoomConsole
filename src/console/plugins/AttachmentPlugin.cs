@@ -40,7 +40,7 @@ namespace LoomC
     {
         private static readonly string[] ImageExtensions = new string[]
         {
-            ".png", ".jpg", ".jpeg", ".bmp", ".gif"
+            ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"
         };
 
         private static readonly string[] OfficeExtensions = new string[]
@@ -82,6 +82,57 @@ namespace LoomC
             return false;
         }
 
+        public static Image LoadImageSafe(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                throw new FileNotFoundException("图片文件不存在", path);
+            }
+            bool isWebp = WicWebpDecoder.IsWebpPath(path);
+            if (!isWebp)
+            {
+                try
+                {
+                    byte[] hdr = new byte[12];
+                    using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        if (fs.Read(hdr, 0, 12) == 12 && WicWebpDecoder.HasWebpMagic(hdr))
+                        {
+                            isWebp = true;
+                        }
+                    }
+                }
+                catch { }
+            }
+            if (isWebp)
+            {
+                return WicWebpDecoder.DecodeFile(path);
+            }
+            return Image.FromFile(path);
+        }
+
+        public static bool HasClipboardWebpOrImageFile()
+        {
+            try
+            {
+                if (Clipboard.ContainsImage()) return true;
+                if (Clipboard.ContainsData("image/webp")) return true;
+                if (Clipboard.ContainsFileDropList())
+                {
+                    System.Collections.Specialized.StringCollection files = Clipboard.GetFileDropList();
+                    if (files != null && files.Count > 0)
+                    {
+                        for (int i = 0; i < files.Count; i++)
+                        {
+                            if (IsImagePath(files[i])) return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static ChatAttachment CreateFromPath(string path)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
@@ -103,7 +154,7 @@ namespace LoomC
             {
                 att.Kind = "image";
                 att.MimeType = GetImageMimeType(ext);
-                using (Image img = Image.FromFile(path))
+                using (Image img = LoadImageSafe(path))
                 {
                     att.MetaText = img.Width.ToString() + "x" + img.Height.ToString();
                 }
@@ -126,6 +177,50 @@ namespace LoomC
 
         public static ChatAttachment SaveClipboardImage()
         {
+            // 1) 资源管理器复制的 .webp 或图片文件（Ctrl+V 粘贴）
+            if (!Clipboard.ContainsImage() && Clipboard.ContainsFileDropList())
+            {
+                System.Collections.Specialized.StringCollection files = Clipboard.GetFileDropList();
+                if (files != null)
+                {
+                    for (int i = 0; i < files.Count; i++)
+                    {
+                        if (IsImagePath(files[i]) && File.Exists(files[i]))
+                        {
+                            return CreateFromPath(files[i]);
+                        }
+                    }
+                }
+            }
+
+            // 2) 剪贴板直接包含原始 image/webp 流
+            if (!Clipboard.ContainsImage() && Clipboard.ContainsData("image/webp"))
+            {
+                MemoryStream webpMs = Clipboard.GetData("image/webp") as MemoryStream;
+                if (webpMs != null)
+                {
+                    byte[] raw = webpMs.ToArray();
+                    if (WicWebpDecoder.HasWebpMagic(raw))
+                    {
+                        using (Bitmap decoded = WicWebpDecoder.DecodeBytes(raw))
+                        {
+                            string wName = "LoomC_paste_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png";
+                            string wPath = Path.Combine(Path.GetTempPath(), wName);
+                            decoded.Save(wPath, ImageFormat.Png);
+                            ChatAttachment watt = new ChatAttachment();
+                            watt.Path = wPath;
+                            watt.Name = wName;
+                            watt.Kind = "image";
+                            watt.MimeType = "image/png";
+                            watt.IsTemp = true;
+                            watt.SizeBytes = new FileInfo(wPath).Length;
+                            watt.MetaText = decoded.Width.ToString() + "x" + decoded.Height.ToString();
+                            return watt;
+                        }
+                    }
+                }
+            }
+
             if (!Clipboard.ContainsImage())
             {
                 return null;
@@ -189,7 +284,7 @@ namespace LoomC
                 }
             }
 
-            using (Image original = Image.FromFile(path))
+            using (Image original = LoadImageSafe(path))
             {
                 int srcW = original.Width;
                 int srcH = original.Height;
@@ -217,6 +312,7 @@ namespace LoomC
                 {
                     using (Graphics g = Graphics.FromImage(resized))
                     {
+                        g.Clear(Color.White);
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                         g.SmoothingMode = SmoothingMode.HighQuality;
                         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -667,7 +763,7 @@ namespace LoomC
                 {
                     try
                     {
-                        using (Image src = Image.FromFile(_items[i].Path))
+                        using (Image src = AttachmentProcessor.LoadImageSafe(_items[i].Path))
                         {
                             Bitmap thumb = new Bitmap(24, 24, PixelFormat.Format32bppArgb);
                             using (Graphics g = Graphics.FromImage(thumb))

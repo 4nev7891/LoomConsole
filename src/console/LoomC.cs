@@ -64,6 +64,7 @@ namespace LoomC
         public List<string> AttachmentPaths;
         public List<ToolCallRecord> ToolCalls;
         public bool ToolsExpanded;
+        public TaskPlanState Plan;
     }
 
     public class SessionRecord
@@ -73,7 +74,11 @@ namespace LoomC
         public string UpdatedAt;
         public long UpdatedAtUtcTicks;
         public List<ChatMessage> Messages;
-        public SessionRecord() { Messages = new List<ChatMessage>(); }
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool MessagesLoaded;
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public string SourcePath;
+        public SessionRecord() { Messages = new List<ChatMessage>(); MessagesLoaded = true; }
     }
 
     class MessageView : Panel
@@ -84,6 +89,7 @@ namespace LoomC
         private CleanLabel _hdrName;
         private CapsuleBadge _hdrBadge;
         private CleanLabel _userAttachLbl;
+        private TaskPlanBar _planBar;
         private PillButton _thinkToggle;
         private RoundPanel _thinkCard;
         private RichTextBox _thinkBox;
@@ -209,6 +215,13 @@ namespace LoomC
                 _hdrBadge.Size = new Size(56, 18);
                 _hdrBadge.Visible = false;
                 _card.Controls.Add(_hdrBadge);
+
+                _planBar = new TaskPlanBar(delegate
+                {
+                    if (_onRelayout != null) _onRelayout();
+                });
+                _planBar.Visible = false;
+                _card.Controls.Add(_planBar);
 
                 _thinkToggle = new PillButton();
                 _thinkToggle.Radius = 9;
@@ -479,9 +492,17 @@ namespace LoomC
                 else _toolsCard.Visible = false;
             }
 
+            if (_planBar != null) _planBar.SetPlan(Msg.Plan);
             SyncDiffCards();
             if (_mdBody != null) _mdBody.SetContent(Msg.Content ?? "", streaming);
             RefreshFooter();
+        }
+
+        public void UpdatePlanOnly()
+        {
+            if (_planBar == null || Msg.Role == "user") return;
+            bool heightChanged = _planBar.SetPlan(Msg.Plan);
+            if (heightChanged && _onRelayout != null) _onRelayout();
         }
 
         private void SyncDiffCards()
@@ -605,6 +626,20 @@ namespace LoomC
                 bool hasBadge = !string.IsNullOrEmpty(Msg.StatusBadge);
                 if (hasBadge) _hdrBadge.Location = new Point(_hdrName.Right + 6, 3);
                 int y = 28, contentX = 28, contentW = colWidth - contentX;
+                bool hasPlan = (Msg.Plan != null && Msg.Plan.Steps != null && Msg.Plan.Steps.Count > 0);
+                if (_planBar != null)
+                {
+                    if (hasPlan)
+                    {
+                        _planBar.Location = new Point(contentX, y);
+                        int ph = _planBar.LayoutForWidth(contentW);
+                        if (ph > 0) y += ph + 8;
+                    }
+                    else
+                    {
+                        _planBar.Visible = false;
+                    }
+                }
                 bool hasThink = !string.IsNullOrEmpty(Msg.Reasoning);
                 if (hasThink)
                 {
@@ -1522,13 +1557,22 @@ namespace LoomC
             };
             _inputBox.KeyDown += async delegate(object s, KeyEventArgs e)
             {
-                if (e.Control && e.KeyCode == Keys.V && Clipboard.ContainsImage())
+                if (e.Control && e.KeyCode == Keys.V && AttachmentProcessor.HasClipboardWebpOrImageFile())
                 {
-                    ChatAttachment pasted = AttachmentProcessor.SaveClipboardImage();
-                    if (pasted != null)
+                    try
                     {
-                        _attachments.Add(pasted);
-                        RefreshAttachmentStrip();
+                        ChatAttachment pasted = AttachmentProcessor.SaveClipboardImage();
+                        if (pasted != null)
+                        {
+                            _attachments.Add(pasted);
+                            RefreshAttachmentStrip();
+                            e.SuppressKeyPress = true;
+                            return;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        if (_lblFootStatus != null) _lblFootStatus.Text = "粘贴图片失败：" + ex.Message;
                         e.SuppressKeyPress = true;
                         return;
                     }
@@ -1636,15 +1680,7 @@ namespace LoomC
             _sheet.Controls.Add(_welcomePanel);
             _welcomePanel.BringToFront();
 
-            _agentWorkspace = new AgentWorkspacePanel(_liveJobsDir);
-            _agentWorkspace.SetUsageVisible(_prefs.ShowUsage);
-            _agentWorkspace.Visible = false;
-            _agentWorkspace.NodeSelected += delegate(string nodeId) { SelectWorkspaceNode(nodeId, true); };
-            _agentWorkspace.BreadcrumbChanged += delegate(List<BreadcrumbSegment> segs) { _topBreadcrumb.SetSegments(segs); };
-            _agentWorkspace.JobExportRequested += HandleExportJobMarkdown;
-            _agentWorkspace.JobDeleteRequested += HandleDeleteJobDetail;
-            _sheet.Controls.Add(_agentWorkspace);
-            _agentWorkspace.BringToFront();
+            // _agentWorkspace 延迟至首次切入「工单」页时创建，减少冷启动句柄与内存开销
 
             WireFileDrop(this);
             WireFileDrop(_chatFlow);
@@ -2235,7 +2271,7 @@ namespace LoomC
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
                 dlg.Title = "选择图片、文档或代码文件"; dlg.Multiselect = true;
-                dlg.Filter = "图片、文档与代码|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.py;*.cs;*.ts;*.tsx;*.js;*.md;*.txt;*.json;*.docx;*.xlsx;*.pptx;*.csv;*.log;*.ps1;*.cmd;*.sh|所有文件|*.*";
+                dlg.Filter = "图片、文档与代码|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.py;*.cs;*.ts;*.tsx;*.js;*.md;*.txt;*.json;*.docx;*.xlsx;*.pptx;*.csv;*.log;*.ps1;*.cmd;*.sh|所有文件|*.*";
                 if (dlg.ShowDialog() == DialogResult.OK) AddAttachmentPaths(dlg.FileNames);
             }
         }
@@ -2410,6 +2446,23 @@ namespace LoomC
             return _backend.Engine;
         }
 
+        private AgentWorkspacePanel EnsureAgentWorkspace()
+        {
+            if (_agentWorkspace == null && _sheet != null)
+            {
+                _agentWorkspace = new AgentWorkspacePanel(_liveJobsDir);
+                _agentWorkspace.SetUsageVisible(_prefs.ShowUsage);
+                _agentWorkspace.Visible = false;
+                _agentWorkspace.NodeSelected += delegate(string nodeId) { SelectWorkspaceNode(nodeId, true); };
+                _agentWorkspace.BreadcrumbChanged += delegate(List<BreadcrumbSegment> segs) { _topBreadcrumb.SetSegments(segs); };
+                _agentWorkspace.JobExportRequested += HandleExportJobMarkdown;
+                _agentWorkspace.JobDeleteRequested += HandleDeleteJobDetail;
+                _sheet.Controls.Add(_agentWorkspace);
+                _agentWorkspace.BringToFront();
+            }
+            return _agentWorkspace;
+        }
+
         private void SwitchSidebarTab(bool showJobs)
         {
             _viewingJobsTab = showJobs;
@@ -2420,7 +2473,8 @@ namespace LoomC
             if (_welcomePanel != null) _welcomePanel.Visible = showBlankWelcome;
             if (_chatViewportHost != null) _chatViewportHost.Visible = !showJobs && !showBlankWelcome;
             _composerHost.Visible = !showJobs;
-            _agentWorkspace.Visible = showJobs;
+            if (showJobs) EnsureAgentWorkspace();
+            if (_agentWorkspace != null) _agentWorkspace.Visible = showJobs;
             _ddEffort.Visible = !showJobs && (_backend != null && _backend.SupportsReasoningEffort);
             _lblSessionTitle.Visible = !showJobs;
             _topBreadcrumb.Visible = showJobs;
@@ -2484,7 +2538,7 @@ namespace LoomC
                     _selectedNodeId = _projectGroups.Count > 0 ? _projectGroups[0].Id : null;
 
                 RebuildJobsTree();
-                if (_viewingJobsTab) { if (_selectedNodeId != null) RenderWorkspaceNode(_selectedNodeId); else _agentWorkspace.ShowEmpty(); }
+                if (_viewingJobsTab) { if (_selectedNodeId != null) RenderWorkspaceNode(_selectedNodeId); else if (_agentWorkspace != null) _agentWorkspace.ShowEmpty(); }
             }
             catch { }
         }
@@ -2548,14 +2602,16 @@ namespace LoomC
 
         private void RenderWorkspaceNode(string nodeId)
         {
+            AgentWorkspacePanel ws = EnsureAgentWorkspace();
+            if (ws == null) return;
             object obj;
-            if (!_nodeLookup.TryGetValue(nodeId, out obj)) { _agentWorkspace.ShowEmpty(); return; }
+            if (!_nodeLookup.TryGetValue(nodeId, out obj)) { ws.ShowEmpty(); return; }
             ProjectGroupNode p = obj as ProjectGroupNode;
-            if (p != null) { _agentWorkspace.ShowProject(p); return; }
+            if (p != null) { ws.ShowProject(p); return; }
             ConversationGroupNode c = obj as ConversationGroupNode;
-            if (c != null) { _agentWorkspace.ShowConversation(c); return; }
+            if (c != null) { ws.ShowConversation(c); return; }
             JobSummary j = obj as JobSummary;
-            if (j != null) { ConversationGroupNode pc; _jobParentConv.TryGetValue(nodeId, out pc); _agentWorkspace.ShowJob(pc, j); }
+            if (j != null) { ConversationGroupNode pc; _jobParentConv.TryGetValue(nodeId, out pc); ws.ShowJob(pc, j); }
         }
 
         private void HandleJobTreeDeleteClicked(TreeItem item)
@@ -2772,7 +2828,16 @@ namespace LoomC
                 {
                     try
                     {
-                        SessionRecord rec = _json.Deserialize<SessionRecord>(File.ReadAllText(files[i], Encoding.UTF8));
+                        SessionRecord rec = TryReadSessionHeader(files[i]);
+                        if (rec == null)
+                        {
+                            rec = _json.Deserialize<SessionRecord>(File.ReadAllText(files[i], Encoding.UTF8));
+                            if (rec != null)
+                            {
+                                rec.MessagesLoaded = true;
+                                rec.SourcePath = files[i];
+                            }
+                        }
                         if (rec != null && IsSafeSessionId(rec.Id) && !_sessions.Exists(delegate(SessionRecord s) { return s.Id == rec.Id; }))
                         {
                             if (rec.Messages == null) rec.Messages = new List<ChatMessage>();
@@ -2788,10 +2853,66 @@ namespace LoomC
             RebuildHistorySidebar();
         }
 
+        private static SessionRecord TryReadSessionHeader(string filePath)
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(filePath);
+                if (!fi.Exists || fi.Length < 10) return null;
+                int toRead = (int)Math.Min(4096L, fi.Length);
+                byte[] buf = new byte[toRead];
+                int n;
+                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    n = fs.Read(buf, 0, toRead);
+                }
+                if (n <= 0) return null;
+                string head = Encoding.UTF8.GetString(buf, 0, n);
+                int msgIdx = head.IndexOf("\"Messages\"", StringComparison.Ordinal);
+                if (msgIdx <= 0) return null;
+                string headerSlice = head.Substring(0, msgIdx).TrimEnd(' ', '\t', '\r', '\n', ',');
+                if (!headerSlice.StartsWith("{", StringComparison.Ordinal)) return null;
+                string synthetic = headerSlice + "}";
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                SessionRecord rec = js.Deserialize<SessionRecord>(synthetic);
+                if (rec == null || !IsSafeSessionId(rec.Id)) return null;
+                rec.Messages = new List<ChatMessage>();
+                rec.MessagesLoaded = false;
+                rec.SourcePath = filePath;
+                if (rec.UpdatedAtUtcTicks <= 0) rec.UpdatedAtUtcTicks = fi.LastWriteTimeUtc.Ticks;
+                return rec;
+            }
+            catch { return null; }
+        }
+
+        private void EnsureSessionLoaded(SessionRecord rec)
+        {
+            if (rec == null || rec.MessagesLoaded) return;
+            string path = !string.IsNullOrEmpty(rec.SourcePath) ? rec.SourcePath : Path.Combine(AppPaths.HistoryDir, rec.Id + ".json");
+            try
+            {
+                if (File.Exists(path))
+                {
+                    SessionRecord full = _json.Deserialize<SessionRecord>(File.ReadAllText(path, Encoding.UTF8));
+                    if (full != null)
+                    {
+                        rec.Title = !string.IsNullOrEmpty(full.Title) ? full.Title : rec.Title;
+                        rec.UpdatedAt = full.UpdatedAt ?? rec.UpdatedAt;
+                        if (full.UpdatedAtUtcTicks > 0) rec.UpdatedAtUtcTicks = full.UpdatedAtUtcTicks;
+                        rec.Messages = full.Messages ?? new List<ChatMessage>();
+                    }
+                }
+            }
+            catch { }
+            rec.MessagesLoaded = true;
+        }
+
         // 只有欢迎语、还没有用户发言的会话属于“新对话”占位，不计入历史、也不应重复出现。
         private static bool IsBlankSession(SessionRecord rec)
         {
-            if (rec == null || rec.Messages == null) return true;
+            if (rec == null) return true;
+            if (!rec.MessagesLoaded) return false;
+            if (rec.Messages == null) return true;
             foreach (ChatMessage m in rec.Messages) if (m != null && m.Role == "user") return false;
             return true;
         }
@@ -2903,6 +3024,7 @@ namespace LoomC
 
         private void SelectSession(SessionRecord rec)
         {
+            EnsureSessionLoaded(rec);
             // 离开空白占位时不保留它，避免历史栏残留一条“新对话”。
             if (_currentSession != null && !object.ReferenceEquals(_currentSession, rec) && IsBlankSession(_currentSession))
                 _sessions.Remove(_currentSession);
@@ -3930,6 +4052,39 @@ namespace LoomC
                             {
                                 parseError = "工具参数 JSON 语法错误: " + pex.Message;
                             }
+                        }
+
+                        if (string.Equals(ptc.Name, "update_plan", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string planToolOut;
+                            if (parseError != null)
+                            {
+                                planToolOut = "错误: " + parseError;
+                            }
+                            else
+                            {
+                                ToolExecutionPolicy planPolicy = ToolExecutionPolicy.FromPrefs(_prefs);
+                                ToolCallRecord planRec = await AgentToolRegistry.ExecuteToolAsync(ptc.Id, ptc.Name, parsedArgs, planPolicy, _cts.Token);
+                                planToolOut = planRec.Output ?? "";
+                                if (planRec.Ok && planRec.PlanState != null)
+                                {
+                                    if (aMsg.Plan != null) planRec.PlanState.Expanded = aMsg.Plan.Expanded;
+                                    aMsg.Plan = planRec.PlanState;
+                                    string planSum = TaskPlanTracker.BuildCollapsedSummary(aMsg.Plan);
+                                    aMsg.Meta = string.Format("第 {0} 轮 · {1}", round, planSum);
+                                    if (!IsDisposed)
+                                    {
+                                        _lblFootStatus.Text = planSum;
+                                        aView.UpdatePlanOnly();
+                                    }
+                                }
+                            }
+                            Dictionary<string, object> planToolMsg = new Dictionary<string, object>();
+                            planToolMsg["role"] = "tool";
+                            planToolMsg["tool_call_id"] = ptc.Id;
+                            planToolMsg["content"] = planToolOut;
+                            messages.Add(planToolMsg);
+                            continue;
                         }
 
                         string brief = AgentToolRegistry.FormatArgsBrief(ptc.Name, parsedArgs);

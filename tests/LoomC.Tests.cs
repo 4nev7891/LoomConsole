@@ -139,6 +139,8 @@ namespace LoomC.Tests
             actions.Add(new Action(TestContextWatermarkAndSafeCompact));
             names.Add("TestIncrementalPatchEngineAndGuards");
             actions.Add(new Action(TestIncrementalPatchEngineAndGuards));
+            names.Add("TestUpdatePlanJsonValidationAndSummary");
+            actions.Add(new Action(TestUpdatePlanJsonValidationAndSummary));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -998,6 +1000,11 @@ namespace LoomC.Tests
                 sw.Stop();
                 AssertEqual(124, wr.ReturnCode, "流式停滞必须按超时返回 124，实际 error=" + (wr.Error ?? ""));
                 AssertTrue(sw.Elapsed.TotalSeconds < 10.0, "超时后应及时返回，实际耗时 " + sw.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + "s");
+                if (!string.IsNullOrEmpty(wr.JobId))
+                {
+                    string leakedPath = McpPaths.SafeJobFile(McpPaths.LiveJobsDir, wr.JobId, ".json");
+                    AssertTrue(!File.Exists(leakedPath), "传入自定义 liveDir 时不得向默认 LiveJobsDir 泄漏测试工单: " + leakedPath);
+                }
             }
             finally
             {
@@ -1754,6 +1761,73 @@ namespace LoomC.Tests
             {
                 DeleteTemp(temp);
             }
+        }
+
+        // ------------------------------------------------------------------
+        // 24. P2-1 update_plan: JSON 校验 / 折叠摘要 / 进度比例 / 边界拒绝
+        // ------------------------------------------------------------------
+
+        private static void TestUpdatePlanJsonValidationAndSummary()
+        {
+            // 1) 合法步骤列表：3/5 已完成 + 进行中步骤摘要 + 进度比例
+            string validJson =
+                "{\"steps\":[" +
+                "{\"title\":\"排查内置工具注册\",\"status\":\"completed\"}," +
+                "{\"title\":\"实现状态校验模型\",\"status\":\"completed\"}," +
+                "{\"title\":\"补齐单测框架\",\"status\":\"completed\"}," +
+                "{\"title\":\"实现折叠进度条\",\"status\":\"in_progress\"}," +
+                "{\"title\":\"视觉验收与回归\",\"status\":\"pending\"}" +
+                "]}";
+            PlanValidationResult okRes = TaskPlanTracker.ParseAndValidateJson(validJson);
+            AssertTrue(okRes.Ok && okRes.Plan != null && okRes.Plan.Steps.Count == 5, "合法 update_plan JSON 应通过校验: " + okRes.Error);
+            int c, ip, tot;
+            TaskPlanTracker.CountStats(okRes.Plan, out c, out ip, out tot);
+            AssertEqual(3, c, "已完成步数应为 3");
+            AssertEqual(1, ip, "进行中步数应为 1");
+            AssertEqual(5, tot, "总步数应为 5");
+            AssertTrue(Math.Abs(TaskPlanTracker.ComputeProgressRatio(okRes.Plan) - 0.6) < 0.001, "进度比例应为 0.6");
+            AssertTrue(okRes.SummaryLine.Contains("3/5") && okRes.SummaryLine.Contains("实现折叠进度条"),
+                "折叠摘要应包含 3/5 与当前步骤名: " + okRes.SummaryLine);
+            AssertTrue(!TaskPlanTracker.IsAllCompleted(okRes.Plan), "3/5 不应为全部完成");
+
+            string resultJson = TaskPlanTracker.BuildToolResultJson(okRes);
+            AssertTrue(resultJson.Contains("\"ok\":true") && resultJson.Contains("\"completed\":3"),
+                "工具回执 JSON 应包含 ok/completed: " + resultJson);
+
+            // 2) 全部完成态
+            string doneJson = "{\"steps\":[{\"title\":\"步骤A\",\"status\":\"COMPLETED\"},{\"title\":\"步骤B\",\"status\":\"completed\"}]}";
+            PlanValidationResult doneRes = TaskPlanTracker.ParseAndValidateJson(doneJson);
+            AssertTrue(doneRes.Ok && TaskPlanTracker.IsAllCompleted(doneRes.Plan), "全部完成态应识别为 IsAllCompleted=true");
+            AssertTrue(doneRes.SummaryLine.Contains("2/2") && doneRes.SummaryLine.Contains("全部完成"),
+                "全部完成摘要应提示全部完成: " + doneRes.SummaryLine);
+
+            // 3) 非法 JSON 与边界拒绝
+            AssertTrue(!TaskPlanTracker.ParseAndValidateJson("{broken").Ok, "损坏 JSON 应拒绝");
+            AssertTrue(!TaskPlanTracker.ParseAndValidateJson("{}").Ok, "缺少 steps 字段应拒绝");
+            AssertTrue(!TaskPlanTracker.ParseAndValidateJson("{\"steps\":[]}").Ok, "空 steps 数组应拒绝");
+            AssertTrue(!TaskPlanTracker.ParseAndValidateJson("{\"steps\":[{\"title\":\"   \",\"status\":\"pending\"}]}").Ok, "空标题应拒绝");
+            AssertTrue(!TaskPlanTracker.ParseAndValidateJson("{\"steps\":[{\"title\":\"x\",\"status\":\"running\"}]}").Ok, "非法 status 应拒绝");
+
+            // 超过 MaxSteps (30) 拒绝
+            StringBuilder overSb = new StringBuilder("{\"steps\":[");
+            for (int i = 0; i < 31; i++)
+            {
+                if (i > 0) overSb.Append(",");
+                overSb.Append("{\"title\":\"s").Append(i).Append("\",\"status\":\"pending\"}");
+            }
+            overSb.Append("]}");
+            AssertTrue(!TaskPlanTracker.ParseAndValidateJson(overSb.ToString()).Ok, "超过 30 步应拒绝");
+
+            // 超长标题自动安全截断
+            string longTitle = new string('A', 150);
+            PlanValidationResult longRes = TaskPlanTracker.ParseAndValidateJson("{\"steps\":[{\"title\":\"" + longTitle + "\",\"status\":\"pending\"}]}");
+            AssertTrue(longRes.Ok && longRes.Plan.Steps[0].Title.Length <= TaskPlanTracker.MaxTitleChars,
+                "超长标题应安全截断至 MaxTitleChars 以内");
+
+            // 4) 工具 Schema 核对
+            Dictionary<string, object> schema = TaskPlanTracker.BuildToolSchema();
+            Dictionary<string, object> fn = schema["function"] as Dictionary<string, object>;
+            AssertTrue(fn != null && (string)fn["name"] == "update_plan", "Schema 工具名应为 update_plan");
         }
     }
 }

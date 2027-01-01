@@ -26,6 +26,7 @@ namespace LoomC
         public bool Ok;
         public bool Running;
         public FileCheckpointRecord FileChange;
+        public TaskPlanState PlanState;
     }
 
     public class ToolExecutionPolicy
@@ -409,6 +410,11 @@ namespace LoomC
                     }));
             }
 
+            if (webEnabled || computerEnabled)
+            {
+                list.Add(TaskPlanTracker.BuildToolSchema());
+            }
+
             return list;
         }
 
@@ -465,6 +471,10 @@ namespace LoomC
                 sb.AppendLine("- edit_file / write_file：局部精确编辑已有文件（优先使用 edit_file）或新建/整文件写入");
                 sb.AppendLine("- run_command：执行 PowerShell 命令进行编译、测试或排查");
                 sb.AppendLine("- system_info / open_target：查看本机系统信息或打开文件/网址");
+            }
+            if (webEnabled || computerEnabled)
+            {
+                sb.AppendLine("- update_plan：在多步骤复杂任务（>=3步）中更新步骤清单与进度状态（pending/in_progress/completed），气泡顶部会以折叠进度条展示；简单问答无需调用");
             }
             sb.AppendLine("执行规范：");
             sb.AppendLine("1. 自主完成端到端闭环：先用只读工具探索定位 → 再用 edit_file/write_file 实施改动 → 再用 run_command 编译或跑测试验证 → 若失败则根据报错继续排查修复，直到全部验证通过再输出最终简洁总结。");
@@ -697,6 +707,20 @@ namespace LoomC
                         break;
                     case "open_target":
                         output = await Task.Run(delegate { return OpenTarget(effArgs); }, ct).ConfigureAwait(false);
+                        break;
+                    case "update_plan":
+                        {
+                            PlanValidationResult pvr = TaskPlanTracker.ParseAndValidate(effArgs);
+                            if (pvr.Ok)
+                            {
+                                record.PlanState = pvr.Plan;
+                                output = TaskPlanTracker.BuildToolResultJson(pvr);
+                            }
+                            else
+                            {
+                                output = "错误: " + pvr.Error;
+                            }
+                        }
                         break;
                     default:
                         output = "未知工具: " + name;

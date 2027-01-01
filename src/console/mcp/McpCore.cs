@@ -2023,10 +2023,10 @@ namespace LoomC
 
         private static void SetStep(Dictionary<string, object> job, string stepId, string status, string detail)
         {
-            SetStep(job, stepId, status, detail, true);
+            SetStep(job, stepId, status, detail, false);
         }
 
-        private static void SetStep(Dictionary<string, object> job, string stepId, string status, string detail, bool writeNow)
+        private static void SetStep(Dictionary<string, object> job, string stepId, string status, string detail, bool unusedWriteNow)
         {
             List<Dictionary<string, object>> steps = job["steps"] as List<Dictionary<string, object>>;
             if (steps == null)
@@ -2053,17 +2053,7 @@ namespace LoomC
             {
                 target["detail"] = detail;
             }
-            if (writeNow)
-            {
-                job["updated_at"] = NowIso();
-                try
-                {
-                    McpPaths.AtomicWriteJson(McpPaths.SafeJobFile(McpPaths.LiveJobsDir, McpJson.GetString(job, "job_id", "J"), ".json"), job);
-                }
-                catch
-                {
-                }
-            }
+            job["updated_at"] = NowIso();
         }
 
         private static Dictionary<string, object> BuildMetrics(
