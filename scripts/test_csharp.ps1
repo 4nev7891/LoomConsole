@@ -22,6 +22,10 @@ $agentLoopHelperSrc = Join-Path $repoRoot "src\console\plugins\AgentLoopHelper.c
 if (Test-Path $agentLoopHelperSrc) { $mcpSrcs += $agentLoopHelperSrc }
 $mdParserSrc = Join-Path $repoRoot "src\console\plugins\MarkdownParser.cs"
 if (Test-Path $mdParserSrc) { $mcpSrcs += $mdParserSrc }
+$webSearchSrc = Join-Path $repoRoot "src\console\plugins\WebSearchEngine.cs"
+if (Test-Path $webSearchSrc) { $mcpSrcs += $webSearchSrc }
+$checkpointSrc = Join-Path $repoRoot "src\console\plugins\FileCheckpointStore.cs"
+if (Test-Path $checkpointSrc) { $mcpSrcs += $checkpointSrc }
 $tmpExe = Join-Path $env:TEMP ("LoomC_Tests_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".exe")
 
 try {

@@ -127,6 +127,18 @@ namespace LoomC.Tests
             actions.Add(new Action(TestSecurityP0Regressions));
             names.Add("TestBatch2ReliabilityRegressions");
             actions.Add(new Action(TestBatch2ReliabilityRegressions));
+            names.Add("TestWebSearchMultiSourceFallbackAndCircuitBreaker");
+            actions.Add(new Action(TestWebSearchMultiSourceFallbackAndCircuitBreaker));
+            names.Add("TestFileCheckpointDiffAndSafeRevert");
+            actions.Add(new Action(TestFileCheckpointDiffAndSafeRevert));
+            names.Add("TestWorkspaceCommandWhitelistAdversarial");
+            actions.Add(new Action(TestWorkspaceCommandWhitelistAdversarial));
+            names.Add("TestWorkspaceRulesLoaderAndCache");
+            actions.Add(new Action(TestWorkspaceRulesLoaderAndCache));
+            names.Add("TestContextWatermarkAndSafeCompact");
+            actions.Add(new Action(TestContextWatermarkAndSafeCompact));
+            names.Add("TestIncrementalPatchEngineAndGuards");
+            actions.Add(new Action(TestIncrementalPatchEngineAndGuards));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -1129,6 +1141,614 @@ namespace LoomC.Tests
                 for (int i = 0; i < 50; i++) bigTable.Add("| a | b |");
                 string formatted = MarkdownBlockParser.FormatAlignedTable(bigTable);
                 AssertTrue(formatted.Length < 100000, "表格列宽受限后输出不应膨胀为数百 KB，实际=" + formatted.Length);
+            }
+            finally
+            {
+                DeleteTemp(temp);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 18. WebSearchEngine: 多源降级 / 反爬识别 / SearXNG JSON / 熔断冷却 / 缓存 / 全败提示
+        // ------------------------------------------------------------------
+
+        private static void TestWebSearchMultiSourceFallbackAndCircuitBreaker()
+        {
+            DateTime fakeNow = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            Func<DateTime> clock = delegate { return fakeNow; };
+
+            string bingOkHtml =
+                "<ol id=\"b_results\"><li class=\"b_algo\"><h2><a href=\"https://example.com/th08\">TH08 排查指南</a></h2>" +
+                "<div class=\"b_caption\"><p>修复 DirectX9 兼容模式与窗口化设置。</p></div></li></ol>";
+            string ddgOkHtml =
+                "<div class=\"result\"><a class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.example.org%2Ffix\">DDG 命中标题</a>" +
+                "<a class=\"result__snippet\">来自 DuckDuckGo 的有效摘要</a></div>";
+            string captchaHtml =
+                "<html><body><div>Please verify you are human - g-recaptcha challenge</div></body></html>";
+            string searxngJson =
+                "{\"results\":[" +
+                "{\"title\":\"SearXNG 第一条\",\"url\":\"https://sx.example.com/1\",\"content\":\"摘要1\"}," +
+                "{\"title\":\"\",\"url\":\"https://sx.example.com/empty\",\"content\":\"应被过滤\"}," +
+                "{\"title\":\"SearXNG 第二条\",\"url\":\"https://sx.example.com/2\",\"content\":\"摘要2\"}," +
+                "{\"title\":\"SearXNG 第三条\",\"url\":\"https://sx.example.com/3\",\"content\":\"摘要3\"}" +
+                "]}";
+
+            // 1) 主源超时自动切备源 + 缓存命中不重复请求
+            int fetchCount1 = 0;
+            WebSearchEngine eng1 = new WebSearchEngine(
+                delegate(string url, int timeoutMs, CancellationToken ct)
+                {
+                    fetchCount1++;
+                    SearchHttpResponse r = new SearchHttpResponse();
+                    if (url.IndexOf("cn.bing.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        r.TimedOut = true;
+                        r.Error = "timeout";
+                    }
+                    else
+                    {
+                        r.StatusCode = 200;
+                        r.Body = bingOkHtml;
+                    }
+                    return System.Threading.Tasks.Task.FromResult(r);
+                },
+                clock, 3000, 10000, 2, 300, 180);
+
+            string res1 = eng1.SearchAsync("th08 打不开", 5, "", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(res1.Contains("bing_intl") && res1.Contains("TH08 排查指南") && res1.Contains("https://example.com/th08"),
+                "主源超时应切 bing_intl 并解析结果: " + res1);
+            int callsAfterFirst = fetchCount1;
+            string res1Cached = eng1.SearchAsync("th08 打不开", 5, "", CancellationToken.None).GetAwaiter().GetResult();
+            AssertEqual(callsAfterFirst, fetchCount1, "TTL 内重复相同查询应命中缓存不再发请求");
+            AssertEqual(res1, res1Cached, "缓存结果应与首次一致");
+
+            // 2) 反爬验证码页 + HTTP 429 识别并切 DuckDuckGo
+            WebSearchEngine eng2 = new WebSearchEngine(
+                delegate(string url, int timeoutMs, CancellationToken ct)
+                {
+                    SearchHttpResponse r = new SearchHttpResponse();
+                    if (url.IndexOf("cn.bing.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        r.StatusCode = 200;
+                        r.Body = captchaHtml;
+                    }
+                    else if (url.IndexOf("www.bing.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        r.StatusCode = 429;
+                        r.Body = "Too Many Requests";
+                    }
+                    else
+                    {
+                        r.StatusCode = 200;
+                        r.Body = ddgOkHtml;
+                    }
+                    return System.Threading.Tasks.Task.FromResult(r);
+                },
+                clock, 3000, 10000, 2, 300, 180);
+
+            string res2 = eng2.SearchAsync("ddg fallback", 5, "", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(res2.Contains("duckduckgo") && res2.Contains("DDG 命中标题") && res2.Contains("https://docs.example.org/fix"),
+                "反爬与 429 应自动切 duckduckgo 并解包 uddg: " + res2);
+
+            // 3) 自定义 SearXNG JSON 解析（含空项过滤与 maxResults=2 截断）
+            WebSearchEngine eng3 = new WebSearchEngine(
+                delegate(string url, int timeoutMs, CancellationToken ct)
+                {
+                    SearchHttpResponse r = new SearchHttpResponse();
+                    if (url.IndexOf("searx.local", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        AssertTrue(url.IndexOf("format=json", StringComparison.OrdinalIgnoreCase) >= 0, "SearXNG 请求应带 format=json");
+                        r.StatusCode = 200;
+                        r.Body = searxngJson;
+                    }
+                    else
+                    {
+                        r.StatusCode = 500;
+                    }
+                    return System.Threading.Tasks.Task.FromResult(r);
+                },
+                clock, 3000, 10000, 2, 300, 180);
+
+            string res3 = eng3.SearchAsync("searx test", 2, "http://searx.local:8888/", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(res3.Contains("searxng") && res3.Contains("SearXNG 第一条") && res3.Contains("SearXNG 第二条") && !res3.Contains("SearXNG 第三条"),
+                "SearXNG 应解析前 2 条有效结果并过滤空标题: " + res3);
+
+            // 4) 连续失败 2 次触发熔断跳过，冷却期满自动恢复
+            int cnBingCalls = 0;
+            bool cnBingHealthy = false;
+            WebSearchEngine eng4 = new WebSearchEngine(
+                delegate(string url, int timeoutMs, CancellationToken ct)
+                {
+                    SearchHttpResponse r = new SearchHttpResponse();
+                    if (url.IndexOf("cn.bing.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        cnBingCalls++;
+                        if (cnBingHealthy) { r.StatusCode = 200; r.Body = bingOkHtml; }
+                        else { r.TimedOut = true; r.Error = "timeout"; }
+                    }
+                    else
+                    {
+                        r.StatusCode = 200;
+                        r.Body = bingOkHtml;
+                    }
+                    return System.Threading.Tasks.Task.FromResult(r);
+                },
+                clock, 3000, 10000, 2, 300, 180);
+
+            eng4.SearchAsync("q1", 3, "", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(!eng4.IsSourceInCooldown("bing_cn"), "失败 1 次尚未熔断");
+            eng4.SearchAsync("q2", 3, "", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(eng4.IsSourceInCooldown("bing_cn"), "连续失败 2 次应触发 bing_cn 熔断冷却");
+            int beforeCooldownQuery = cnBingCalls;
+            eng4.SearchAsync("q3", 3, "", CancellationToken.None).GetAwaiter().GetResult();
+            AssertEqual(beforeCooldownQuery, cnBingCalls, "冷却期内应直接跳过 bing_cn 不再发起请求");
+
+            // 时钟推进 301 秒后冷却解除，恢复正常请求
+            fakeNow = fakeNow.AddSeconds(301);
+            cnBingHealthy = true;
+            AssertTrue(!eng4.IsSourceInCooldown("bing_cn"), "冷却期满后应解除熔断");
+            string res4Recovered = eng4.SearchAsync("q4", 3, "", CancellationToken.None).GetAwaiter().GetResult();
+            AssertEqual(beforeCooldownQuery + 1, cnBingCalls, "冷却期满后应重新尝试 bing_cn");
+            AssertTrue(res4Recovered.Contains("bing_cn"), "恢复后应命中 bing_cn: " + res4Recovered);
+
+            // 5) 全源失败返回精简结构化错误信息
+            WebSearchEngine eng5 = new WebSearchEngine(
+                delegate(string url, int timeoutMs, CancellationToken ct)
+                {
+                    SearchHttpResponse r = new SearchHttpResponse();
+                    r.StatusCode = 503;
+                    r.Body = "Service Unavailable";
+                    return System.Threading.Tasks.Task.FromResult(r);
+                },
+                clock, 3000, 10000, 2, 300, 180);
+
+            string res5 = eng5.SearchAsync("all fail", 3, "", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(res5.StartsWith("错误:") && res5.Contains("bing_cn") && res5.Contains("duckduckgo") && res5.Contains("请勿反复重试"),
+                "全源失败应返回含已尝试源与勿反复重试建议的结构化提示: " + res5);
+        }
+
+        // ------------------------------------------------------------------
+        // 19. FileCheckpointStore: 修改撤销 / 新建撤销 / 外部修改冲突 / symlink&受保护目录拒写 / 清理上限
+        // ------------------------------------------------------------------
+
+        private static void TestFileCheckpointDiffAndSafeRevert()
+        {
+            string temp = NewTempDir();
+            try
+            {
+                string ws = Path.Combine(temp, "ws");
+                string cpRoot = Path.Combine(temp, "checkpoints");
+                Directory.CreateDirectory(ws);
+
+                // 1) 修改文件 -> Diff +N/-M -> 撤销恢复精确原字节
+                string f1 = Path.Combine(ws, "app.py");
+                string origContent = "line1\r\nold_value = 1\r\nline3\r\n";
+                File.WriteAllText(f1, origContent, new UTF8Encoding(false));
+
+                FileCheckpointRecord cp1 = FileCheckpointStore.CaptureBeforeWrite(cpRoot, "sess_1", "call_1", f1, "workspace", ws);
+                AssertTrue(cp1.ExistedBefore, "原文件应标记 ExistedBefore=true");
+                AssertTrue(File.Exists(cp1.BackupPath), "应生成备份文件");
+
+                File.WriteAllText(f1, "line1\r\nnew_value = 2\r\nextra = 3\r\nline3\r\n", new UTF8Encoding(false));
+                FileCheckpointStore.CompleteAfterWrite(cp1, cpRoot, 10, 1024 * 1024, 7);
+                AssertEqual(2, cp1.AddedLines, "应统计 +2 行");
+                AssertEqual(1, cp1.RemovedLines, "应统计 -1 行");
+                AssertTrue(cp1.DiffPreview.Contains("-old_value = 1") && cp1.DiffPreview.Contains("+new_value = 2"),
+                    "DiffPreview 应包含删除与新增行: " + cp1.DiffPreview);
+
+                RevertResult rv1 = FileCheckpointStore.TryRevert(cp1, false, ws, true);
+                AssertEqual(RevertStatus.Success, rv1.Status, "正常撤销应成功: " + rv1.Message);
+                AssertEqual(origContent, File.ReadAllText(f1, Encoding.UTF8), "撤销后应精确恢复原文件内容");
+
+                // 2) 新建文件 -> 撤销删除该文件
+                string f2 = Path.Combine(ws, "created.txt");
+                FileCheckpointRecord cp2 = FileCheckpointStore.CaptureBeforeWrite(cpRoot, "sess_1", "call_2", f2, "workspace", ws);
+                AssertTrue(!cp2.ExistedBefore, "新建文件 ExistedBefore 应为 false");
+                File.WriteAllText(f2, "hello new\n", new UTF8Encoding(false));
+                FileCheckpointStore.CompleteAfterWrite(cp2, cpRoot, 10, 1024 * 1024, 7);
+
+                RevertResult rv2 = FileCheckpointStore.TryRevert(cp2, false, ws, true);
+                AssertEqual(RevertStatus.Success, rv2.Status, "新建文件撤销应成功: " + rv2.Message);
+                AssertTrue(!File.Exists(f2), "新建文件撤销后应被删除");
+
+                // 3) 外部二次修改冲突保护
+                string f3 = Path.Combine(ws, "conflict.txt");
+                File.WriteAllText(f3, "v1\n", new UTF8Encoding(false));
+                FileCheckpointRecord cp3 = FileCheckpointStore.CaptureBeforeWrite(cpRoot, "sess_1", "call_3", f3, "workspace", ws);
+                File.WriteAllText(f3, "v2_agent\n", new UTF8Encoding(false));
+                FileCheckpointStore.CompleteAfterWrite(cp3, cpRoot, 10, 1024 * 1024, 7);
+
+                // 模拟外部编辑器改动
+                File.WriteAllText(f3, "v3_manual_edit\n", new UTF8Encoding(false));
+                RevertResult rv3Conflict = FileCheckpointStore.TryRevert(cp3, false, ws, true);
+                AssertEqual(RevertStatus.ConflictExternalModified, rv3Conflict.Status, "外部修改后非强制撤销应拦截冲突");
+                AssertEqual("v3_manual_edit\n", File.ReadAllText(f3, Encoding.UTF8), "冲突时绝不能覆写用户手动改动");
+
+                RevertResult rv3Force = FileCheckpointStore.TryRevert(cp3, true, ws, true);
+                AssertEqual(RevertStatus.Success, rv3Force.Status, "用户确认 forceOverwrite=true 后应允许撤销");
+                AssertEqual("v1\n", File.ReadAllText(f3, Encoding.UTF8), "强制撤销后应恢复 v1");
+
+                // 4) 受保护目录 (.git) 与 NTFS Junction 逃逸目标拒写
+                string gitDir = Path.Combine(ws, ".git");
+                Directory.CreateDirectory(gitDir);
+                string gitCfg = Path.Combine(gitDir, "config");
+                File.WriteAllText(gitCfg, "[core]\n", new UTF8Encoding(false));
+                FileCheckpointRecord cpGit = new FileCheckpointRecord();
+                cpGit.FilePath = gitCfg;
+                cpGit.ExistedBefore = true;
+                cpGit.BackupPath = cp1.BackupPath;
+                cpGit.HashAfter = FileCheckpointStore.ComputeFileSha256(gitCfg);
+                cpGit.WorkspaceRoot = ws;
+                RevertResult rvGit = FileCheckpointStore.TryRevert(cpGit, true, ws, true);
+                AssertEqual(RevertStatus.AccessDenied, rvGit.Status, "受保护目录 .git 撤销必须返回 AccessDenied");
+
+                string outsideDir = Path.Combine(temp, "outside");
+                Directory.CreateDirectory(outsideDir);
+                string outsideFile = Path.Combine(outsideDir, "secret.txt");
+                File.WriteAllText(outsideFile, "secret", new UTF8Encoding(false));
+                string juncPath = Path.Combine(ws, "junc_out");
+                ProcessStartInfo mkj = new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + juncPath + "\" \"" + outsideDir + "\"");
+                mkj.CreateNoWindow = true; mkj.UseShellExecute = false;
+                using (Process p = Process.Start(mkj)) { p.WaitForExit(3000); }
+                if (Directory.Exists(juncPath))
+                {
+                    FileCheckpointRecord cpJunc = new FileCheckpointRecord();
+                    cpJunc.FilePath = Path.Combine(juncPath, "secret.txt");
+                    cpJunc.ExistedBefore = true;
+                    cpJunc.BackupPath = cp1.BackupPath;
+                    cpJunc.HashAfter = FileCheckpointStore.ComputeFileSha256(outsideFile);
+                    cpJunc.WorkspaceRoot = ws;
+                    RevertResult rvJunc = FileCheckpointStore.TryRevert(cpJunc, true, ws, true);
+                    AssertEqual(RevertStatus.AccessDenied, rvJunc.Status, "通过 Junction 指向工作区外目标撤销必须返回 AccessDenied");
+                }
+
+                // 5) 快照清理上限（maxSessions=2, maxTotalBytes=4096）
+                string pruneRoot = Path.Combine(temp, "prune_cp");
+                for (int i = 0; i < 4; i++)
+                {
+                    string sdir = Path.Combine(pruneRoot, "s_" + i);
+                    Directory.CreateDirectory(sdir);
+                    string bak = Path.Combine(sdir, "item_" + i + ".bak");
+                    File.WriteAllBytes(bak, new byte[2048]);
+                    DateTime ts = DateTime.UtcNow.AddMinutes(-10 + i);
+                    File.SetLastWriteTimeUtc(bak, ts);
+                    Directory.SetLastWriteTimeUtc(sdir, ts);
+                }
+                int pruned = FileCheckpointStore.PruneCheckpoints(pruneRoot, 2, 4096, 7);
+                AssertTrue(pruned >= 2, "超出 maxSessions=2 时应清理最旧快照，实际清理=" + pruned);
+                string[] remainingDirs = Directory.GetDirectories(pruneRoot);
+                AssertTrue(remainingDirs.Length <= 2, "清理后会话目录数应 <= 2，实际=" + remainingDirs.Length);
+            }
+            finally
+            {
+                DeleteTemp(temp);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 20. WorkspaceCommandWhitelist: 绕过对抗测试 + 两档白名单精确放行
+        // ------------------------------------------------------------------
+
+        private static void TestWorkspaceCommandWhitelistAdversarial()
+        {
+            // 1) 必须全部拒绝的绕过/注入向量
+            string[] blocked = new string[]
+            {
+                "git status && del x",
+                "git status; rm -rf .",
+                "git status || calc.exe",
+                "git status | findstr foo",
+                "git diff > a.txt",
+                "git diff >> a.txt",
+                "git diff --output=a.txt",
+                "git diff --output a.txt",
+                "git diff -o a.txt",
+                "git diff --ext-diff",
+                "git diff --textconv",
+                "git diff --no-index a b",
+                "git -c core.pager=calc.exe status",
+                "git --config core.pager=calc status",
+                "git --git-dir=C:/evil status",
+                "git log --ext-diff",
+                "git branch new_branch",
+                "git branch -D main",
+                "git status\ndel x",
+                "git status\r\ndel x",
+                "git status $(calc)",
+                "git status `calc`",
+                "git status $env:PATH",
+                "py -3 -c \"import os; os.system('calc')\"",
+                "py -3 -m pip install evil",
+                "python -c \"print(1)\"",
+                "dotnet test /p:PreBuildEvent=calc",
+                "dotnet test --logger:evil.dll",
+                "dotnet test --output ../out",
+                ".\\git.exe status",
+                "C:\\Windows\\System32\\cmd.exe /c dir",
+                "rm -rf src",
+                "git commit -m test",
+                "git push origin main"
+            };
+            for (int i = 0; i < blocked.Length; i++)
+            {
+                CommandWhitelistResult r = WorkspaceCommandWhitelist.Classify(blocked[i]);
+                AssertEqual(WorkspaceCommandTier.None, r.Tier,
+                    "绕过/危险命令必须拒绝白名单 [" + blocked[i] + "]，实际=" + r.Tier);
+            }
+
+            // 2) 合法纯只读 git 命令应命中 ReadOnlyInfo
+            string[] readOnlyOk = new string[]
+            {
+                "git status",
+                "git status -sb",
+                "git diff --stat",
+                "git diff --cached",
+                "git log -n 5 --oneline",
+                "git branch --show-current",
+                "git branch -a",
+                "git rev-parse --short HEAD"
+            };
+            for (int i = 0; i < readOnlyOk.Length; i++)
+            {
+                CommandWhitelistResult r = WorkspaceCommandWhitelist.Classify(readOnlyOk[i]);
+                AssertEqual(WorkspaceCommandTier.ReadOnlyInfo, r.Tier,
+                    "合法只读 git 应命中 ReadOnlyInfo [" + readOnlyOk[i] + "]，原因=" + r.RejectReason);
+            }
+
+            // 3) 合法本地测试命令应命中 LocalTest
+            string[] testOk = new string[]
+            {
+                "py -3 -m unittest",
+                "py -3 -m unittest discover -s tests -p \"test_*.py\" -v",
+                "python -m unittest tests/test_worker_bus.py",
+                "dotnet test",
+                "dotnet test --no-build --nologo"
+            };
+            for (int i = 0; i < testOk.Length; i++)
+            {
+                CommandWhitelistResult r = WorkspaceCommandWhitelist.Classify(testOk[i]);
+                AssertEqual(WorkspaceCommandTier.LocalTest, r.Tier,
+                    "合法测试命令应命中 LocalTest [" + testOk[i] + "]，原因=" + r.RejectReason);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 21. WorkspaceRulesLoader: 缺失跳过 / 合并顺序 / 超限截断 / symlink拒读 / 切换刷新
+        // ------------------------------------------------------------------
+
+        private static void TestWorkspaceRulesLoaderAndCache()
+        {
+            string temp = NewTempDir();
+            try
+            {
+                string wsEmpty = Path.Combine(temp, "empty_ws");
+                Directory.CreateDirectory(wsEmpty);
+
+                // 1) 缺失文件静默跳过
+                WorkspaceRulesSnapshot emptySnap = WorkspaceRulesLoader.Load(wsEmpty);
+                AssertEqual(0, emptySnap.LoadedFiles.Count, "空目录应静默跳过");
+                AssertEqual("", emptySnap.BadgeLabel, "空目录 BadgeLabel 应为空");
+                AssertEqual("", emptySnap.BuildSystemPromptBlock(), "空目录不应生成规范块");
+
+                // 2) AGENTS.md 与 .loomc.md 共存按固定顺序合并并附带安全红线声明
+                string wsA = Path.Combine(temp, "ws_a");
+                Directory.CreateDirectory(wsA);
+                File.WriteAllText(Path.Combine(wsA, "AGENTS.md"), "RULE_FROM_AGENTS_MD", new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(wsA, ".loomc.md"), "RULE_FROM_LOOMC_MD", new UTF8Encoding(false));
+
+                WorkspaceRulesSnapshot snapA = WorkspaceRulesLoader.Load(wsA);
+                AssertEqual(2, snapA.LoadedFiles.Count, "应同时加载 AGENTS.md 与 .loomc.md");
+                AssertEqual("AGENTS.md", snapA.LoadedFiles[0], "AGENTS.md 应排在第一位");
+                AssertEqual(".loomc.md", snapA.LoadedFiles[1], ".loomc.md 应排在第二位");
+                int idxA = snapA.CombinedContent.IndexOf("RULE_FROM_AGENTS_MD", StringComparison.Ordinal);
+                int idxL = snapA.CombinedContent.IndexOf("RULE_FROM_LOOMC_MD", StringComparison.Ordinal);
+                AssertTrue(idxA >= 0 && idxL > idxA, "合并内容应保持 AGENTS.md 在前、.loomc.md 在后");
+                string block = snapA.BuildSystemPromptBlock();
+                AssertTrue(block.Contains("严禁覆盖") && block.Contains("RULE_FROM_AGENTS_MD"), "系统提示块应声明不得覆盖安全规则");
+
+                // 3) 超限截断与截断提示
+                WorkspaceRulesSnapshot truncSnap = WorkspaceRulesLoader.Load(wsA, 40, 512 * 1024);
+                AssertTrue(truncSnap.Truncated, "超出 maxTotalChars 时应标记 Truncated=true");
+                AssertTrue(truncSnap.CombinedContent.Contains("已截断"), "截断后应附带截断提示");
+
+                // 4) symlink / Junction 指向工作区外部目标拒读
+                string outsideDir = Path.Combine(temp, "outside_rules");
+                Directory.CreateDirectory(outsideDir);
+                string outsideSecret = Path.Combine(outsideDir, "AGENTS.md");
+                File.WriteAllText(outsideSecret, "OUTSIDE_SECRET_DO_NOT_READ", new UTF8Encoding(false));
+
+                string wsSym = Path.Combine(temp, "ws_sym");
+                Directory.CreateDirectory(wsSym);
+                string linkPath = Path.Combine(wsSym, "AGENTS.md");
+                ProcessStartInfo mks = new ProcessStartInfo("cmd.exe", "/c mklink \"" + linkPath + "\" \"" + outsideSecret + "\"");
+                mks.CreateNoWindow = true; mks.UseShellExecute = false;
+                using (Process p = Process.Start(mks)) { p.WaitForExit(3000); }
+                if (File.Exists(linkPath))
+                {
+                    WorkspaceRulesSnapshot symSnap = WorkspaceRulesLoader.Load(wsSym);
+                    AssertEqual(0, symSnap.LoadedFiles.Count, "指向工作区外的 symlink AGENTS.md 必须拒读");
+                    AssertTrue(!symSnap.CombinedContent.Contains("OUTSIDE_SECRET_DO_NOT_READ"), "不得泄露工作区外文件内容");
+                }
+
+                // 5) 切换工作区与解绑时及时清理旧缓存，避免跨项目串味
+                string wsB = Path.Combine(temp, "ws_b");
+                Directory.CreateDirectory(wsB);
+                File.WriteAllText(Path.Combine(wsB, ".loomc.md"), "ONLY_WS_B_RULE", new UTF8Encoding(false));
+
+                WorkspaceRulesCache cache = new WorkspaceRulesCache();
+                WorkspaceRulesSnapshot c1 = cache.GetOrReload(wsA);
+                AssertTrue(c1.CombinedContent.Contains("RULE_FROM_AGENTS_MD"), "首次应加载 wsA");
+                WorkspaceRulesSnapshot c2 = cache.GetOrReload(wsB);
+                AssertTrue(c2.CombinedContent.Contains("ONLY_WS_B_RULE") && !c2.CombinedContent.Contains("RULE_FROM_AGENTS_MD"),
+                    "切换至 wsB 后不得残留 wsA 旧规范");
+                WorkspaceRulesSnapshot c3 = cache.GetOrReload("");
+                AssertEqual(0, c3.LoadedFiles.Count, "解绑工作区后应清空规范缓存");
+            }
+            finally
+            {
+                DeleteTemp(temp);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 22. ContextCompactor: 真实/估算水位切换 / tool_call成对不拆断 / 失败无损回退 / 窗口上限边界
+        // ------------------------------------------------------------------
+
+        private static void TestContextWatermarkAndSafeCompact()
+        {
+            // 1) 估算模式 (~) 与真实 usage 模式切换 + 高水位预警阈值
+            List<CompactMessageItem> estMsgs = new List<CompactMessageItem>
+            {
+                new CompactMessageItem { Role = "user", Content = "帮我分析一下当前项目结构" },
+                new CompactMessageItem { Role = "assistant", Content = "好的，我先列出目录内容。" }
+            };
+            ContextWatermarkInfo wmEst = ContextCompactor.ComputeWatermark(estMsgs, 200, 0);
+            AssertTrue(wmEst.IsEstimated, "无真实 usage 时应标记 IsEstimated=true");
+            AssertEqual(ContextCompactor.DefaultContextWindow, wmEst.MaxTokens, "窗口上限 <=0 应回退默认 128k");
+            AssertTrue(wmEst.DisplayText.StartsWith("~"), "估算模式显示文本应带 ~ 前缀: " + wmEst.DisplayText);
+
+            // 真实 prompt_tokens 返回后切换为精确模式，并在 >=75% 时触发高水位 /compact 提示
+            estMsgs[1].LastPromptTokens = 96000;
+            estMsgs[1].LastCompletionTokens = 2000;
+            ContextWatermarkInfo wmReal = ContextCompactor.ComputeWatermark(estMsgs, 200, 128000);
+            AssertTrue(!wmReal.IsEstimated, "末条含真实 prompt_tokens 时应切换为非估算模式");
+            AssertEqual(98000, wmReal.UsedTokens, "真实用量应为 96000+2000");
+            AssertTrue(wmReal.IsHighWatermark, "98k/128k (>76%) 应触发高水位预警");
+            AssertTrue(!wmReal.DisplayText.StartsWith("~") && wmReal.DisplayText.Contains("/compact"),
+                "高水位精确显示应无 ~ 且带 /compact 提示: " + wmReal.DisplayText);
+
+            // 2) 严禁拆断成对的 tool_call 与 tool_result 消息
+            List<CompactMessageItem> toolMsgs = new List<CompactMessageItem>
+            {
+                new CompactMessageItem { Role = "system", Content = "sys" },
+                new CompactMessageItem { Role = "user", Content = "u1" },
+                new CompactMessageItem { Role = "assistant", Content = "a1" },
+                new CompactMessageItem { Role = "user", Content = "u2" },
+                new CompactMessageItem { Role = "assistant", Content = "", HasToolCalls = true },
+                new CompactMessageItem { Role = "tool", Content = "tool_res_1", ToolCallId = "tc1" },
+                new CompactMessageItem { Role = "tool", Content = "tool_res_2", ToolCallId = "tc2" },
+                new CompactMessageItem { Role = "assistant", Content = "final_a2" }
+            };
+            // keepRecentMessages=3 原始切点会落在 index 5 (tool_res_1)，必须向左退到 index 4 (assistant[HasToolCalls]) 之前！
+            CompactPlanResult plan = ContextCompactor.BuildSafeCompactPlan(toolMsgs, 3);
+            AssertTrue(plan.CanCompact, "应可安全压缩早期轮次: " + plan.Reason);
+            AssertEqual(1, plan.CompressStartIndex, "应保留开头 system 消息");
+            AssertEqual(4, plan.CompressEndIndex, "切点绝不能落在 tool_res_1/2 上，必须完整保留 assistant(HasToolCalls)+tool 组");
+            AssertTrue(toolMsgs[plan.CompressEndIndex].Role == "assistant" && toolMsgs[plan.CompressEndIndex].HasToolCalls,
+                "切点之后第一条应是完整的 assistant(HasToolCalls)");
+
+            // 3) 压缩失败（null 摘要）无损回退 + 成功压缩生成撤销备份
+            List<CompactMessageItem> backup;
+            List<CompactMessageItem> unchanged = ContextCompactor.ApplyCompactedSummary(toolMsgs, plan.CompressStartIndex, plan.CompressEndIndex, null, out backup);
+            AssertEqual(toolMsgs.Count, unchanged.Count, "摘要为 null 时必须无损回退原消息数");
+
+            CompactMessageItem summary = new CompactMessageItem { Role = "assistant", Content = "摘要内容" };
+            List<CompactMessageItem> compacted = ContextCompactor.ApplyCompactedSummary(toolMsgs, plan.CompressStartIndex, plan.CompressEndIndex, summary, out backup);
+            AssertEqual(toolMsgs.Count, backup.Count, "备份快照应完整保留原对话");
+            AssertEqual(toolMsgs.Count - (plan.CompressEndIndex - plan.CompressStartIndex) + 1, compacted.Count, "压缩后长度应精确缩减");
+            AssertEqual("摘要内容", compacted[1].Content, "摘要应插入在 CompressStartIndex 处");
+        }
+
+        // ------------------------------------------------------------------
+        // 23. P1-3 IncrementalPatchEngine: 多块顺序替换 / 未匹配与重复拒绝 / CRLF+BOM保留 / 守卫与向后兼容
+        // ------------------------------------------------------------------
+
+        private static void TestIncrementalPatchEngineAndGuards()
+        {
+            string temp = NewTempDir();
+            try
+            {
+                // 1) 多块顺序 SEARCH/REPLACE 解析与应用
+                string orig = "line1\nalpha = 1\nbeta = 2\nline4\ngamma = 3\n";
+                string patchOut =
+                    "```patch\n" +
+                    "<<<<<<< SEARCH\nalpha = 1\nbeta = 2\n=======\nalpha = 10\nbeta = 20\n>>>>>>> REPLACE\n" +
+                    "<<<<<<< SEARCH\nline4\ngamma = 3\n=======\nline4\ngamma = 30\ndelta = 40\n>>>>>>> REPLACE\n" +
+                    "```";
+                PatchParseResult parsed = IncrementalPatchEngine.ParsePatches(patchOut, "demo.py");
+                AssertTrue(parsed.Ok && parsed.Hunks.Count == 2, "应解析出 2 个 SEARCH/REPLACE 块: " + parsed.Error);
+                PatchApplyResult applied = IncrementalPatchEngine.ApplyHunks(orig, parsed.Hunks);
+                AssertTrue(applied.Ok, "多块顺序替换应成功: " + applied.Error);
+                AssertEqual(2, applied.HunksApplied, "应应用 2 个 hunk");
+                AssertTrue(applied.PatchedText.Contains("alpha = 10\nbeta = 20") && applied.PatchedText.Contains("delta = 40"),
+                    "替换后文本应包含两处新内容");
+
+                // 2) JSON 补丁解析 + file_path 不一致拒绝
+                string jsonPatch = "{\"edits\":[{\"file_path\":\"demo.py\",\"search\":\"alpha = 1\",\"replace\":\"alpha = 99\"}]}";
+                PatchParseResult jOk = IncrementalPatchEngine.ParsePatches(jsonPatch, Path.Combine(temp, "demo.py"));
+                AssertTrue(jOk.Ok && jOk.Hunks.Count == 1, "JSON edits 应解析成功");
+                PatchParseResult jBad = IncrementalPatchEngine.ParsePatches(jsonPatch, Path.Combine(temp, "other.py"));
+                AssertTrue(!jBad.Ok, "JSON file_path 与目标不一致时应拒绝");
+
+                // 3) 未匹配失败（全有或全无，不改盘）+ 未闭合截断识别
+                string badPatch = "<<<<<<< SEARCH\nalpha = 1\n=======\nalpha = 2\n>>>>>>> REPLACE\n" +
+                                  "<<<<<<< SEARCH\nnot_in_file_xyz\n=======\nreplaced\n>>>>>>> REPLACE";
+                PatchParseResult badParsed = IncrementalPatchEngine.ParsePatches(badPatch, "demo.py");
+                AssertTrue(badParsed.Ok && badParsed.Hunks.Count == 2, "两块语法应合法");
+                PatchApplyResult badApplied = IncrementalPatchEngine.ApplyHunks(orig, badParsed.Hunks);
+                AssertTrue(!badApplied.Ok && badApplied.Error.Contains("#2"), "第 2 块未匹配应整体失败并指出块号");
+
+                PatchParseResult truncParsed = IncrementalPatchEngine.ParsePatches("<<<<<<< SEARCH\nalpha = 1\n=======\nalpha = 2", "demo.py");
+                AssertTrue(!truncParsed.Ok && truncParsed.Truncated, "未闭合 REPLACE 标记应标记 Truncated=true");
+
+                // 4) 重复匹配拒绝（附带 1-based 行号）
+                string dupText = "head\nfoo = 1\nmid\nfoo = 1\ntail\n";
+                PatchParseResult dupParsed = IncrementalPatchEngine.ParsePatches("<<<<<<< SEARCH\nfoo = 1\n=======\nfoo = 2\n>>>>>>> REPLACE", "dup.py");
+                PatchApplyResult dupApplied = IncrementalPatchEngine.ApplyHunks(dupText, dupParsed.Hunks);
+                AssertTrue(!dupApplied.Ok && dupApplied.Error.Contains("2") && dupApplied.Error.Contains("4"),
+                    "重复匹配应拒绝并报告行号 2 与 4: " + dupApplied.Error);
+
+                // 5) CRLF + UTF-8 BOM 精确保留（不得双 BOM），以及 LF 无 BOM 保留
+                string bomPath = Path.Combine(temp, "bom_crlf.txt");
+                byte[] bomBytes = new UTF8Encoding(true).GetPreamble();
+                byte[] bodyBytes = new UTF8Encoding(false).GetBytes("first = 1\r\nsecond = 2\r\n");
+                byte[] combined = new byte[bomBytes.Length + bodyBytes.Length];
+                Buffer.BlockCopy(bomBytes, 0, combined, 0, bomBytes.Length);
+                Buffer.BlockCopy(bodyBytes, 0, combined, bomBytes.Length, bodyBytes.Length);
+                File.WriteAllBytes(bomPath, combined);
+
+                FileEncodingInfo encInfo;
+                string readText = IncrementalPatchEngine.ReadFilePreservingEncoding(bomPath, out encInfo);
+                AssertTrue(encInfo.HasBom && encInfo.LineEnding == "\r\n", "应识别 UTF-8 BOM 与 CRLF");
+                AssertTrue(readText.Length > 0 && readText[0] != '\uFEFF', "解码文本不应残留前导 U+FEFF");
+                PatchParseResult pBom = IncrementalPatchEngine.ParsePatches("<<<<<<< SEARCH\nsecond = 2\n=======\nsecond = 22\n>>>>>>> REPLACE", bomPath);
+                PatchApplyResult aBom = IncrementalPatchEngine.ApplyHunks(readText, pBom.Hunks);
+                AssertTrue(aBom.Ok, "BOM 文件补丁应成功");
+                IncrementalPatchEngine.WriteFilePreservingEncodingAtomic(bomPath, aBom.PatchedText, encInfo);
+
+                byte[] afterBytes = File.ReadAllBytes(bomPath);
+                AssertTrue(afterBytes.Length >= 6 && afterBytes[0] == 0xEF && afterBytes[1] == 0xBB && afterBytes[2] == 0xBF,
+                    "写回后应保留单份 UTF-8 BOM");
+                AssertTrue(!(afterBytes[3] == 0xEF && afterBytes[4] == 0xBB && afterBytes[5] == 0xBF),
+                    "严禁写入双份 BOM");
+                string afterDecoded = new UTF8Encoding(false).GetString(afterBytes, 3, afterBytes.Length - 3);
+                AssertEqual("first = 1\r\nsecond = 22\r\n", afterDecoded, "应保留 CRLF 换行并精准替换");
+
+                // 6) WorkspacePathGuard 越界与 .git 拒写 + MCP 工具 schema 与互斥/不存在校验
+                string wsDir = Path.Combine(temp, "ws");
+                Directory.CreateDirectory(Path.Combine(wsDir, ".git"));
+                string gitCfg = Path.Combine(wsDir, ".git", "config");
+                File.WriteAllText(gitCfg, "[core]\n", new UTF8Encoding(false));
+                PathGuardResult gitDeny = WorkspacePathGuard.ValidatePath(wsDir, gitCfg, true);
+                AssertTrue(!gitDeny.Allowed, "edit_file 写入 .git 必须被 WorkspacePathGuard 拦截");
+
+                McpJsonRpcRouter srv = new McpJsonRpcRouter();
+                MethodInfo dispatchMi = typeof(McpJsonRpcRouter).GetMethod("ToolDispatchLocalWorker", BindingFlags.Instance | BindingFlags.NonPublic);
+                AssertTrue(dispatchMi != null, "McpJsonRpcRouter.ToolDispatchLocalWorker 应存在");
+                Dictionary<string, object> bothArgs = new Dictionary<string, object>();
+                bothArgs["task"] = "t";
+                bothArgs["auto_start"] = false;
+                bothArgs["write_to_file"] = Path.Combine(wsDir, "a.txt");
+                bothArgs["edit_file"] = Path.Combine(wsDir, "b.txt");
+                string bothJson = (string)dispatchMi.Invoke(srv, new object[] { bothArgs });
+                AssertTrue(bothJson.Contains("mutually exclusive"), "同时传 edit_file 与 write_to_file 应报错: " + bothJson);
+
+                Dictionary<string, object> missingArgs = new Dictionary<string, object>();
+                missingArgs["task"] = "t";
+                missingArgs["auto_start"] = false;
+                missingArgs["edit_file"] = Path.Combine(wsDir, "does_not_exist.txt");
+                string missingJson = (string)dispatchMi.Invoke(srv, new object[] { missingArgs });
+                AssertTrue(missingJson.Contains("does not exist"), "edit_file 目标不存在时应提示改用 write_to_file: " + missingJson);
             }
             finally
             {

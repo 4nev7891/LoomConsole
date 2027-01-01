@@ -33,6 +33,9 @@ namespace LoomC
         public string WorkspaceRoot;
         public bool StrictWorkspaceNoShell;
         public string Theme;
+        public string SearxngUrl;
+        public int JobRetentionDays;
+        public bool JobRetentionSlimOnly;
 
         public ConsolePrefs()
         {
@@ -54,6 +57,9 @@ namespace LoomC
             WorkspaceRoot = "";
             StrictWorkspaceNoShell = false;
             Theme = "dark";
+            SearxngUrl = "";
+            JobRetentionDays = 30;
+            JobRetentionSlimOnly = false;
         }
 
         private static JavaScriptSerializer MakeJson()
@@ -132,6 +138,20 @@ namespace LoomC
                     string th = d["theme"].ToString().Trim().ToLowerInvariant();
                     if (th == "dark" || th == "light") p.Theme = th;
                 }
+                if (d.ContainsKey("searxng_url") && d["searxng_url"] != null)
+                {
+                    p.SearxngUrl = d["searxng_url"].ToString().Trim();
+                }
+                if (d.ContainsKey("job_retention_days") && d["job_retention_days"] != null)
+                {
+                    try
+                    {
+                        int rd = Convert.ToInt32(d["job_retention_days"]);
+                        if (rd == 0 || (rd >= 1 && rd <= 3650)) p.JobRetentionDays = rd;
+                    }
+                    catch { }
+                }
+                p.JobRetentionSlimOnly = GetBool(d, "job_retention_slim_only", false);
 
                 if (d.ContainsKey("reasoning_effort_index") && d["reasoning_effort_index"] != null)
                 {
@@ -182,6 +202,9 @@ namespace LoomC
                 d["workspace_root"] = p.WorkspaceRoot ?? "";
                 d["strict_workspace_no_shell"] = p.StrictWorkspaceNoShell;
                 d["theme"] = (p.Theme == "light") ? "light" : "dark";
+                d["searxng_url"] = (p.SearxngUrl ?? "").Trim();
+                d["job_retention_days"] = (p.JobRetentionDays >= 0 && p.JobRetentionDays <= 3650) ? p.JobRetentionDays : 30;
+                d["job_retention_slim_only"] = p.JobRetentionSlimOnly;
                 if (!d.ContainsKey("custom_agents")) d["custom_agents"] = new object[0];
                 AppPaths.AtomicWriteText(prefsPath, js.Serialize(d));
             }
@@ -226,70 +249,7 @@ namespace LoomC
 
         public static TokenSavingsSummary Compute(List<JobSummary> jobs)
         {
-            TokenSavingsSummary s = new TokenSavingsSummary();
-            DateTime today = DateTime.Today;
-            DateTime minDay = today.AddDays(-20);
-            Dictionary<string, DailySavingsPoint> byKey = new Dictionary<string, DailySavingsPoint>(21);
-            for (int i = 0; i < 21; i++)
-            {
-                DateTime d = minDay.AddDays(i);
-                string key = d.ToString("yyyy-MM-dd");
-                bool isToday = (i == 20);
-                DailySavingsPoint pt = new DailySavingsPoint
-                {
-                    Date = d,
-                    DateKey = key,
-                    ShortDate = isToday ? "今天" : d.ToString("MM/dd"),
-                    IsToday = isToday
-                };
-                s.Daily21.Add(pt);
-                byKey[key] = pt;
-            }
-
-            if (jobs != null)
-            {
-                string todayKey = today.ToString("yyyy-MM-dd");
-                foreach (JobSummary j in jobs)
-                {
-                    if (j == null) continue;
-                    s.TotalJobs++;
-                    long inTok = Math.Max(0, j.PromptTokens);
-                    long outTok = Math.Max(0, j.CompletionTokens);
-                    long cacheTok = Math.Max(0, j.CachedTokens);
-                    s.SavedOutputTokens += outTok;
-                    s.SavedInputTokens += inTok;
-                    s.CachedKvTokens += cacheTok;
-
-                    DateTime jDay = DateTime.MinValue;
-                    if (j.LocalTime != DateTime.MinValue) jDay = j.LocalTime.Date;
-                    else if (!string.IsNullOrEmpty(j.StartedAt) && j.StartedAt.Length >= 10)
-                    {
-                        DateTime parsed;
-                        if (DateTime.TryParseExact(j.StartedAt.Substring(0, 10), "yyyy-MM-dd",
-                            System.Globalization.CultureInfo.InvariantCulture,
-                            System.Globalization.DateTimeStyles.None, out parsed))
-                            jDay = parsed.Date;
-                    }
-
-                    string jKey = (jDay != DateTime.MinValue) ? jDay.ToString("yyyy-MM-dd") : "";
-                    if (jKey == todayKey) s.TodayJobs++;
-
-                    DailySavingsPoint bucket;
-                    if (jKey.Length > 0 && byKey.TryGetValue(jKey, out bucket))
-                    {
-                        bucket.InputTokens += inTok;
-                        bucket.OutputTokens += outTok;
-                        bucket.JobCount++;
-                    }
-                }
-            }
-
-            long sum21 = 0;
-            for (int i = 0; i < s.Daily21.Count; i++) sum21 += s.Daily21[i].TotalTokens;
-            s.Total21DaysTokens = sum21;
-            s.TodayTokens = s.Daily21.Count > 0 ? s.Daily21[s.Daily21.Count - 1].TotalTokens : 0;
-            s.EstUsdSaved = (s.SavedInputTokens * 3.0 / 1000000.0) + (s.SavedOutputTokens * 15.0 / 1000000.0);
-            return s;
+            return JobLifecycleManager.ComputeMergedSavings(JobLifecycleManager.GetDefaultLedgerPath(), jobs);
         }
 
         public List<UsageRow> ToPopoverRows()

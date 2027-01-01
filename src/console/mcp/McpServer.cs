@@ -509,7 +509,7 @@ namespace LoomC
               .Append("` (").Append(McpJson.GetString(pol, "label", "")).Append("). ")
               .Append(McpJson.GetString(pol, "summary", "")).Append("\n");
             sb.Append("When the user says '调用 LoomC' / 'use LoomC' / 'loomc' / 'local AI', ALWAYS use these `loomc` MCP tools instead of writing custom scripts (call `loomc_guide` anytime for the full division-of-labor wizard).\n");
-            sb.Append("1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` (prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns; pass `max_tokens: 8192` or `reasoning_effort: \"none\"` for larger files).\n");
+            sb.Append("1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` (prefer `edit_file` for targeted search/replace edits on existing large files >=200 lines, or `write_to_file` for new files/full rewrites; pair with `verify_cmd` + `auto_retry: 1` so only a compact receipt returns).\n");
             sb.Append("2. Contract rule: ALWAYS pass dependent project files via `context_files` (cached locally at 0 cloud tokens) or paste exact signatures — never let the local model guess project APIs.\n");
             sb.Append("3. Anti-overhead thresholds: apply tiny edits (<30 lines) directly on cloud; use `dispatch_local_worker` for new files, standalone modules/tests, or >50-line blocks. Use `local_digest` for large files (>300 lines) or long logs; read tiny files (<200 lines) directly.\n");
             sb.Append("4. Parallel fan-out: dispatch independent files/tests/digests in parallel in the same turn to saturate local concurrency.\n");
@@ -582,13 +582,14 @@ namespace LoomC
             dispProps["backend"] = Prop("string", null);
             dispProps["auto_start"] = PropWith("boolean", null, true, null);
             dispProps["open_console"] = PropWith("boolean", null, true, null);
-            dispProps["write_to_file"] = Prop("string", null);
+            dispProps["write_to_file"] = Prop("string", "Target path for full-file write (new file or full rewrite; mutually exclusive with edit_file)");
+            dispProps["edit_file"] = Prop("string", "Target existing file path for incremental SEARCH/REPLACE patch mode (preferred for large files >=200 lines; mutually exclusive with write_to_file)");
             dispProps["verify_cmd"] = Prop("string", null);
             dispProps["verify_cwd"] = Prop("string", null);
             dispProps["auto_retry"] = PropWith("integer", null, 0, null);
             dispProps["return_content"] = Prop("boolean", null);
             tools.Add(MakeTool("dispatch_local_worker",
-                "Dispatch bounded code/test/doc work to LoomC (loomc) local AI (saves cloud output tokens) and automatically open the live LoomC console timeline. Prefer write_to_file+verify_cmd+auto_retry:1 to return only a compact receipt.",
+                "Dispatch bounded code/test/doc work to LoomC (loomc) local AI (saves cloud output tokens) and automatically open the live LoomC console timeline. Prefer edit_file for targeted patches on existing large files or write_to_file for new files, paired with verify_cmd+auto_retry:1 to return only a compact receipt.",
                 dispProps, new string[] { "task" }));
 
             // local_digest
@@ -840,7 +841,8 @@ namespace LoomC
             thresholds["local_digest_min"] = "Files > 300 lines (> 12 KB) or long logs (read tiny files < 200 lines directly)";
 
             Dictionary<string, object> recipes = new Dictionary<string, object>();
-            recipes["write_code_or_tests"] = "dispatch_local_worker(task=..., write_to_file=..., verify_cmd=..., auto_retry=1, max_tokens=8192, open_console=True, caller=..., project=..., title=...)";
+            recipes["write_code_or_tests"] = "dispatch_local_worker(task=..., write_to_file=..., verify_cmd=..., auto_retry=1, open_console=True, caller=..., project=..., title=...)";
+            recipes["patch_large_file"] = "dispatch_local_worker(task=..., edit_file=..., verify_cmd=..., auto_retry=1, open_console=True, caller=..., project=..., title=...)";
             recipes["digest_large_file"] = "local_digest(files=[...], question=..., open_console=True, caller=..., project=..., title=...)";
             recipes["record_review"] = "record_worker_verify(job_id=..., result='pass'|'retry'|'fail', note=...)";
 
@@ -862,7 +864,7 @@ namespace LoomC
             {
                 "ALWAYS pass dependent project files via context_files (local KV cached, 0 cloud tokens) or exact API signatures to prevent hallucinated symbols.",
                 "Fan out independent files, tests, or file digests in parallel in the same turn.",
-                "Pair write_to_file + verify_cmd + auto_retry=1 for zero-roundtrip self-fixing.",
+                "Pair edit_file (for large existing files) or write_to_file (for new files) + verify_cmd + auto_retry=1 for zero-roundtrip self-fixing.",
             });
             outDict["quick_recipes"] = recipes;
             outDict["backend"] = backend;
@@ -895,6 +897,16 @@ namespace LoomC
             }
 
             string writeToFile = McpJson.GetString(args, "write_to_file", "").Trim();
+            string editFile = McpJson.GetString(args, "edit_file", "").Trim();
+            if (writeToFile.Length > 0 && editFile.Length > 0)
+            {
+                Dictionary<string, object> err = new Dictionary<string, object>();
+                err["ok"] = false;
+                err["error"] = "edit_file and write_to_file are mutually exclusive";
+                return McpJson.Serialize(err);
+            }
+            bool isPatchMode = editFile.Length > 0;
+            string targetFileArg = isPatchMode ? editFile : writeToFile;
             string verifyCmd = McpJson.GetString(args, "verify_cmd", "").Trim();
             string verifyCwd = McpJson.GetString(args, "verify_cwd", "").Trim();
 
@@ -904,13 +916,20 @@ namespace LoomC
             string enforcedRoot = (permMode != "full" && cfgWs.Length > 0 && Directory.Exists(cfgWs)) ? cfgWs : null;
 
             // Fail-fast 安全边界预检
-            if (writeToFile.Length > 0)
+            if (targetFileArg.Length > 0)
             {
                 string preWs;
-                try { preWs = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, writeToFile, enforcedRoot); }
+                try { preWs = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, targetFileArg, enforcedRoot); }
                 catch (Exception ex) { return PathGuardResult.Deny(ex.Message).ToAccessDeniedJson(); }
-                PathGuardResult preGuard = WorkspacePathGuard.ValidatePath(preWs, writeToFile, true);
+                PathGuardResult preGuard = WorkspacePathGuard.ValidatePath(preWs, targetFileArg, true);
                 if (!preGuard.Allowed) { return preGuard.ToAccessDeniedJson(); }
+                if (isPatchMode && !File.Exists(preGuard.ResolvedPath))
+                {
+                    Dictionary<string, object> err = new Dictionary<string, object>();
+                    err["ok"] = false;
+                    err["error"] = "edit_file target does not exist; use write_to_file for new files";
+                    return McpJson.Serialize(err);
+                }
             }
             if (verifyCmd.Length > 0)
             {
@@ -930,6 +949,27 @@ namespace LoomC
             }
 
             List<string> contextFiles = ToStringList(GetVal(args, "context_files"));
+            if (isPatchMode)
+            {
+                string editFull = Path.GetFullPath(editFile);
+                bool alreadyInCtx = false;
+                for (int ci = 0; ci < contextFiles.Count; ci++)
+                {
+                    try
+                    {
+                        if (string.Equals(Path.GetFullPath(contextFiles[ci]), editFull, StringComparison.OrdinalIgnoreCase))
+                        {
+                            alreadyInCtx = true;
+                            break;
+                        }
+                    }
+                    catch { }
+                }
+                if (!alreadyInCtx)
+                {
+                    contextFiles.Insert(0, editFile);
+                }
+            }
             if (enforcedRoot != null)
             {
                 for (int ci = 0; ci < contextFiles.Count; ci++)
@@ -945,7 +985,7 @@ namespace LoomC
             bool returnContent;
             if (GetVal(args, "return_content") == null)
             {
-                returnContent = writeToFile.Length == 0;
+                returnContent = targetFileArg.Length == 0;
             }
             else
             {
@@ -971,19 +1011,26 @@ namespace LoomC
             if (project.Length == 0)
             {
                 List<string> hints = new List<string>(contextFiles);
-                if (writeToFile.Length > 0) { hints.Add(writeToFile); }
+                if (targetFileArg.Length > 0) { hints.Add(targetFileArg); }
                 if (verifyCwd.Length > 0) { hints.Add(verifyCwd); }
                 project = McpPaths.InferProjectName("", hints);
             }
 
             int retriesUsed = 0;
-            string currentTask = task;
+            string baseTask = isPatchMode
+                ? (task + "\n\n" + IncrementalPatchEngine.BuildPatchPromptHint(editFile))
+                : task;
+            string currentTask = baseTask;
             string jobId = "";
             string content = "";
             string verifyTail = "";
             bool? passed = null;
             string writtenFile = "";
             int linesWritten = 0;
+            int hunksApplied = 0;
+            int linesAdded = 0;
+            int linesRemoved = 0;
+            string checkpointId = "";
             string writeError = "";
             McpWorkerResult wr = null;
 
@@ -993,6 +1040,10 @@ namespace LoomC
                 verifyTail = "";
                 writtenFile = "";
                 linesWritten = 0;
+                hunksApplied = 0;
+                linesAdded = 0;
+                linesRemoved = 0;
+                checkpointId = "";
                 writeError = "";
 
                 wr = McpBackendClient.RunCompletion(cfg, currentTask, contextFiles, caller, project, title,
@@ -1020,79 +1071,177 @@ namespace LoomC
                     return McpJson.Serialize(err);
                 }
 
-                CodeFenceResult fence = McpCodeFence.Extract(content);
-                bool truncated = fence.UnclosedFence;
                 string finishReason = "";
                 if (wr.Metrics != null)
                 {
                     finishReason = McpJson.GetString(wr.Metrics, "finish_reason", "");
                 }
-                if (finishReason.Trim().ToLowerInvariant() == "length")
-                {
-                    truncated = true;
-                }
+                bool hitLengthCap = finishReason.Trim().ToLowerInvariant() == "length";
 
-                if (writeToFile.Length > 0 && truncated)
+                if (isPatchMode)
                 {
-                    passed = false;
-                    verifyTail = "Output truncated before closing code fence; disabling reasoning on retry";
-                    writeError = verifyTail;
-                    if (attempt < autoRetry)
+                    if (workerStatus == "BLOCKED" || workerStatus == "NEED_INPUT" || workerStatus == "ERROR")
                     {
-                        retriesUsed++;
-                        RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed + ": truncated output");
-                        reasoning = "none";
-                        currentTask = task + "\n\n--- OUTPUT TRUNCATED ---\n" + verifyTail;
-                        continue;
+                        writeError = "Worker status is " + workerStatus + "; refused to patch target file";
+                        verifyTail = writeError;
+                        break;
                     }
-                    break;
-                }
 
-                if (writeToFile.Length > 0 && !fence.HasFencedBlock)
-                {
-                    passed = false;
-                    writeError = "No fenced code block found in worker output; refused to overwrite target file";
-                    verifyTail = writeError;
-                    if (attempt < autoRetry)
+                    PatchParseResult parsed = IncrementalPatchEngine.ParsePatches(content, editFile);
+                    if (hitLengthCap || parsed.Truncated)
                     {
-                        retriesUsed++;
-                        RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed + ": missing code fence");
-                        currentTask = task + "\n\n--- FORMAT ERROR ---\nWrap the complete deliverable in a fenced code block.";
-                        continue;
-                    }
-                    break;
-                }
-
-                bool safeToWrite = writeToFile.Length > 0 && fence.HasFencedBlock && !truncated &&
-                    workerStatus != "BLOCKED" && workerStatus != "NEED_INPUT" && workerStatus != "ERROR";
-                if (safeToWrite)
-                {
-                    if (fence.Code.Trim().Length > 0)
-                    {
-                        string jobWs = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, writeToFile, enforcedRoot);
-                        PathGuardResult guardRes = WorkspacePathGuard.ValidatePath(jobWs, writeToFile, true);
-                        if (!guardRes.Allowed)
+                        passed = false;
+                        writeError = "Patch output truncated before closing markers; refused to modify target file";
+                        verifyTail = writeError;
+                        if (attempt < autoRetry)
                         {
-                            Dictionary<string, object> denied = new Dictionary<string, object>();
-                            denied["ok"] = false;
-                            denied["code"] = "ACCESS_DENIED";
-                            denied["job_id"] = jobId;
-                            denied["error"] = guardRes.Reason;
-                            return McpJson.Serialize(denied);
+                            retriesUsed++;
+                            RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed + ": truncated patch");
+                            reasoning = "none";
+                            currentTask = baseTask + "\n\n--- OUTPUT TRUNCATED ---\n" + verifyTail;
+                            continue;
                         }
-                        string target = guardRes.ResolvedPath;
-                        string parent = Path.GetDirectoryName(target);
-                        if (!string.IsNullOrEmpty(parent))
-                        {
-                            Directory.CreateDirectory(parent);
-                        }
-                        McpPaths.AtomicWriteText(target, fence.Code);
-                        writtenFile = target;
-                        linesWritten = fence.Code.Split('\n').Length;
+                        break;
                     }
-                    else
+                    if (!parsed.Ok)
                     {
-                        writeError = "Extracted code block is empty";
+                        passed = false;
+                        writeError = string.IsNullOrEmpty(parsed.Error) ? "No valid SEARCH/REPLACE patch blocks found" : parsed.Error;
+                        verifyTail = writeError;
+                        if (attempt < autoRetry)
+                        {
+                            retriesUsed++;
+                            RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed + ": patch parse error");
+                            currentTask = baseTask + "\n\n--- PATCH FORMAT ERROR ---\n" + writeError;
+                            continue;
+                        }
+                        break;
+                    }
+
+                    string jobWs = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, editFile, enforcedRoot);
+                    PathGuardResult guardRes = WorkspacePathGuard.ValidatePath(jobWs, editFile, true);
+                    if (!guardRes.Allowed)
+                    {
+                        Dictionary<string, object> denied = new Dictionary<string, object>();
+                        denied["ok"] = false;
+                        denied["code"] = "ACCESS_DENIED";
+                        denied["job_id"] = jobId;
+                        denied["error"] = guardRes.Reason;
+                        return McpJson.Serialize(denied);
+                    }
+                    string target = guardRes.ResolvedPath;
+                    FileEncodingInfo encInfo;
+                    string origText = IncrementalPatchEngine.ReadFilePreservingEncoding(target, out encInfo);
+                    PatchApplyResult applied = IncrementalPatchEngine.ApplyHunks(origText, parsed.Hunks);
+                    if (!applied.Ok)
+                    {
+                        passed = false;
+                        writeError = applied.Error ?? "Failed to apply incremental patch";
+                        verifyTail = writeError;
+                        if (attempt < autoRetry)
+                        {
+                            retriesUsed++;
+                            RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed + ": patch apply mismatch");
+                            currentTask = baseTask + "\n\n--- PATCH APPLY FAILED ---\n" + writeError + "\nFix the SEARCH block to match the exact existing lines uniquely.";
+                            continue;
+                        }
+                        break;
+                    }
+
+                    FileCheckpointRecord cpRec = null;
+                    string cpRoot = FileCheckpointStore.DefaultCheckpointRoot();
+                    try
+                    {
+                        string cpSess = "mcp-" + (convId.Length > 0 ? convId : "default");
+                        cpRec = FileCheckpointStore.CaptureBeforeWrite(cpRoot, cpSess, jobId, target, permMode, jobWs);
+                    }
+                    catch { cpRec = null; }
+
+                    IncrementalPatchEngine.WriteFilePreservingEncodingAtomic(target, applied.PatchedText, encInfo);
+
+                    if (cpRec != null)
+                    {
+                        try
+                        {
+                            FileCheckpointStore.CompleteAfterWrite(cpRec, cpRoot, 50, 100L * 1024L * 1024L, 14);
+                            checkpointId = cpRec.CheckpointId ?? "";
+                        }
+                        catch { }
+                    }
+
+                    writtenFile = target;
+                    hunksApplied = applied.HunksApplied;
+                    linesAdded = applied.LinesAdded;
+                    linesRemoved = applied.LinesRemoved;
+                    linesWritten = applied.LinesAdded;
+                }
+                else
+                {
+                    CodeFenceResult fence = McpCodeFence.Extract(content);
+                    bool truncated = fence.UnclosedFence || hitLengthCap;
+
+                    if (writeToFile.Length > 0 && truncated)
+                    {
+                        passed = false;
+                        verifyTail = "Output truncated before closing code fence; disabling reasoning on retry";
+                        writeError = verifyTail;
+                        if (attempt < autoRetry)
+                        {
+                            retriesUsed++;
+                            RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed + ": truncated output");
+                            reasoning = "none";
+                            currentTask = baseTask + "\n\n--- OUTPUT TRUNCATED ---\n" + verifyTail;
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (writeToFile.Length > 0 && !fence.HasFencedBlock)
+                    {
+                        passed = false;
+                        writeError = "No fenced code block found in worker output; refused to overwrite target file";
+                        verifyTail = writeError;
+                        if (attempt < autoRetry)
+                        {
+                            retriesUsed++;
+                            RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed + ": missing code fence");
+                            currentTask = baseTask + "\n\n--- FORMAT ERROR ---\nWrap the complete deliverable in a fenced code block.";
+                            continue;
+                        }
+                        break;
+                    }
+
+                    bool safeToWrite = writeToFile.Length > 0 && fence.HasFencedBlock && !truncated &&
+                        workerStatus != "BLOCKED" && workerStatus != "NEED_INPUT" && workerStatus != "ERROR";
+                    if (safeToWrite)
+                    {
+                        if (fence.Code.Trim().Length > 0)
+                        {
+                            string jobWs = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, writeToFile, enforcedRoot);
+                            PathGuardResult guardRes = WorkspacePathGuard.ValidatePath(jobWs, writeToFile, true);
+                            if (!guardRes.Allowed)
+                            {
+                                Dictionary<string, object> denied = new Dictionary<string, object>();
+                                denied["ok"] = false;
+                                denied["code"] = "ACCESS_DENIED";
+                                denied["job_id"] = jobId;
+                                denied["error"] = guardRes.Reason;
+                                return McpJson.Serialize(denied);
+                            }
+                            string target = guardRes.ResolvedPath;
+                            string parent = Path.GetDirectoryName(target);
+                            if (!string.IsNullOrEmpty(parent))
+                            {
+                                Directory.CreateDirectory(parent);
+                            }
+                            McpPaths.AtomicWriteText(target, fence.Code);
+                            writtenFile = target;
+                            linesWritten = fence.Code.Split('\n').Length;
+                        }
+                        else
+                        {
+                            writeError = "Extracted code block is empty";
+                        }
                     }
                 }
 
@@ -1137,7 +1286,7 @@ namespace LoomC
                     {
                         retriesUsed++;
                         RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed);
-                        currentTask = task + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verifyTail;
+                        currentTask = baseTask + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verifyTail;
                         continue;
                     }
                     break;
@@ -1163,18 +1312,27 @@ namespace LoomC
                 if (wr.Receipt.TryGetValue("summary", out rs) && rs != null) receiptSummary = rs.Trim();
             }
             bool okFlag = wr != null && wr.ReturnCode == 0 &&
-                (writeToFile.Length == 0 || (writtenFile.Length > 0 && writeError.Length == 0)) &&
+                (targetFileArg.Length == 0 || (writtenFile.Length > 0 && writeError.Length == 0)) &&
                 !(passed == false);
             string statusBadge = wr != null && !string.IsNullOrEmpty(wr.Status) ? wr.Status : (wr != null && wr.ReturnCode == 0 ? "DONE" : "ERROR");
+            string editModeName = isPatchMode ? "patch" : (writeToFile.Length > 0 ? "write" : "none");
 
             Dictionary<string, object> outDict = new Dictionary<string, object>();
             outDict["ok"] = okFlag;
             outDict["job_id"] = jobId;
             outDict["status"] = statusBadge;
-            if (!returnContent && writeToFile.Length > 0)
+            outDict["edit_mode"] = editModeName;
+            if (!returnContent && targetFileArg.Length > 0)
             {
                 outDict["written_file"] = writtenFile;
                 outDict["lines_written"] = linesWritten;
+                if (isPatchMode)
+                {
+                    outDict["hunks_applied"] = hunksApplied;
+                    outDict["lines_added"] = linesAdded;
+                    outDict["lines_removed"] = linesRemoved;
+                    if (checkpointId.Length > 0) { outDict["checkpoint_id"] = checkpointId; }
+                }
                 outDict["verify_passed"] = passed;
                 outDict["verify_tail"] = verifyTail;
                 string finalError = writeError;
@@ -1194,6 +1352,13 @@ namespace LoomC
                 outDict["content"] = content;
                 outDict["metrics"] = wr != null ? wr.Metrics : new Dictionary<string, object>();
                 outDict["written_file"] = writtenFile;
+                if (isPatchMode)
+                {
+                    outDict["hunks_applied"] = hunksApplied;
+                    outDict["lines_added"] = linesAdded;
+                    outDict["lines_removed"] = linesRemoved;
+                    if (checkpointId.Length > 0) { outDict["checkpoint_id"] = checkpointId; }
+                }
                 outDict["verify_passed"] = passed;
                 string finalError = writeError;
                 if (finalError.Length == 0 && passed == false)

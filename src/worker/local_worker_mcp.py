@@ -36,6 +36,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import backend_discovery as bd
+import patch_engine as pe
 import worker_bus as wb
 import workspace_guard as wg
 
@@ -143,7 +144,7 @@ def build_mcp_instructions(level: Optional[str] = None) -> str:
         f"Current user-configured participation level: `{lvl}` ({pol['label']}). {pol['summary']}\n"
         "When the user says '调用 LoomC' / 'use LoomC' / 'loomc' / 'local AI', ALWAYS use these `loomc` MCP tools instead of writing custom scripts (call `loomc_guide` anytime for the full division-of-labor wizard).\n"
         "1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` "
-        "(prefer `write_to_file` + `verify_cmd` + `auto_retry: 1` so only a compact receipt returns; pass `max_tokens: 8192` or `reasoning_effort: \"none\"` for larger files).\n"
+        "(prefer `edit_file` for targeted search/replace edits on existing large files >=200 lines, or `write_to_file` for new files/full rewrites; pair with `verify_cmd` + `auto_retry: 1` so only a compact receipt returns).\n"
         "2. Contract rule: ALWAYS pass dependent project files via `context_files` (cached locally at 0 cloud tokens) or paste exact signatures — never let the local model guess project APIs.\n"
         "3. Anti-overhead thresholds: apply tiny edits (<30 lines) directly on cloud; use `dispatch_local_worker` for new files, standalone modules/tests, or >50-line blocks. Use `local_digest` for large files (>300 lines) or long logs; read tiny files (<200 lines) directly.\n"
         "4. Parallel fan-out: dispatch independent files/tests/digests in parallel in the same turn to saturate local concurrency.\n"
@@ -317,13 +318,44 @@ def _opt_float(val: Any, default: float) -> float:
 def summarize_token_savings(live_dir: str) -> dict:
     jobs = wb.list_jobs(live_dir, limit=0)
     today_str = datetime.now().strftime("%Y-%m-%d")
-    total_jobs = len(jobs)
+    total_jobs = 0
     today_jobs = 0
     saved_output_tokens = 0
     saved_input_tokens = 0
     cached_kv_tokens = 0
+    recorded_ids = set()
+
+    # Merge decoupled historical savings ledger if present (survives job deletion)
+    try:
+        data_dir = os.path.dirname(os.path.dirname(os.path.abspath(live_dir)))
+        ledger_path = os.path.join(data_dir, "savings_ledger.json")
+        if os.path.isfile(ledger_path):
+            with open(ledger_path, "r", encoding="utf-8") as fh:
+                ledger = json.load(fh)
+            if isinstance(ledger, dict):
+                for jid in (ledger.get("recorded_job_ids") or []):
+                    if jid:
+                        recorded_ids.add(str(jid))
+                days = ledger.get("days") or {}
+                if isinstance(days, dict):
+                    for day_key, bucket in days.items():
+                        if not isinstance(bucket, dict):
+                            continue
+                        jc = int(bucket.get("jobs") or 0)
+                        total_jobs += jc
+                        if str(day_key) == today_str:
+                            today_jobs += jc
+                        saved_input_tokens += int(bucket.get("input_tokens") or 0)
+                        saved_output_tokens += int(bucket.get("output_tokens") or 0)
+                        cached_kv_tokens += int(bucket.get("cached_tokens") or 0)
+    except Exception:
+        pass
 
     for job in jobs:
+        jid = str(job.get("job_id") or "")
+        if jid and jid in recorded_ids:
+            continue
+        total_jobs += 1
         started = str(job.get("started_at") or "")
         if started[:10] == today_str:
             today_jobs += 1
@@ -359,7 +391,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "dispatch_local_worker",
-        "description": "Dispatch bounded code/test/doc work to LoomC (loomc) local AI (saves cloud output tokens) and automatically open the live LoomC console timeline. Prefer write_to_file+verify_cmd+auto_retry:1 to return only a compact receipt.",
+        "description": "Dispatch bounded code/test/doc work to LoomC (loomc) local AI (saves cloud output tokens) and automatically open the live LoomC console timeline. Prefer edit_file for targeted patches on existing large files or write_to_file for new files, paired with verify_cmd+auto_retry:1 to return only a compact receipt.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -379,7 +411,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "backend": {"type": "string"},
                 "auto_start": {"type": "boolean", "default": True},
                 "open_console": {"type": "boolean", "default": True},
-                "write_to_file": {"type": "string"},
+                "write_to_file": {"type": "string", "description": "Target path for full-file write (new file or full rewrite; mutually exclusive with edit_file)"},
+                "edit_file": {"type": "string", "description": "Target existing file path for incremental SEARCH/REPLACE patch mode (preferred for large files >=200 lines; mutually exclusive with write_to_file)"},
                 "verify_cmd": {"type": "string"},
                 "verify_cwd": {"type": "string"},
                 "auto_retry": {"type": "integer", "default": 0},
@@ -522,6 +555,8 @@ def _build_worker_cmd(args: Dict[str, Any], cfg: dict) -> List[str]:
     path_hints: List[str] = []
     if args.get("write_to_file"):
         path_hints.append(str(args["write_to_file"]))
+    if args.get("edit_file"):
+        path_hints.append(str(args["edit_file"]))
     if args.get("verify_cwd"):
         path_hints.append(str(args["verify_cwd"]))
     for p in (args.get("context_files") or []):
@@ -622,15 +657,22 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     enforced_root = cfg_ws if (perm_mode != "full" and cfg_ws and os.path.isdir(cfg_ws)) else ""
 
     write_to_file = str(args.get("write_to_file") or "").strip()
+    edit_file = str(args.get("edit_file") or "").strip()
+    if write_to_file and edit_file:
+        return json.dumps({"ok": False, "error": "edit_file and write_to_file are mutually exclusive"}, ensure_ascii=False)
+    is_patch_mode = bool(edit_file)
+    target_file_arg = edit_file if is_patch_mode else write_to_file
     verify_cmd = str(args.get("verify_cmd") or "").strip()
     verify_cwd = str(args.get("verify_cwd") or "").strip()
 
     # Fail-fast security precheck before burning local LLM compute
-    if write_to_file:
-        job_ws_pre = wg.infer_job_workspace_root(verify_cwd, write_to_file, configured_root=enforced_root)
-        ok_pre, _, err_pre = wg.validate_workspace_path(job_ws_pre, write_to_file, is_write=True)
+    if target_file_arg:
+        job_ws_pre = wg.infer_job_workspace_root(verify_cwd, target_file_arg, configured_root=enforced_root)
+        ok_pre, resolved_pre, err_pre = wg.validate_workspace_path(job_ws_pre, target_file_arg, is_write=True)
         if not ok_pre:
             return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": err_pre}, ensure_ascii=False)
+        if is_patch_mode and not os.path.isfile(resolved_pre or os.path.abspath(os.path.expanduser(edit_file))):
+            return json.dumps({"ok": False, "error": "edit_file target does not exist; use write_to_file for new files"}, ensure_ascii=False)
     if verify_cmd:
         if strict_no_shell:
             return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": "strict_workspace_no_shell is enabled; verify_cmd blocked"}, ensure_ascii=False)
@@ -642,12 +684,18 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
             if not ok_cwd:
                 return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": f"verify_cwd denied: {err_cwd}"}, ensure_ascii=False)
 
-    manifest_path, manifest_err = _create_context_manifest(args.get("context_files"), configured_root=enforced_root)
+    ctx_files = list(args.get("context_files") or [])
+    if is_patch_mode:
+        edit_abs = os.path.normcase(os.path.abspath(os.path.expanduser(edit_file)))
+        if not any(os.path.normcase(os.path.abspath(os.path.expanduser(str(p)))) == edit_abs for p in ctx_files):
+            ctx_files.insert(0, edit_file)
+
+    manifest_path, manifest_err = _create_context_manifest(ctx_files, configured_root=enforced_root)
     if manifest_err:
         return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": manifest_err}, ensure_ascii=False)
 
     try:
-        return _tool_dispatch_local_worker_inner(args, task, write_to_file, verify_cmd, verify_cwd, enforced_root, manifest_path)
+        return _tool_dispatch_local_worker_inner(args, task, write_to_file, edit_file, verify_cmd, verify_cwd, enforced_root, manifest_path)
     finally:
         if manifest_path:
             try:
@@ -660,6 +708,7 @@ def _tool_dispatch_local_worker_inner(
     args: Dict[str, Any],
     task: str,
     write_to_file: str,
+    edit_file: str,
     verify_cmd: str,
     verify_cwd: str,
     enforced_root: str,
@@ -667,6 +716,8 @@ def _tool_dispatch_local_worker_inner(
 ) -> str:
     cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
     live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
+    is_patch_mode = bool(edit_file)
+    target_file_arg = edit_file if is_patch_mode else write_to_file
 
     if args.get("auto_start", True):
         ready, reason = ensure_backend_ready(cfg)
@@ -676,7 +727,7 @@ def _tool_dispatch_local_worker_inner(
     auto_retry = max(0, min(_opt_int(args.get("auto_retry"), 0), 2))
     return_content = args.get("return_content")
     if return_content is None:
-        return_content = not bool(write_to_file)
+        return_content = not bool(target_file_arg)
 
     eff_timeout = max(30, min(_opt_int(args.get("timeout_sec"), load_worker_timeout_sec()), 3600))
     cur_args = dict(args)
@@ -684,7 +735,8 @@ def _tool_dispatch_local_worker_inner(
     cur_args["_context_manifest"] = manifest_path
     cmd_base = _build_worker_cmd(cur_args, cfg)
     retries_used = 0
-    current_task = task
+    base_task = f"{task}\n\n{pe.build_patch_prompt_hint(edit_file)}" if is_patch_mode else task
+    current_task = base_task
     content = ""
     stderr_text = ""
     metrics: dict = {}
@@ -693,6 +745,9 @@ def _tool_dispatch_local_worker_inner(
     verify_tail = ""
     written_file = ""
     lines_written = 0
+    hunks_applied = 0
+    lines_added = 0
+    lines_removed = 0
     rc = 0
     write_error = ""
 
@@ -701,6 +756,9 @@ def _tool_dispatch_local_worker_inner(
         verify_tail = ""
         written_file = ""
         lines_written = 0
+        hunks_applied = 0
+        lines_added = 0
+        lines_removed = 0
         write_error = ""
 
         rc, content, stderr_text, metrics = _run_local_worker(cmd_base, current_task, [], timeout_sec=eff_timeout)
@@ -717,68 +775,148 @@ def _tool_dispatch_local_worker_inner(
                 "effective_timeout_sec": eff_timeout,
             }, ensure_ascii=False)
 
-        code, unclosed_fence, has_fence = _extract_code_block_detail(content)
-        truncated = unclosed_fence or (str(metrics.get("finish_reason") or "").lower() == "length")
+        hit_length_cap = str(metrics.get("finish_reason") or "").lower() == "length"
 
-        if write_to_file and truncated:
-            passed = False
-            verify_tail = "Output truncated before closing code fence; disabling reasoning on retry"
-            write_error = verify_tail
-            if attempt < auto_retry:
-                retries_used += 1
-                if job_id:
-                    try:
-                        wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: truncated output")
-                    except Exception:
-                        pass
-                cur_args["reasoning_effort"] = "none"
-                cmd_base = _build_worker_cmd(cur_args, cfg)
-                current_task = task + "\n\n--- OUTPUT TRUNCATED ---\n" + verify_tail
-                continue
-            break
+        if is_patch_mode:
+            if worker_status in ("BLOCKED", "NEED_INPUT", "ERROR"):
+                write_error = f"Worker status is {worker_status}; refused to patch target file"
+                verify_tail = write_error
+                break
 
-        if write_to_file and not has_fence:
-            passed = False
-            write_error = "No fenced code block found in worker output; refused to overwrite target file"
-            verify_tail = write_error
-            if attempt < auto_retry:
-                retries_used += 1
-                if job_id:
-                    try:
-                        wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: missing code fence")
-                    except Exception:
-                        pass
-                current_task = task + "\n\n--- FORMAT ERROR ---\nWrap the complete deliverable in a fenced code block."
-                continue
-            break
+            parsed = pe.parse_patches(content, expected_file_path=edit_file)
+            if hit_length_cap or parsed.truncated:
+                passed = False
+                write_error = "Patch output truncated before closing markers; refused to modify target file"
+                verify_tail = write_error
+                if attempt < auto_retry:
+                    retries_used += 1
+                    if job_id:
+                        try:
+                            wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: truncated patch")
+                        except Exception:
+                            pass
+                    cur_args["reasoning_effort"] = "none"
+                    cmd_base = _build_worker_cmd(cur_args, cfg)
+                    current_task = base_task + "\n\n--- OUTPUT TRUNCATED ---\n" + verify_tail
+                    continue
+                break
 
-        safe_to_write = (
-            bool(write_to_file)
-            and has_fence
-            and not truncated
-            and worker_status not in ("BLOCKED", "NEED_INPUT", "ERROR")
-        )
-        if safe_to_write:
-            if code.strip():
-                job_ws = wg.infer_job_workspace_root(verify_cwd, write_to_file, configured_root=enforced_root)
-                allowed_w, resolved_target, guard_err = wg.validate_workspace_path(job_ws, write_to_file, is_write=True)
-                if not allowed_w:
-                    return json.dumps({
-                        "ok": False,
-                        "code": "ACCESS_DENIED",
-                        "job_id": job_id,
-                        "error": guard_err,
-                    }, ensure_ascii=False)
-                target = resolved_target or os.path.abspath(os.path.expanduser(write_to_file))
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                tmp_target = f"{target}.tmp.{os.getpid()}.{int(time.monotonic() * 1000)}"
-                with open(tmp_target, "w", encoding="utf-8") as fh:
-                    fh.write(code)
-                wb.atomic_replace_with_retry(tmp_target, target)
-                written_file = target
-                lines_written = code.count("\n") + (1 if code else 0)
-            else:
-                write_error = "Extracted code block is empty"
+            if not parsed.ok:
+                passed = False
+                write_error = parsed.error or "No valid SEARCH/REPLACE patch blocks found"
+                verify_tail = write_error
+                if attempt < auto_retry:
+                    retries_used += 1
+                    if job_id:
+                        try:
+                            wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: patch parse error")
+                        except Exception:
+                            pass
+                    current_task = base_task + "\n\n--- PATCH FORMAT ERROR ---\n" + write_error
+                    continue
+                break
+
+            job_ws = wg.infer_job_workspace_root(verify_cwd, edit_file, configured_root=enforced_root)
+            allowed_w, resolved_target, guard_err = wg.validate_workspace_path(job_ws, edit_file, is_write=True)
+            if not allowed_w:
+                return json.dumps({
+                    "ok": False,
+                    "code": "ACCESS_DENIED",
+                    "job_id": job_id,
+                    "error": guard_err,
+                }, ensure_ascii=False)
+            target = resolved_target or os.path.abspath(os.path.expanduser(edit_file))
+            orig_text, enc_info = pe.read_file_preserving_encoding(target)
+            applied = pe.apply_hunks(orig_text, parsed.hunks)
+            if not applied.ok:
+                passed = False
+                write_error = applied.error or "Failed to apply incremental patch"
+                verify_tail = write_error
+                if attempt < auto_retry:
+                    retries_used += 1
+                    if job_id:
+                        try:
+                            wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: patch apply mismatch")
+                        except Exception:
+                            pass
+                    current_task = (
+                        base_task
+                        + "\n\n--- PATCH APPLY FAILED ---\n"
+                        + write_error
+                        + "\nFix the SEARCH block to match the exact existing lines uniquely."
+                    )
+                    continue
+                break
+
+            pe.write_file_preserving_encoding_atomic(target, applied.patched_text, enc_info)
+            written_file = target
+            hunks_applied = applied.hunks_applied
+            lines_added = applied.lines_added
+            lines_removed = applied.lines_removed
+            lines_written = applied.lines_added
+        else:
+            code, unclosed_fence, has_fence = _extract_code_block_detail(content)
+            truncated = unclosed_fence or hit_length_cap
+
+            if write_to_file and truncated:
+                passed = False
+                verify_tail = "Output truncated before closing code fence; disabling reasoning on retry"
+                write_error = verify_tail
+                if attempt < auto_retry:
+                    retries_used += 1
+                    if job_id:
+                        try:
+                            wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: truncated output")
+                        except Exception:
+                            pass
+                    cur_args["reasoning_effort"] = "none"
+                    cmd_base = _build_worker_cmd(cur_args, cfg)
+                    current_task = base_task + "\n\n--- OUTPUT TRUNCATED ---\n" + verify_tail
+                    continue
+                break
+
+            if write_to_file and not has_fence:
+                passed = False
+                write_error = "No fenced code block found in worker output; refused to overwrite target file"
+                verify_tail = write_error
+                if attempt < auto_retry:
+                    retries_used += 1
+                    if job_id:
+                        try:
+                            wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}: missing code fence")
+                        except Exception:
+                            pass
+                    current_task = base_task + "\n\n--- FORMAT ERROR ---\nWrap the complete deliverable in a fenced code block."
+                    continue
+                break
+
+            safe_to_write = (
+                bool(write_to_file)
+                and has_fence
+                and not truncated
+                and worker_status not in ("BLOCKED", "NEED_INPUT", "ERROR")
+            )
+            if safe_to_write:
+                if code.strip():
+                    job_ws = wg.infer_job_workspace_root(verify_cwd, write_to_file, configured_root=enforced_root)
+                    allowed_w, resolved_target, guard_err = wg.validate_workspace_path(job_ws, write_to_file, is_write=True)
+                    if not allowed_w:
+                        return json.dumps({
+                            "ok": False,
+                            "code": "ACCESS_DENIED",
+                            "job_id": job_id,
+                            "error": guard_err,
+                        }, ensure_ascii=False)
+                    target = resolved_target or os.path.abspath(os.path.expanduser(write_to_file))
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    tmp_target = f"{target}.tmp.{os.getpid()}.{int(time.monotonic() * 1000)}"
+                    with open(tmp_target, "w", encoding="utf-8") as fh:
+                        fh.write(code)
+                    wb.atomic_replace_with_retry(tmp_target, target)
+                    written_file = target
+                    lines_written = code.count("\n") + (1 if code else 0)
+                else:
+                    write_error = "Extracted code block is empty"
 
         if verify_cmd and written_file:
             cmd_denied, cmd_err = wg.check_disaster_command(verify_cmd)
@@ -813,7 +951,7 @@ def _tool_dispatch_local_worker_inner(
                         wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}")
                     except Exception:
                         pass
-                current_task = task + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verify_tail
+                current_task = base_task + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verify_tail
                 continue
             break
         break
@@ -829,15 +967,17 @@ def _tool_dispatch_local_worker_inner(
     receipt_summary = ((metrics.get("receipt") or {}).get("summary") or "").strip()
     ok_flag = (
         rc == 0
-        and (not write_to_file or (bool(written_file) and not write_error))
+        and (not target_file_arg or (bool(written_file) and not write_error))
         and (passed is not False)
     )
+    edit_mode_name = "patch" if is_patch_mode else ("write" if write_to_file else "none")
 
-    if not return_content and write_to_file:
-        return json.dumps({
+    if not return_content and target_file_arg:
+        resp: Dict[str, Any] = {
             "ok": ok_flag,
             "job_id": job_id,
             "status": metrics.get("status", "DONE" if rc == 0 else "ERROR"),
+            "edit_mode": edit_mode_name,
             "written_file": written_file,
             "lines_written": lines_written,
             "verify_passed": passed,
@@ -848,12 +988,18 @@ def _tool_dispatch_local_worker_inner(
             "saved_output_tokens": saved_out,
             "participation_level": cur_level,
             "effective_timeout_sec": eff_timeout,
-        }, ensure_ascii=False)
+        }
+        if is_patch_mode:
+            resp["hunks_applied"] = hunks_applied
+            resp["lines_added"] = lines_added
+            resp["lines_removed"] = lines_removed
+        return json.dumps(resp, ensure_ascii=False)
 
-    return json.dumps({
+    resp_full: Dict[str, Any] = {
         "ok": ok_flag,
         "job_id": job_id,
         "status": metrics.get("status", "DONE" if rc == 0 else "ERROR"),
+        "edit_mode": edit_mode_name,
         "content": content,
         "metrics": metrics,
         "written_file": written_file,
@@ -862,7 +1008,12 @@ def _tool_dispatch_local_worker_inner(
         "saved_output_tokens": saved_out,
         "participation_level": cur_level,
         "effective_timeout_sec": eff_timeout,
-    }, ensure_ascii=False)
+    }
+    if is_patch_mode:
+        resp_full["hunks_applied"] = hunks_applied
+        resp_full["lines_added"] = lines_added
+        resp_full["lines_removed"] = lines_removed
+    return json.dumps(resp_full, ensure_ascii=False)
 
 
 def _tool_local_digest(args: Dict[str, Any]) -> str:
@@ -1063,10 +1214,11 @@ def _tool_loomc_guide(args: Dict[str, Any]) -> str:
         "best_practices": [
             "ALWAYS pass dependent project files via context_files (local KV cached, 0 cloud tokens) or exact API signatures to prevent hallucinated symbols.",
             "Fan out independent files, tests, or file digests in parallel in the same turn.",
-            "Pair write_to_file + verify_cmd + auto_retry=1 for zero-roundtrip self-fixing.",
+            "Pair edit_file (for large existing files) or write_to_file (for new files) + verify_cmd + auto_retry=1 for zero-roundtrip self-fixing.",
         ],
         "quick_recipes": {
-            "write_code_or_tests": "dispatch_local_worker(task=..., write_to_file=..., verify_cmd=..., auto_retry=1, max_tokens=8192, open_console=True, caller=..., project=..., title=...)",
+            "write_code_or_tests": "dispatch_local_worker(task=..., write_to_file=..., verify_cmd=..., auto_retry=1, open_console=True, caller=..., project=..., title=...)",
+            "patch_large_file": "dispatch_local_worker(task=..., edit_file=..., verify_cmd=..., auto_retry=1, open_console=True, caller=..., project=..., title=...)",
             "digest_large_file": "local_digest(files=[...], question=..., open_console=True, caller=..., project=..., title=...)",
             "record_review": "record_worker_verify(job_id=..., result='pass'|'retry'|'fail', note=...)",
         },

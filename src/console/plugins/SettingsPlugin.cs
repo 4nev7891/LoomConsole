@@ -200,32 +200,33 @@ namespace LoomC
             AddSectionLabel("对话与协作", 22, y);
             y += 20;
 
-            RoundPanel sec1 = MakeSectionCard(22, y, 416, 348);
+            RoundPanel sec1 = MakeSectionCard(22, y, 416, 390);
             Controls.Add(sec1);
             AddParticipationRow(sec1, 3, true);
             AddWorkerReasoningRow(sec1, 49, true);
             AddTimeoutRow(sec1, 91, true);
-            AddSwitchRow(sec1, 133, "严格工作区模式（禁用 run_command）", "工作区内禁止执行 Shell 命令", _prefs.StrictWorkspaceNoShell, true, delegate(bool v)
+            AddJobRetentionRow(sec1, 133, true);
+            AddSwitchRow(sec1, 175, "严格工作区模式（禁用 run_command）", "工作区内禁止执行 Shell 命令", _prefs.StrictWorkspaceNoShell, true, delegate(bool v)
             {
                 _prefs.StrictWorkspaceNoShell = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 175, "工单协议", "", _prefs.WorkerMode, true, delegate(bool v)
+            AddSwitchRow(sec1, 217, "工单协议", "", _prefs.WorkerMode, true, delegate(bool v)
             {
                 _prefs.WorkerMode = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 217, "先复述计划", "", _prefs.PlanFirst, true, delegate(bool v)
+            AddSwitchRow(sec1, 259, "先复述计划", "", _prefs.PlanFirst, true, delegate(bool v)
             {
                 _prefs.PlanFirst = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 259, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
+            AddSwitchRow(sec1, 301, "派单时自动打开控制台", "Agent 派发工单时自动聚焦", _prefs.AutoOpenOnDispatch, true, delegate(bool v)
             {
                 _prefs.AutoOpenOnDispatch = v;
                 SaveAndNotify();
             });
-            AddSwitchRow(sec1, 301, "Enter 直接发送", "Shift+Enter 换行", _prefs.EnterToSend, false, delegate(bool v)
+            AddSwitchRow(sec1, 343, "Enter 直接发送", "Shift+Enter 换行", _prefs.EnterToSend, false, delegate(bool v)
             {
                 _prefs.EnterToSend = v;
                 SaveAndNotify();
@@ -236,18 +237,19 @@ namespace LoomC
             AddSectionLabel("界面与服务", 22, y);
             y += 20;
 
-            int sec2H = hasStopCmd ? 134 : 90;
+            int sec2H = hasStopCmd ? 178 : 134;
             RoundPanel sec2 = MakeSectionCard(22, y, 416, sec2H);
             Controls.Add(sec2);
             AddThemeRow(sec2, 3, true);
-            AddSwitchRow(sec2, 46, "显示用量统计", "", _prefs.ShowUsage, hasStopCmd, delegate(bool v)
+            AddSwitchRow(sec2, 46, "显示用量统计", "", _prefs.ShowUsage, true, delegate(bool v)
             {
                 _prefs.ShowUsage = v;
                 SaveAndNotify();
             });
+            AddSearxngRow(sec2, 88, hasStopCmd);
             if (hasStopCmd)
             {
-                AddSwitchRow(sec2, 88, "关闭窗口自动停服", "", _prefs.StopOnClose, false, delegate(bool v)
+                AddSwitchRow(sec2, 132, "关闭窗口自动停服", "", _prefs.StopOnClose, false, delegate(bool v)
                 {
                     _prefs.StopOnClose = v;
                     SaveAndNotify();
@@ -339,6 +341,45 @@ namespace LoomC
             p.Location = new Point(x, y);
             p.Size = new Size(w, h);
             return p;
+        }
+
+        private void AddSearxngRow(RoundPanel parent, int topY, bool divider)
+        {
+            CleanLabel title = new CleanLabel();
+            title.Text = "SearXNG 端点";
+            title.Font = UiFonts.Small;
+            title.ForeColor = Palette.Ink;
+            title.BackColor = Palette.FlatSurface;
+            title.Location = new Point(14, topY + 10);
+            title.Size = new Size(106, 20);
+            parent.Controls.Add(title);
+
+            RoundedTextBox tb = new RoundedTextBox();
+            tb.Location = new Point(124, topY + 6);
+            tb.Size = new Size(278, 28);
+            tb.Text = _prefs != null ? (_prefs.SearxngUrl ?? "") : "";
+            tb.InnerBox.Leave += delegate
+            {
+                if (_prefs != null)
+                {
+                    string v = (tb.Text ?? "").Trim();
+                    if (!string.Equals(_prefs.SearxngUrl ?? "", v, StringComparison.Ordinal))
+                    {
+                        _prefs.SearxngUrl = v;
+                        SaveAndNotify();
+                    }
+                }
+            };
+            parent.Controls.Add(tb);
+
+            if (divider)
+            {
+                Panel line = new Panel();
+                line.BackColor = Palette.BorderSubtle;
+                line.Location = new Point(14, topY + 41);
+                line.Size = new Size(388, 1);
+                parent.Controls.Add(line);
+            }
         }
 
         private void AddThemeRow(RoundPanel parent, int topY, bool divider)
@@ -551,6 +592,57 @@ namespace LoomC
             {
                 int idx = Math.Max(0, Math.Min(secVals.Length - 1, dd.SelectedIndex));
                 _prefs.WorkerTimeoutSec = secVals[idx];
+                SaveAndNotify();
+            };
+            parent.Controls.Add(dd);
+
+            if (divider)
+            {
+                Panel line = new Panel();
+                line.BackColor = Palette.BorderSubtle;
+                line.Location = new Point(16, topY + rowH - 1);
+                line.Size = new Size(parent.Width - 32, 1);
+                parent.Controls.Add(line);
+            }
+        }
+
+        private void AddJobRetentionRow(RoundPanel parent, int topY, bool divider)
+        {
+            int rowH = 42;
+            CleanLabel t = new CleanLabel();
+            t.Text = "工单自动清理";
+            t.Font = UiFonts.SmallBold;
+            t.ForeColor = Palette.Ink;
+            t.Location = new Point(16, topY + 5);
+            t.Size = new Size(210, 17);
+            parent.Controls.Add(t);
+
+            CleanLabel s = new CleanLabel();
+            s.Text = "超期已完结工单自动处理（保留省流统计）";
+            s.Font = UiFonts.Tiny;
+            s.ForeColor = Palette.Muted;
+            s.Location = new Point(16, topY + 22);
+            s.Size = new Size(245, 15);
+            parent.Controls.Add(s);
+
+            string[] labels = new string[] { "30 天后清理", "7 天后清理", "30 天仅瘦身", "永久保留" };
+            int selIdx = 0;
+            if (_prefs.JobRetentionDays <= 0) selIdx = 3;
+            else if (_prefs.JobRetentionDays <= 7 && !_prefs.JobRetentionSlimOnly) selIdx = 1;
+            else if (_prefs.JobRetentionSlimOnly) selIdx = 2;
+            else selIdx = 0;
+
+            ModernDropdown dd = new ModernDropdown();
+            dd.Font = UiFonts.Tiny;
+            dd.Size = new Size(124, 26);
+            dd.Location = new Point(parent.Width - dd.Width - 16, topY + (rowH - 26) / 2);
+            dd.SetItems(labels, selIdx);
+            dd.SelectedIndexChanged += delegate
+            {
+                if (dd.SelectedIndex == 0) { _prefs.JobRetentionDays = 30; _prefs.JobRetentionSlimOnly = false; }
+                else if (dd.SelectedIndex == 1) { _prefs.JobRetentionDays = 7; _prefs.JobRetentionSlimOnly = false; }
+                else if (dd.SelectedIndex == 2) { _prefs.JobRetentionDays = 30; _prefs.JobRetentionSlimOnly = true; }
+                else { _prefs.JobRetentionDays = 0; _prefs.JobRetentionSlimOnly = false; }
                 SaveAndNotify();
             };
             parent.Controls.Add(dd);

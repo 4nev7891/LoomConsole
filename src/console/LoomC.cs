@@ -90,6 +90,7 @@ namespace LoomC
         private PillButton _toolsToggle;
         private RoundPanel _toolsCard;
         private RichTextBox _toolsBox;
+        private List<FileDiffCard> _diffCards = new List<FileDiffCard>();
         private RichTextBox _bodyBox;
         private MarkdownMessageBody _mdBody;
         private Panel _footerRow;
@@ -102,18 +103,21 @@ namespace LoomC
         private Action _onRelayout;
         private Action<ChatMessage> _onRecall;
         private Action<ChatMessage> _onRegenerate;
+        private Func<FileCheckpointRecord, bool> _onRevertCheckpoint;
         private bool _canModify;
         private bool _showUsage;
         private bool _streaming;
 
         public MessageView(ChatMessage msg, bool showUsage, Action onRelayout,
-            Action<ChatMessage> onRecall = null, Action<ChatMessage> onRegenerate = null, bool canModify = true)
+            Action<ChatMessage> onRecall = null, Action<ChatMessage> onRegenerate = null, bool canModify = true,
+            Func<FileCheckpointRecord, bool> onRevertCheckpoint = null)
         {
             Msg = msg;
             _showUsage = showUsage;
             _onRelayout = onRelayout;
             _onRecall = onRecall;
             _onRegenerate = onRegenerate;
+            _onRevertCheckpoint = onRevertCheckpoint;
             _canModify = canModify;
 
             BackColor = Palette.CanvasBg;
@@ -361,6 +365,7 @@ namespace LoomC
                 if (_toolsToggle != null) { _toolsToggle.FillColor = Palette.FlatSurface; _toolsToggle.HoverColor = Palette.SurfaceHover; _toolsToggle.PressColor = Palette.SurfaceActive; _toolsToggle.BorderColor = Palette.Border; _toolsToggle.TextColor = Palette.Muted; }
                 if (_toolsCard != null) { _toolsCard.FillColor = Palette.FlatSurface; _toolsCard.BorderColor = Palette.Border; }
                 if (_toolsBox != null) { _toolsBox.BackColor = Palette.FlatSurface; _toolsBox.ForeColor = Palette.Muted; Native.ApplyScrollTheme(_toolsBox); }
+                for (int i = 0; i < _diffCards.Count; i++) _diffCards[i].ApplyTheme();
                 if (_bodyBox != null) { _bodyBox.BackColor = Palette.CanvasBg; _bodyBox.ForeColor = Palette.InkBody; }
                 if (_mdBody != null) _mdBody.ApplyTheme();
                 if (_footerRow != null) _footerRow.BackColor = Palette.CanvasBg;
@@ -474,8 +479,48 @@ namespace LoomC
                 else _toolsCard.Visible = false;
             }
 
+            SyncDiffCards();
             if (_mdBody != null) _mdBody.SetContent(Msg.Content ?? "", streaming);
             RefreshFooter();
+        }
+
+        private void SyncDiffCards()
+        {
+            if (Msg.Role == "user" || _card == null) return;
+            List<FileCheckpointRecord> wanted = new List<FileCheckpointRecord>();
+            if (Msg.ToolCalls != null)
+            {
+                for (int i = 0; i < Msg.ToolCalls.Count; i++)
+                {
+                    if (Msg.ToolCalls[i] != null && Msg.ToolCalls[i].FileChange != null)
+                        wanted.Add(Msg.ToolCalls[i].FileChange);
+                }
+            }
+            if (wanted.Count == _diffCards.Count)
+            {
+                bool same = true;
+                for (int i = 0; i < wanted.Count; i++)
+                {
+                    if (!object.ReferenceEquals(_diffCards[i].Record, wanted[i])) { same = false; break; }
+                }
+                if (same)
+                {
+                    for (int i = 0; i < _diffCards.Count; i++) _diffCards[i].RefreshState();
+                    return;
+                }
+            }
+            for (int i = 0; i < _diffCards.Count; i++)
+            {
+                _card.Controls.Remove(_diffCards[i]);
+                _diffCards[i].Dispose();
+            }
+            _diffCards.Clear();
+            for (int i = 0; i < wanted.Count; i++)
+            {
+                FileDiffCard dc = new FileDiffCard(wanted[i], _onRelayout, _onRevertCheckpoint);
+                _diffCards.Add(dc);
+                _card.Controls.Add(dc);
+            }
         }
 
         private void RefreshFooter()
@@ -598,6 +643,16 @@ namespace LoomC
                         y += _toolsCard.Height + 8;
                     }
                 }
+                if (_diffCards.Count > 0)
+                {
+                    for (int i = 0; i < _diffCards.Count; i++)
+                    {
+                        _diffCards[i].Location = new Point(contentX, y);
+                        int dh = _diffCards[i].LayoutForWidth(contentW);
+                        y += dh + 6;
+                    }
+                    y += 2;
+                }
                 if (_mdBody != null)
                 {
                     _mdBody.Location = new Point(contentX, y);
@@ -693,6 +748,7 @@ namespace LoomC
         private UsagePill _topUsagePill;
         private ModernDropdown _ddEffort;
         private PillButton _btnCtxPlugin;
+        private PillButton _ctxWatermarkPill;
         private PillButton _btnBackendSwitch;
 
         // Composer toolbar & attachments
@@ -706,6 +762,11 @@ namespace LoomC
         private CleanLabel _lblFootStatus;
         private List<ChatAttachment> _attachments = new List<ChatAttachment>();
         private bool _sessionAutoApproveTools = false;
+        private bool _sessionTrustReadOnlyGit = false;
+        private bool _sessionTrustLocalTests = false;
+        private WorkspaceRulesCache _wsRulesCache = new WorkspaceRulesCache();
+        private List<ChatMessage> _lastCompactBackup = null;
+        private string _lastCompactBackupSessionId = "";
 
         // 3-Level Agent Workspace
         private Panel _chatViewportHost;
@@ -719,6 +780,7 @@ namespace LoomC
         private Dictionary<string, ConversationGroupNode> _jobParentConv = new Dictionary<string, ConversationGroupNode>();
         private HashSet<string> _expandedNodes = new HashSet<string>();
         private bool _hasAutoExpanded = false;
+        private bool _retentionAppliedOnce = false;
         private string _selectedNodeId = null;
         private FileSystemWatcher _jobsWatcher;
         private System.Windows.Forms.Timer _jobsDebounceTimer;
@@ -1247,6 +1309,7 @@ namespace LoomC
             _jobsTree = new HierarchyTreeView();
             _jobsTree.RowHeight = 28; _jobsTree.IndentPx = 12;
             _jobsTree.BgColor = Palette.ShellBg; _jobsTree.EmptyText = "暂无工单";
+            _jobsTree.ShowDeleteOnHover = true;
             _jobsTree.Visible = false;
             _jobsTree.ExpandToggled += delegate(TreeItem item)
             {
@@ -1255,6 +1318,7 @@ namespace LoomC
                 RebuildJobsTree();
             };
             _jobsTree.ItemSelected += delegate(TreeItem item) { SelectWorkspaceNode(item.Id, false); };
+            _jobsTree.ItemDeleteClicked += HandleJobTreeDeleteClicked;
             _sidebar.Controls.Add(_jobsTree);
             _sideFoot.BringToFront();
 
@@ -1373,6 +1437,17 @@ namespace LoomC
             _btnCtxPlugin.Size = new Size(80, 24);
             _btnCtxPlugin.Click += async delegate { await OpenContextPluginAsync(); };
             _composerTray.Controls.Add(_btnCtxPlugin);
+
+            _ctxWatermarkPill = new PillButton();
+            _ctxWatermarkPill.Text = "";
+            _ctxWatermarkPill.Font = UiFonts.Tiny; _ctxWatermarkPill.Radius = 7;
+            _ctxWatermarkPill.PaddingX = 8;
+            _ctxWatermarkPill.FillColor = Color.Transparent; _ctxWatermarkPill.HoverColor = Palette.SurfaceHover; _ctxWatermarkPill.PressColor = Palette.SurfaceActive;
+            _ctxWatermarkPill.BorderColor = Color.Transparent; _ctxWatermarkPill.TextColor = Palette.Muted;
+            _ctxWatermarkPill.Size = new Size(92, 24);
+            _ctxWatermarkPill.Visible = false;
+            _ctxWatermarkPill.Click += async delegate { await RunCompactAsync(); };
+            _composerTray.Controls.Add(_ctxWatermarkPill);
 
             _btnWebToggle = MakeMiniTool("联网", UiIcon.Globe);
             _btnWebToggle.Size = new Size(64, 24);
@@ -1566,6 +1641,8 @@ namespace LoomC
             _agentWorkspace.Visible = false;
             _agentWorkspace.NodeSelected += delegate(string nodeId) { SelectWorkspaceNode(nodeId, true); };
             _agentWorkspace.BreadcrumbChanged += delegate(List<BreadcrumbSegment> segs) { _topBreadcrumb.SetSegments(segs); };
+            _agentWorkspace.JobExportRequested += HandleExportJobMarkdown;
+            _agentWorkspace.JobDeleteRequested += HandleDeleteJobDetail;
             _sheet.Controls.Add(_agentWorkspace);
             _agentWorkspace.BringToFront();
 
@@ -1747,6 +1824,15 @@ namespace LoomC
                 int wWeb = _prefs.WebSearchEnabled ? 72 : 60;
                 _btnWebToggle.Size = new Size(wWeb, 24);
                 _btnWebToggle.Location = new Point(rx - wWeb, 5);
+                rx = _btnWebToggle.Left - 6;
+            }
+            if (_ctxWatermarkPill != null)
+            {
+                RefreshContextWatermarkPill(rx - ctxX);
+                if (_ctxWatermarkPill.Visible)
+                {
+                    _ctxWatermarkPill.Location = new Point(ctxX, 5);
+                }
             }
 
             // Inner concentric rounded input card (R_inner = 14 = R_outer 18 - inset 4)
@@ -1780,6 +1866,7 @@ namespace LoomC
             if (_permPill == null || _prefs == null) return;
             bool isFull = string.Equals(_prefs.PermissionMode, "full", StringComparison.OrdinalIgnoreCase);
             string text;
+            WorkspaceRulesSnapshot wsRules = _wsRulesCache.GetOrReload(_prefs.WorkspaceRoot);
             if (!isFull)
             {
                 string ws = (_prefs.WorkspaceRoot ?? "").Trim();
@@ -1787,9 +1874,10 @@ namespace LoomC
                     ? Path.GetFileName(ws.TrimEnd('\\', '/'))
                     : "";
                 if (string.IsNullOrEmpty(dirName) && !string.IsNullOrEmpty(ws)) dirName = ws;
+                string rulesSuffix = (!string.IsNullOrEmpty(wsRules.BadgeLabel)) ? (" · " + wsRules.BadgeLabel) : "";
                 text = string.IsNullOrEmpty(dirName)
                     ? "未绑定工作区"
-                    : (dirName + (_prefs.StrictWorkspaceNoShell ? " · 禁Shell" : ""));
+                    : (dirName + (_prefs.StrictWorkspaceNoShell ? " · 禁Shell" : "") + rulesSuffix);
                 _permPill.LeftIcon = UiIcon.Folder;
                 _permPill.FillColor = Color.Transparent;
                 _permPill.HoverColor = Palette.SurfaceHover;
@@ -1822,12 +1910,13 @@ namespace LoomC
             }
             _permPill.Text = text;
             int dotExtra = _permPill.IndicatorDotColor.IsEmpty ? 0 : 12;
-            int w = Math.Min(300, Math.Max(98, UiText.MeasureSize(text, _permPill.Font).Width + 54 + dotExtra));
+            int w = Math.Min(350, Math.Max(98, UiText.MeasureSize(text, _permPill.Font).Width + 54 + dotExtra));
             _permPill.Size = new Size(w, 24);
             if (_tip != null)
             {
+                string rulesTip = !string.IsNullOrEmpty(wsRules.BadgeLabel) ? (" | " + wsRules.BadgeLabel) : "";
                 string tipTxt = !isFull
-                    ? ("工作区内模式 · " + (string.IsNullOrEmpty(_prefs.WorkspaceRoot) ? "点击或拖入目录绑定" : _prefs.WorkspaceRoot))
+                    ? ("工作区内模式 · " + (string.IsNullOrEmpty(_prefs.WorkspaceRoot) ? "点击或拖入目录绑定" : (_prefs.WorkspaceRoot + rulesTip)))
                     : (_sessionAutoApproveTools ? "完全权限 · 本会话免确认（重启自动关闭）" : "完全权限 · 需确认执行");
                 _tip.SetToolTip(_permPill, tipTxt);
             }
@@ -1843,9 +1932,13 @@ namespace LoomC
                 _prefs.WorkspaceRoot = norm;
                 _prefs.PermissionMode = "workspace";
                 _sessionAutoApproveTools = false;
+                _sessionTrustReadOnlyGit = false;
+                _sessionTrustLocalTests = false;
+                WorkspaceRulesSnapshot wsRules = _wsRulesCache.GetOrReload(norm);
                 ConsolePrefs.Save(_prefs);
                 LayoutComposer();
-                if (_lblFootStatus != null) _lblFootStatus.Text = "已绑定工作区：" + norm;
+                if (_lblFootStatus != null)
+                    _lblFootStatus.Text = "已绑定工作区：" + norm + (string.IsNullOrEmpty(wsRules.BadgeLabel) ? "" : ("（" + wsRules.BadgeLabel + "）"));
             }
             catch (Exception ex)
             {
@@ -2345,6 +2438,28 @@ namespace LoomC
                 _jobSummaries = AgentJobStore.RefreshSummaries(_liveJobsDir, out changed);
                 if (!force && !changed) return;
 
+                if (changed && _jobSummaries != null && _jobSummaries.Count > 0)
+                {
+                    List<JobSummary> snap = new List<JobSummary>(_jobSummaries);
+                    string ledgerPath = JobLifecycleManager.GetDefaultLedgerPath();
+                    bool runRetention = !_retentionAppliedOnce && _prefs != null && _prefs.JobRetentionDays > 0;
+                    if (runRetention) _retentionAppliedOnce = true;
+                    int retDays = _prefs != null ? _prefs.JobRetentionDays : 0;
+                    bool retSlim = _prefs != null && _prefs.JobRetentionSlimOnly;
+                    Task.Run(delegate
+                    {
+                        JobLifecycleManager.SyncJobsToLedger(ledgerPath, snap);
+                        if (runRetention)
+                        {
+                            int affected = JobLifecycleManager.ApplyRetentionPolicy(_liveJobsDir, ledgerPath, retDays, retSlim, snap);
+                            if (affected > 0 && !IsDisposed && IsHandleCreated)
+                            {
+                                try { BeginInvoke((Action)delegate { RefreshAgentJobs(true); }); } catch { }
+                            }
+                        }
+                    });
+                }
+
                 int activeCnt = 0;
                 foreach (JobSummary j in _jobSummaries) if (j.IsActive()) activeCnt++;
                 if (_tabs != null) _tabs.RightBadgeCount = activeCnt;
@@ -2441,6 +2556,123 @@ namespace LoomC
             if (c != null) { _agentWorkspace.ShowConversation(c); return; }
             JobSummary j = obj as JobSummary;
             if (j != null) { ConversationGroupNode pc; _jobParentConv.TryGetValue(nodeId, out pc); _agentWorkspace.ShowJob(pc, j); }
+        }
+
+        private void HandleJobTreeDeleteClicked(TreeItem item)
+        {
+            if (item == null || item.Tag == null) return;
+            JobSummary single = item.Tag as JobSummary;
+            if (single != null)
+            {
+                DeleteSingleJobSummary(single);
+                return;
+            }
+            ConversationGroupNode conv = item.Tag as ConversationGroupNode;
+            if (conv != null)
+            {
+                DeleteJobsWithConfirm("对话「" + conv.Title + "」", conv.Jobs);
+                return;
+            }
+            ProjectGroupNode proj = item.Tag as ProjectGroupNode;
+            if (proj != null)
+            {
+                List<JobSummary> all = new List<JobSummary>();
+                foreach (ConversationGroupNode c in proj.Conversations)
+                    if (c != null && c.Jobs != null) all.AddRange(c.Jobs);
+                DeleteJobsWithConfirm("项目「" + proj.ProjectName + "」", all);
+            }
+        }
+
+        private void HandleDeleteJobDetail(AgentJobInfo job)
+        {
+            if (job == null) return;
+            JobSummary match = null;
+            if (_jobSummaries != null)
+            {
+                foreach (JobSummary s in _jobSummaries)
+                    if (s != null && s.JobId == job.JobId) { match = s; break; }
+            }
+            if (match == null)
+            {
+                match = new JobSummary();
+                match.JobId = job.JobId;
+                match.State = job.State;
+                match.PromptTokens = job.PromptTokens;
+                match.CompletionTokens = job.CompletionTokens;
+                match.CachedTokens = job.CachedTokens;
+                match.StartedAt = job.StartedAt;
+            }
+            DeleteSingleJobSummary(match);
+        }
+
+        private void DeleteSingleJobSummary(JobSummary job)
+        {
+            if (job == null) return;
+            if (job.IsActive())
+            {
+                if (_lblFootStatus != null) _lblFootStatus.Text = "执行中的工单不可删除，请先中止";
+                return;
+            }
+            string err;
+            if (JobLifecycleManager.DeleteJob(_liveJobsDir, JobLifecycleManager.GetDefaultLedgerPath(), job, out err))
+            {
+                if (_lblFootStatus != null) _lblFootStatus.Text = "已删除工单（省流统计已保留）";
+                RefreshAgentJobs(true);
+            }
+            else if (_lblFootStatus != null)
+            {
+                _lblFootStatus.Text = "删除失败：" + (err ?? "未知错误");
+            }
+        }
+
+        private void DeleteJobsWithConfirm(string label, List<JobSummary> jobs)
+        {
+            if (jobs == null || jobs.Count == 0) return;
+            int termCount = 0;
+            int actCount = 0;
+            foreach (JobSummary j in jobs)
+            {
+                if (j == null) continue;
+                if (j.IsActive()) actCount++;
+                else termCount++;
+            }
+            if (termCount == 0)
+            {
+                if (_lblFootStatus != null) _lblFootStatus.Text = "包含执行中的工单，请先中止后再删除";
+                return;
+            }
+            string msg = string.Format("确定删除{0}下的 {1} 个已完结工单吗？\r\n历史省流统计与项目代码文件均不受影响。", label, termCount);
+            if (actCount > 0) msg += string.Format("\r\n（将跳过 {0} 个执行中的工单）", actCount);
+            if (MessageBox.Show(this, msg, "清理工单", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                return;
+            int skipped;
+            int deleted = JobLifecycleManager.DeleteJobsBatch(_liveJobsDir, JobLifecycleManager.GetDefaultLedgerPath(), jobs, out skipped);
+            if (_lblFootStatus != null)
+                _lblFootStatus.Text = string.Format("已删除 {0} 个工单（省流统计已保留）", deleted);
+            RefreshAgentJobs(true);
+        }
+
+        private void HandleExportJobMarkdown(AgentJobInfo job)
+        {
+            if (job == null) return;
+            string safeId = JobLifecycleManager.ValidateSafeJobId(job.JobId) ?? "job_export";
+            using (SaveFileDialog dlg = new SaveFileDialog())
+            {
+                dlg.Title = "导出工单为 Markdown";
+                dlg.Filter = "Markdown 文档|*.md|所有文件|*.*";
+                dlg.FileName = safeId + ".md";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    string md = JobLifecycleManager.ExportJobToMarkdown(job);
+                    File.WriteAllText(dlg.FileName, md, new UTF8Encoding(false));
+                    if (_lblFootStatus != null) _lblFootStatus.Text = "已导出工单至 " + Path.GetFileName(dlg.FileName);
+                }
+                catch (Exception ex)
+                {
+                    if (_lblFootStatus != null) _lblFootStatus.Text = "导出失败：" + ex.Message;
+                }
+            }
         }
 
         private async Task OpenContextPluginAsync()
@@ -2808,13 +3040,211 @@ namespace LoomC
                 {
                     ChatMessage m = _currentSession.Messages[i];
                     if (i == 0 && m.Role == "assistant") continue;
-                    MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, true);
+                    MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, true, HandleRevertCheckpoint);
                     _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w);
                 }
             }
             _chatFlow.ResumeLayout();
             _chatFollowBottom = true;
             ScrollChatToBottom(true);
+            LayoutComposer();
+        }
+
+        private List<CompactMessageItem> BuildCompactItemsFromCurrentSession()
+        {
+            List<CompactMessageItem> list = new List<CompactMessageItem>();
+            if (_currentSession == null || _currentSession.Messages == null) return list;
+            for (int i = 0; i < _currentSession.Messages.Count; i++)
+            {
+                ChatMessage m = _currentSession.Messages[i];
+                if (m == null) continue;
+                CompactMessageItem it = new CompactMessageItem();
+                it.Role = m.Role ?? "user";
+                it.Content = (m.StatusBadge == "COMPACT" && !string.IsNullOrEmpty(m.Reasoning)) ? m.Reasoning : (m.Content ?? "");
+                it.HasToolCalls = (m.ToolCalls != null && m.ToolCalls.Count > 0);
+                it.LastPromptTokens = m.PromptTokens;
+                it.LastCompletionTokens = m.CompletionTokens;
+                list.Add(it);
+            }
+            return list;
+        }
+
+        private void RefreshContextWatermarkPill(int availWidth)
+        {
+            if (_ctxWatermarkPill == null) return;
+            if (_currentSession == null || _currentSession.Messages == null || _currentSession.Messages.Count <= 1 || availWidth < 74)
+            {
+                _ctxWatermarkPill.Visible = false;
+                return;
+            }
+            int maxCtx = (_ctxCfg != null && _ctxCfg.MaxContext > 0) ? _ctxCfg.MaxContext : ContextCompactor.DefaultContextWindow;
+            WorkspaceRulesSnapshot wsRules = _wsRulesCache.GetOrReload(_prefs != null ? _prefs.WorkspaceRoot : "");
+            int extraChars = (wsRules != null && wsRules.CombinedContent != null) ? wsRules.CombinedContent.Length : 0;
+            ContextWatermarkInfo wm = ContextCompactor.ComputeWatermark(BuildCompactItemsFromCurrentSession(), extraChars, maxCtx);
+
+            string txt = wm.DisplayText;
+            int needW = UiText.MeasureSize(txt, _ctxWatermarkPill.Font).Width + 20;
+            if (needW > availWidth && wm.IsHighWatermark)
+            {
+                txt = (wm.IsEstimated ? "~" : "") + ContextCompactor.FormatTokensShort(wm.UsedTokens) + "/" + ContextCompactor.FormatTokensShort(wm.MaxTokens);
+                needW = UiText.MeasureSize(txt, _ctxWatermarkPill.Font).Width + 18;
+            }
+            if (needW > availWidth)
+            {
+                _ctxWatermarkPill.Visible = false;
+                return;
+            }
+
+            _ctxWatermarkPill.Text = txt;
+            _ctxWatermarkPill.Size = new Size(Math.Max(66, needW), 24);
+            if (wm.IsCriticalWatermark)
+            {
+                _ctxWatermarkPill.FillColor = Palette.RedFill;
+                _ctxWatermarkPill.HoverColor = Palette.RedHover;
+                _ctxWatermarkPill.BorderColor = Palette.RedBorder;
+                _ctxWatermarkPill.TextColor = Palette.RedText;
+            }
+            else if (wm.IsHighWatermark)
+            {
+                _ctxWatermarkPill.FillColor = Palette.AmberFill;
+                _ctxWatermarkPill.HoverColor = Palette.SurfaceHover;
+                _ctxWatermarkPill.BorderColor = Palette.AmberDot;
+                _ctxWatermarkPill.TextColor = Palette.AmberText;
+            }
+            else
+            {
+                _ctxWatermarkPill.FillColor = Color.Transparent;
+                _ctxWatermarkPill.HoverColor = Palette.SurfaceHover;
+                _ctxWatermarkPill.BorderColor = Color.Transparent;
+                _ctxWatermarkPill.TextColor = Palette.Muted;
+            }
+            _ctxWatermarkPill.Visible = true;
+            if (_tip != null)
+            {
+                string modeTag = wm.IsEstimated ? "估算" : "引擎实测";
+                string tipText = string.Format("上下文水位（{0}）：{1:N0} / {2:N0} tok（{3:0}%）· 点击或输入 /compact 压缩早期对话",
+                    modeTag, wm.UsedTokens, wm.MaxTokens, wm.Ratio * 100.0);
+                _tip.SetToolTip(_ctxWatermarkPill, tipText);
+            }
+            _ctxWatermarkPill.Invalidate();
+        }
+
+        private void UndoLastCompact()
+        {
+            if (_currentSession == null || _lastCompactBackup == null || _lastCompactBackupSessionId != _currentSession.Id)
+            {
+                if (_lblFootStatus != null) _lblFootStatus.Text = "当前对话没有可撤销的压缩记录";
+                return;
+            }
+            _currentSession.Messages = new List<ChatMessage>(_lastCompactBackup);
+            _lastCompactBackup = null;
+            _lastCompactBackupSessionId = "";
+            SaveCurrentSession();
+            SelectSession(_currentSession);
+            if (_lblFootStatus != null) _lblFootStatus.Text = "已撤销压缩，恢复完整对话历史";
+        }
+
+        private async Task RunCompactAsync()
+        {
+            if (_isGenerating || _currentSession == null) return;
+            if (!_serverLoaded)
+            {
+                if (_lblFootStatus != null) _lblFootStatus.Text = "本地 AI 尚未就绪，暂无法执行 /compact";
+                return;
+            }
+            List<CompactMessageItem> items = BuildCompactItemsFromCurrentSession();
+            CompactPlanResult plan = ContextCompactor.BuildSafeCompactPlan(items, 6);
+            if (!plan.CanCompact)
+            {
+                if (_lblFootStatus != null) _lblFootStatus.Text = plan.Reason;
+                return;
+            }
+
+            _isGenerating = true;
+            _cts = new CancellationTokenSource();
+            RefreshSendButtonLabel();
+            if (_lblFootStatus != null) _lblFootStatus.Text = string.Format("正在压缩早期 {0} 条对话…", plan.CompressedMessageCount);
+
+            try
+            {
+                string activeModel = (ModelAlias == "auto" && !string.IsNullOrEmpty(_liveModelName)) ? _liveModelName : ModelAlias;
+                string cleanBase = BaseUrl.TrimEnd('/');
+                if (cleanBase.EndsWith("/v1")) cleanBase = cleanBase.Substring(0, cleanBase.Length - 3).TrimEnd('/');
+
+                List<Dictionary<string, object>> reqMsgs = new List<Dictionary<string, object>>();
+                reqMsgs.Add(new Dictionary<string, object> { { "role", "system" }, { "content", ContextCompactor.BuildCompactSystemPrompt() } });
+                reqMsgs.Add(new Dictionary<string, object> { { "role", "user" }, { "content", plan.TranscriptToSummarize } });
+
+                Dictionary<string, object> payload = new Dictionary<string, object>();
+                payload["model"] = activeModel;
+                payload["messages"] = reqMsgs;
+                payload["temperature"] = 0.2;
+                payload["stream"] = false;
+                if (_backend != null && _backend.SupportsReasoningEffort) payload["reasoning_effort"] = "none";
+
+                string summaryText = "";
+                using (CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token))
+                {
+                    timeoutCts.CancelAfter(90000);
+                    using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, cleanBase + "/v1/chat/completions"))
+                    {
+                        req.Content = new StringContent(_json.Serialize(payload), Encoding.UTF8, "application/json");
+                        if (!string.IsNullOrEmpty(_apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+                        using (HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token))
+                        {
+                            string body = await resp.Content.ReadAsStringAsync();
+                            if (!resp.IsSuccessStatusCode) throw new Exception("HTTP " + (int)resp.StatusCode);
+                            Dictionary<string, object> root = _json.Deserialize<Dictionary<string, object>>(body);
+                            IList choices = (root != null && root.ContainsKey("choices")) ? root["choices"] as IList : null;
+                            if (choices != null && choices.Count > 0)
+                            {
+                                Dictionary<string, object> c0 = choices[0] as Dictionary<string, object>;
+                                Dictionary<string, object> msgObj = (c0 != null && c0.ContainsKey("message")) ? c0["message"] as Dictionary<string, object> : null;
+                                if (msgObj != null && msgObj.ContainsKey("content") && msgObj["content"] != null)
+                                    summaryText = msgObj["content"].ToString().Trim();
+                            }
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(summaryText))
+                {
+                    if (_lblFootStatus != null) _lblFootStatus.Text = "压缩失败：模型返回空摘要，原对话已保持不动";
+                    return;
+                }
+
+                int estSumTok = ContextCompactor.EstimateTokens(summaryText);
+                ChatMessage sumMsg = new ChatMessage
+                {
+                    Role = "assistant",
+                    ModelName = "上下文摘要",
+                    StatusBadge = "COMPACT",
+                    TimeStr = DateTime.Now.ToString("HH:mm"),
+                    Reasoning = summaryText,
+                    ThinkingExpanded = false,
+                    Content = string.Format("已将 {0} 条早期对话压缩为 ~{1} token 工作摘要（展开上方折叠块可查看详情，输入 `/uncompact` 可撤销）。",
+                        plan.CompressedMessageCount, ContextCompactor.FormatTokensShort(estSumTok))
+                };
+
+                List<ChatMessage> backup;
+                _currentSession.Messages = ContextCompactor.ApplyCompactedSummary(
+                    _currentSession.Messages, plan.CompressStartIndex, plan.CompressEndIndex, sumMsg, out backup);
+                _lastCompactBackup = backup;
+                _lastCompactBackupSessionId = _currentSession.Id;
+                SaveCurrentSession();
+                SelectSession(_currentSession);
+                if (_lblFootStatus != null) _lblFootStatus.Text = string.Format("已压缩 {0} 条早期对话（输入 /uncompact 可撤销）", plan.CompressedMessageCount);
+            }
+            catch (Exception ex)
+            {
+                if (_lblFootStatus != null) _lblFootStatus.Text = "压缩失败（原对话未改动）：" + ex.Message;
+            }
+            finally
+            {
+                _isGenerating = false;
+                if (_cts != null) { _cts.Dispose(); _cts = null; }
+                if (!IsDisposed) RefreshSendButtonLabel();
+            }
         }
 
         private void LayoutChatViewport()
@@ -3168,6 +3598,18 @@ namespace LoomC
 
             bool approvePlan = (_pendingPlanText != null && string.IsNullOrWhiteSpace(_inputBox.Text) && _attachments.Count == 0);
             string userText = approvePlan ? "批准计划，开始执行" : _inputBox.Text.Trim();
+            if (string.Equals(userText, "/compact", StringComparison.OrdinalIgnoreCase))
+            {
+                _inputBox.Clear();
+                await RunCompactAsync();
+                return;
+            }
+            if (string.Equals(userText, "/uncompact", StringComparison.OrdinalIgnoreCase))
+            {
+                _inputBox.Clear();
+                UndoLastCompact();
+                return;
+            }
             if (string.IsNullOrEmpty(userText) && _attachments.Count > 0) userText = "请识别并分析我导入的文件或图片。";
             if (string.IsNullOrEmpty(userText)) return;
 
@@ -3220,6 +3662,13 @@ namespace LoomC
                 {
                     if (sysSb.Length > 0) sysSb.Append("\n\n");
                     sysSb.Append(AgentToolRegistry.BuildToolSystemHint(_prefs.WebSearchEnabled, _prefs.ComputerUseEnabled, activePolicy));
+                }
+                WorkspaceRulesSnapshot activeWsRules = _wsRulesCache.GetOrReload(_prefs.WorkspaceRoot);
+                string wsRulesBlock = activeWsRules.BuildSystemPromptBlock();
+                if (!string.IsNullOrEmpty(wsRulesBlock))
+                {
+                    if (sysSb.Length > 0) sysSb.Append("\n\n");
+                    sysSb.Append(wsRulesBlock);
                 }
 
                 List<string> imageDataUrls = new List<string>();
@@ -3279,7 +3728,10 @@ namespace LoomC
                     }
                     else
                     {
-                        dm["content"] = (i == _currentSession.Messages.Count - 2) ? effectiveUserPrompt : (hm.Content ?? "");
+                        string histText = (hm.StatusBadge == "COMPACT" && !string.IsNullOrEmpty(hm.Reasoning))
+                            ? ("【早期对话压缩摘要】\n" + hm.Reasoning)
+                            : (hm.Content ?? "");
+                        dm["content"] = (i == _currentSession.Messages.Count - 2) ? effectiveUserPrompt : histText;
                     }
                     messages.Add(dm);
                 }
@@ -3489,6 +3941,7 @@ namespace LoomC
                         UpdateStreamingMessageView(aView, true);
 
                         ToolExecutionPolicy policy = ToolExecutionPolicy.FromPrefs(_prefs);
+                        policy.SessionId = (_currentSession != null && !string.IsNullOrEmpty(_currentSession.Id)) ? _currentSession.Id : "default";
                         string preDeny = parseError == null ? AgentToolRegistry.PrecheckPolicy(ptc.Name, parsedArgs, policy) : null;
                         ToolCallRecord rec;
                         if (parseError != null)
@@ -3502,14 +3955,23 @@ namespace LoomC
                         else
                         {
                             bool allowed = true;
+                            WorkspaceCommandTier matchedTier = WorkspaceCommandTier.None;
+                            if (policy.IsWorkspaceMode && string.Equals(ptc.Name, "run_command", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string rawCmd = (parsedArgs.ContainsKey("command") && parsedArgs["command"] != null) ? parsedArgs["command"].ToString() : "";
+                                matchedTier = WorkspaceCommandWhitelist.Classify(rawCmd).Tier;
+                            }
+                            bool tierTrusted = policy.IsWorkspaceMode && (
+                                (matchedTier == WorkspaceCommandTier.ReadOnlyInfo && _sessionTrustReadOnlyGit) ||
+                                (matchedTier == WorkspaceCommandTier.LocalTest && _sessionTrustLocalTests));
                             bool mustConfirm = AgentToolRegistry.NeedsConfirmation(ptc.Name) &&
                                 (policy.IsWorkspaceMode
-                                    ? (ptc.Name == "run_command" || ptc.Name == "open_target")
+                                    ? ((ptc.Name == "run_command" && !tierTrusted) || ptc.Name == "open_target")
                                     : !_sessionAutoApproveTools);
                             if (mustConfirm)
                             {
                                 string normalizedArgsDetail = _json.Serialize(parsedArgs);
-                                using (ToolConfirmDialog dlg = new ToolConfirmDialog(ptc.Name, normalizedArgsDetail, policy.IsWorkspaceMode))
+                                using (ToolConfirmDialog dlg = new ToolConfirmDialog(ptc.Name, normalizedArgsDetail, policy.IsWorkspaceMode, matchedTier))
                                 {
                                     dlg.ShowDialog(this);
                                     allowed = dlg.Approved;
@@ -3517,6 +3979,11 @@ namespace LoomC
                                     {
                                         _sessionAutoApproveTools = true;
                                         RefreshPermissionPill();
+                                    }
+                                    else if (policy.IsWorkspaceMode && allowed && dlg.TrustWorkspaceTierSession)
+                                    {
+                                        if (matchedTier == WorkspaceCommandTier.ReadOnlyInfo) _sessionTrustReadOnlyGit = true;
+                                        else if (matchedTier == WorkspaceCommandTier.LocalTest) _sessionTrustLocalTests = true;
                                     }
                                 }
                             }
@@ -3568,6 +4035,7 @@ namespace LoomC
                 {
                     UpdateStreamingMessageView(aView, false);
                     _lblFootStatus.Text = isPlanStage ? "计划已生成，点击「批准」执行" : "";
+                    LayoutComposer();
                 }
                 SaveCurrentSession();
             }
@@ -3621,9 +4089,33 @@ namespace LoomC
             }
             int w = ChatViewportWidth();
             bool canMod = !(_currentSession != null && _currentSession.Messages.Count > 0 && object.ReferenceEquals(_currentSession.Messages[0], m) && m.Role == "assistant");
-            MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, canMod);
+            MessageView mv = new MessageView(m, _prefs.ShowUsage, RelayoutMessages, RecallMessage, RegenerateMessage, canMod, HandleRevertCheckpoint);
             _chatFlow.Controls.Add(mv); mv.LayoutForWidth(w); _chatFollowBottom = true; ScrollChatToBottom(true);
             return mv;
+        }
+
+        private bool HandleRevertCheckpoint(FileCheckpointRecord rec)
+        {
+            if (rec == null) return false;
+            bool isWs = !string.Equals(_prefs.PermissionMode, "full", StringComparison.OrdinalIgnoreCase);
+            RevertResult res = FileCheckpointStore.TryRevert(rec, false, _prefs.WorkspaceRoot, isWs);
+            if (res.Status == RevertStatus.ConflictExternalModified)
+            {
+                DialogResult dr = MessageBox.Show(this,
+                    "文件在工具修改后曾被外部程序改动或覆盖：\n" + rec.FilePath + "\n\n确认仍要撤销并恢复为修改前版本吗？",
+                    "外部改动冲突确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                if (dr != DialogResult.Yes) return false;
+                res = FileCheckpointStore.TryRevert(rec, true, _prefs.WorkspaceRoot, isWs);
+            }
+            if (res.Status == RevertStatus.Success)
+            {
+                SaveCurrentSession();
+                if (_lblFootStatus != null) _lblFootStatus.Text = "已撤销文件改动：" + Path.GetFileName(rec.FilePath);
+                return true;
+            }
+            MessageBox.Show(this, string.IsNullOrEmpty(res.Message) ? "撤销失败" : res.Message,
+                "无法撤销文件改动", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
         }
     }
 

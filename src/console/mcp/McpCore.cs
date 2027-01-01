@@ -2267,8 +2267,51 @@ namespace LoomC
             long cachedTokens = 0;
             long completionTokens = 0;
             int jobCount = 0;
+            HashSet<string> recordedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                if (!string.IsNullOrEmpty(liveDir))
+                {
+                    DirectoryInfo d1 = Directory.GetParent(Path.GetFullPath(liveDir));
+                    DirectoryInfo d2 = d1 != null ? d1.Parent : null;
+                    if (d2 != null)
+                    {
+                        string ledgerPath = Path.Combine(d2.FullName, "savings_ledger.json");
+                        if (File.Exists(ledgerPath))
+                        {
+                            Dictionary<string, object> ledger = McpJson.DeserializeDict(File.ReadAllText(ledgerPath, Encoding.UTF8));
+                            if (ledger != null)
+                            {
+                                object idsObj = GetObj(ledger, "recorded_job_ids");
+                                System.Collections.IList ids = idsObj as System.Collections.IList;
+                                if (ids != null)
+                                    foreach (object id in ids)
+                                        if (id != null && !string.IsNullOrEmpty(id.ToString())) recordedIds.Add(id.ToString());
+                                Dictionary<string, object> days = GetObj(ledger, "days") as Dictionary<string, object>;
+                                if (days != null)
+                                {
+                                    foreach (KeyValuePair<string, object> kv in days)
+                                    {
+                                        Dictionary<string, object> b = kv.Value as Dictionary<string, object>;
+                                        if (b == null) continue;
+                                        jobCount += (int)ToLong(GetObj(b, "jobs"));
+                                        promptTokens += ToLong(GetObj(b, "input_tokens"));
+                                        cachedTokens += ToLong(GetObj(b, "cached_tokens"));
+                                        completionTokens += ToLong(GetObj(b, "output_tokens"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
             foreach (Dictionary<string, object> job in jobs)
             {
+                string jid = GetObj(job, "job_id") != null ? GetObj(job, "job_id").ToString() : "";
+                if (!string.IsNullOrEmpty(jid) && recordedIds.Contains(jid)) continue;
                 object metricsObj = null;
                 job.TryGetValue("metrics", out metricsObj);
                 Dictionary<string, object> metrics = metricsObj as Dictionary<string, object>;

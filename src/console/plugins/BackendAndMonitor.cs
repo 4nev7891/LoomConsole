@@ -1240,6 +1240,8 @@ namespace LoomC
         private CleanLabel _lblState;
         private PillButton _btnCancel;
         private IconButton _btnCopy;
+        private IconButton _btnExport;
+        private IconButton _btnDelete;
         private StepPipelineStrip _stepStrip;
         private CleanLabel _lblPromptPreview;
         private PillButton _btnThinkToggle;
@@ -1258,6 +1260,10 @@ namespace LoomC
         private bool _thinkOpen = false;
         private string _lastRenderSig = "";
         private System.Windows.Forms.Timer _copyResetTimer;
+        private System.Windows.Forms.Timer _exportResetTimer;
+
+        public event Action<AgentJobInfo> ExportRequested;
+        public event Action<AgentJobInfo> DeleteRequested;
 
         public AgentJobViewPanel(string liveDir)
         {
@@ -1333,6 +1339,39 @@ namespace LoomC
             _copyResetTimer = new System.Windows.Forms.Timer();
             _copyResetTimer.Interval = 1200;
             _copyResetTimer.Tick += delegate { _copyResetTimer.Stop(); _btnCopy.LeftIcon = UiIcon.Copy; _btnCopy.IconColor = Palette.Muted; _btnCopy.Invalidate(); };
+
+            _btnExport = new IconButton(UiIcon.FileTask, 26);
+            _btnExport.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnExport.Click += delegate
+            {
+                if (_job != null)
+                {
+                    Action<AgentJobInfo> h = ExportRequested;
+                    if (h != null) h(_job);
+                    _btnExport.LeftIcon = UiIcon.Check; _btnExport.IconColor = Palette.Ink; _btnExport.Invalidate();
+                    _exportResetTimer.Stop(); _exportResetTimer.Start();
+                }
+            };
+            _headerArea.Controls.Add(_btnExport);
+
+            _exportResetTimer = new System.Windows.Forms.Timer();
+            _exportResetTimer.Interval = 1200;
+            _exportResetTimer.Tick += delegate { _exportResetTimer.Stop(); _btnExport.LeftIcon = UiIcon.FileTask; _btnExport.IconColor = Palette.Muted; _btnExport.Invalidate(); };
+
+            _btnDelete = new IconButton(UiIcon.Trash, 26);
+            _btnDelete.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnDelete.HoverColor = Palette.RedFill;
+            _btnDelete.PressColor = Palette.RedHover;
+            _btnDelete.Visible = false;
+            _btnDelete.Click += delegate
+            {
+                if (_job != null && !_job.IsActive())
+                {
+                    Action<AgentJobInfo> h = DeleteRequested;
+                    if (h != null) h(_job);
+                }
+            };
+            _headerArea.Controls.Add(_btnDelete);
 
             _lblSub = new CleanLabel();
             _lblSub.Font = UiFonts.Tiny;
@@ -1471,6 +1510,10 @@ namespace LoomC
             _btnCancel.BorderColor = Palette.RedBorder; _btnCancel.TextColor = Palette.RedText;
             _btnCopy.HoverColor = Palette.SurfaceHover; _btnCopy.PressColor = Palette.SurfaceActive;
             _btnCopy.IconColor = Palette.Muted;
+            _btnExport.HoverColor = Palette.SurfaceHover; _btnExport.PressColor = Palette.SurfaceActive;
+            _btnExport.IconColor = Palette.Muted;
+            _btnDelete.HoverColor = Palette.RedFill; _btnDelete.PressColor = Palette.RedHover;
+            _btnDelete.IconColor = Palette.Muted;
             _btnThinkToggle.FillColor = Palette.FlatSurface; _btnThinkToggle.HoverColor = Palette.SurfaceHover;
             _btnThinkToggle.BorderColor = Palette.Border; _btnThinkToggle.TextColor = Palette.Muted;
             _thinkCard.FillColor = Palette.ThinkBg; _thinkCard.BorderColor = Palette.Border;
@@ -1492,6 +1535,12 @@ namespace LoomC
                 _copyResetTimer.Dispose();
                 _copyResetTimer = null;
             }
+            if (disposing && _exportResetTimer != null)
+            {
+                _exportResetTimer.Stop();
+                _exportResetTimer.Dispose();
+                _exportResetTimer = null;
+            }
             base.Dispose(disposing);
         }
 
@@ -1500,6 +1549,9 @@ namespace LoomC
         private void LayoutHeaderRight()
         {
             int rx = _headerArea.Width;
+            if (_btnDelete.Visible) { _btnDelete.Location = new Point(rx - _btnDelete.Width, 9); rx = _btnDelete.Left - 4; }
+            _btnExport.Location = new Point(rx - _btnExport.Width, 9);
+            rx = _btnExport.Left - 4;
             _btnCopy.Location = new Point(rx - _btnCopy.Width, 9);
             rx = _btnCopy.Left - 8;
             if (_btnCancel.Visible) { _btnCancel.Location = new Point(rx - _btnCancel.Width, 10); rx = _btnCancel.Left - 8; }
@@ -1588,6 +1640,7 @@ namespace LoomC
             {
                 _lblState.LeftIcon = UiIcon.Close; _lblState.IconColor = Palette.RedDot; _lblState.Text = job.State == "cancelled" ? "已中止" : "失败"; _lblState.ForeColor = Palette.RedText; _btnCancel.Visible = false;
             }
+            _btnDelete.Visible = !job.IsActive();
             LayoutHeaderRight();
 
             _stepStrip.SetSteps(job.Steps);
@@ -1626,6 +1679,10 @@ namespace LoomC
         private CapsuleBadge _ovAgentPill;
         private CleanLabel _ovStats;
         private UsagePill _ovUsagePill;
+        private Panel _filterBar;
+        private PillButton[] _filterBtns;
+        private string _statusFilter = "all";
+        private ConversationGroupNode _currentConv;
         private WorkspaceCardList _ovList;
         private AgentJobViewPanel _detailPanel;
         private CleanLabel _emptyLabel;
@@ -1635,6 +1692,8 @@ namespace LoomC
 
         public event Action<string> NodeSelected;
         public event Action<List<BreadcrumbSegment>> BreadcrumbChanged;
+        public event Action<AgentJobInfo> JobExportRequested;
+        public event Action<AgentJobInfo> JobDeleteRequested;
 
         public void HandleWheelFallback(Point screenPt, int delta)
         {
@@ -1703,11 +1762,48 @@ namespace LoomC
 
             _ovHeaderArea.Resize += delegate { LayoutOverviewHeader(); };
 
+            _filterBar = new Panel();
+            _filterBar.Dock = DockStyle.Top;
+            _filterBar.Height = 32;
+            _filterBar.BackColor = Palette.CanvasBg;
+            _filterBar.Visible = false;
+            string[] fKeys = new string[] { "all", "active", "fail", "pass" };
+            string[] fLabels = new string[] { "全部", "执行中", "失败/返工", "已通过" };
+            _filterBtns = new PillButton[fKeys.Length];
+            int fx = 0;
+            for (int fi = 0; fi < fKeys.Length; fi++)
+            {
+                string fk = fKeys[fi];
+                PillButton fb = new PillButton();
+                fb.Text = fLabels[fi];
+                fb.Font = UiFonts.Tiny;
+                fb.Radius = 7;
+                fb.BorderColor = Color.Transparent;
+                int fw = Math.Max(52, UiText.MeasureSize(fLabels[fi], UiFonts.TinyBold).Width + 28);
+                fb.Size = new Size(fw, 22);
+                fb.Location = new Point(fx, 6);
+                fb.Click += delegate
+                {
+                    if (_statusFilter != fk)
+                    {
+                        _statusFilter = fk;
+                        RefreshFilterStyles();
+                        if (_currentConv != null) RenderConversationRows(_currentConv);
+                    }
+                };
+                _filterBtns[fi] = fb;
+                _filterBar.Controls.Add(fb);
+                fx += fw + 6;
+            }
+            RefreshFilterStyles();
+
             Panel listSpacer = new Panel();
             listSpacer.Dock = DockStyle.Fill;
             listSpacer.BackColor = Palette.CanvasBg;
             listSpacer.Padding = new Padding(0, 6, 0, 0);
             _overviewHost.Controls.Add(listSpacer);
+            _overviewHost.Controls.Add(_filterBar);
+            _filterBar.BringToFront();
             listSpacer.BringToFront();
 
             _ovList = new WorkspaceCardList();
@@ -1721,6 +1817,8 @@ namespace LoomC
 
             _detailPanel = new AgentJobViewPanel(liveDir);
             _detailPanel.Visible = false;
+            _detailPanel.ExportRequested += delegate(AgentJobInfo j) { Action<AgentJobInfo> h = JobExportRequested; if (h != null) h(j); };
+            _detailPanel.DeleteRequested += delegate(AgentJobInfo j) { Action<AgentJobInfo> h = JobDeleteRequested; if (h != null) h(j); };
             Controls.Add(_detailPanel);
             _detailPanel.BringToFront();
 
@@ -1757,11 +1855,29 @@ namespace LoomC
             _detailPanel.SetUsageVisible(visible);
         }
 
+        private void RefreshFilterStyles()
+        {
+            if (_filterBtns == null) return;
+            string[] fKeys = new string[] { "all", "active", "fail", "pass" };
+            for (int i = 0; i < _filterBtns.Length && i < fKeys.Length; i++)
+            {
+                bool sel = (_statusFilter == fKeys[i]);
+                _filterBtns[i].FillColor = sel ? Palette.Surface : Color.Transparent;
+                _filterBtns[i].HoverColor = Palette.SurfaceHover;
+                _filterBtns[i].PressColor = Palette.SurfaceActive;
+                _filterBtns[i].TextColor = sel ? Palette.Ink : Palette.Muted;
+                _filterBtns[i].Font = sel ? UiFonts.TinyBold : UiFonts.Tiny;
+                _filterBtns[i].Invalidate();
+            }
+        }
+
         public void ApplyTheme()
         {
             BackColor = Palette.CanvasBg;
             _overviewHost.BackColor = Palette.CanvasBg;
             _ovHeaderArea.BackColor = Palette.CanvasBg;
+            if (_filterBar != null) _filterBar.BackColor = Palette.CanvasBg;
+            RefreshFilterStyles();
             foreach (Control c in _overviewHost.Controls) if (c != _ovHeaderArea) c.BackColor = Palette.CanvasBg;
             _ovTitle.ForeColor = Palette.Ink;
             _ovAgentPill.FillColor = Palette.Surface; _ovAgentPill.TextColor = Palette.InkBody;
@@ -1780,6 +1896,8 @@ namespace LoomC
         public void ShowProject(ProjectGroupNode proj)
         {
             if (proj == null) { ShowEmpty(); return; }
+            _currentConv = null;
+            if (_filterBar != null) _filterBar.Visible = false;
             _emptyLabel.Visible = false; _detailPanel.Visible = false; _overviewHost.Visible = true;
             EmitBreadcrumb(new List<BreadcrumbSegment> { new BreadcrumbSegment(proj.ProjectName, proj.Id) });
 
@@ -1826,6 +1944,9 @@ namespace LoomC
         public void ShowConversation(ConversationGroupNode conv)
         {
             if (conv == null || conv.Project == null) { ShowEmpty(); return; }
+            if (_currentConv == null || _currentConv.Id != conv.Id) { _statusFilter = "all"; RefreshFilterStyles(); }
+            _currentConv = conv;
+            if (_filterBar != null) _filterBar.Visible = (conv.Jobs != null && conv.Jobs.Count > 1);
             _emptyLabel.Visible = false; _detailPanel.Visible = false; _overviewHost.Visible = true;
             EmitBreadcrumb(new List<BreadcrumbSegment>
             {
@@ -1854,10 +1975,22 @@ namespace LoomC
             _ovUsagePill.Visible = _showUsage;
             LayoutOverviewHeader();
 
+            RenderConversationRows(conv);
+        }
+
+        private void RenderConversationRows(ConversationGroupNode conv)
+        {
             List<WorkspaceRowItem> rows = new List<WorkspaceRowItem>();
             foreach (JobSummary j in conv.Jobs)
             {
-                Color dot = j.IsActive() ? Palette.AmberDot : ((j.VerifyResult == "pass" || j.State == "done") ? Palette.GreenDot : (j.VerifyResult == "retry" ? Palette.AmberDot : Palette.RedDot));
+                bool isAct = j.IsActive();
+                bool isPass = !isAct && (j.VerifyResult == "pass" || (string.IsNullOrEmpty(j.VerifyResult) && j.State == "done"));
+                bool isFail = !isAct && !isPass;
+                if (_statusFilter == "active" && !isAct) continue;
+                if (_statusFilter == "pass" && !isPass) continue;
+                if (_statusFilter == "fail" && !isFail) continue;
+
+                Color dot = isAct ? Palette.AmberDot : (isPass ? Palette.GreenDot : (j.VerifyResult == "retry" ? Palette.AmberDot : Palette.RedDot));
                 List<string> sub = new List<string>();
                 if (j.LocalTime != DateTime.MinValue) sub.Add(j.LocalTime.ToString("HH:mm:ss"));
                 if (j.Tps > 0) sub.Add(string.Format("{0:0} tok/s", j.Tps));

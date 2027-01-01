@@ -25,6 +25,7 @@ namespace LoomC
         public long ElapsedMs;
         public bool Ok;
         public bool Running;
+        public FileCheckpointRecord FileChange;
     }
 
     public class ToolExecutionPolicy
@@ -32,12 +33,16 @@ namespace LoomC
         public string PermissionMode;
         public string WorkspaceRoot;
         public bool StrictWorkspaceNoShell;
+        public string SearxngUrl;
+        public string SessionId;
 
         public ToolExecutionPolicy()
         {
             PermissionMode = "workspace";
             WorkspaceRoot = "";
             StrictWorkspaceNoShell = false;
+            SearxngUrl = "";
+            SessionId = "default";
         }
 
         public bool IsWorkspaceMode
@@ -53,6 +58,7 @@ namespace LoomC
                 p.PermissionMode = string.Equals(prefs.PermissionMode, "full", StringComparison.OrdinalIgnoreCase) ? "full" : "workspace";
                 p.WorkspaceRoot = prefs.WorkspaceRoot ?? "";
                 p.StrictWorkspaceNoShell = prefs.StrictWorkspaceNoShell;
+                p.SearxngUrl = prefs.SearxngUrl ?? "";
             }
             return p;
         }
@@ -631,10 +637,27 @@ namespace LoomC
 
                 bool unknownTool = false;
                 string output;
+                FileCheckpointRecord pendingCheckpoint = null;
+                if (name == "write_file" || name == "edit_file")
+                {
+                    string cpPath = GetArgString(effArgs, "path", "");
+                    if (!string.IsNullOrEmpty(cpPath))
+                    {
+                        try
+                        {
+                            string sid = (policy != null && !string.IsNullOrEmpty(policy.SessionId)) ? policy.SessionId : "default";
+                            string pMode = (policy != null && !string.IsNullOrEmpty(policy.PermissionMode)) ? policy.PermissionMode : "workspace";
+                            string wsRoot = (policy != null) ? (policy.WorkspaceRoot ?? "") : "";
+                            pendingCheckpoint = FileCheckpointStore.CaptureBeforeWrite(
+                                FileCheckpointStore.DefaultCheckpointRoot(), sid, id, cpPath, pMode, wsRoot);
+                        }
+                        catch { pendingCheckpoint = null; }
+                    }
+                }
                 switch (name)
                 {
                     case "web_search":
-                        output = await WebSearchAsync(effArgs, ct).ConfigureAwait(false);
+                        output = await WebSearchAsync(effArgs, policy, ct).ConfigureAwait(false);
                         break;
                     case "web_fetch":
                         output = await WebFetchAsync(effArgs, ct).ConfigureAwait(false);
@@ -691,6 +714,16 @@ namespace LoomC
                     record.Output.IndexOf("[EXIT CODE:", StringComparison.Ordinal) >= 0;
                 record.Ok = !unknownTool && !isAccessDenied && !isNonZeroExit &&
                     (record.Output == null || !record.Output.StartsWith("错误", StringComparison.Ordinal));
+                if (record.Ok && pendingCheckpoint != null)
+                {
+                    try
+                    {
+                        FileCheckpointStore.CompleteAfterWrite(
+                            pendingCheckpoint, FileCheckpointStore.DefaultCheckpointRoot(), 30, 32L * 1024 * 1024, 7);
+                        record.FileChange = pendingCheckpoint;
+                    }
+                    catch { }
+                }
             }
             catch (Exception ex)
             {
@@ -704,7 +737,7 @@ namespace LoomC
             return record;
         }
 
-        private static async Task<string> WebSearchAsync(Dictionary<string, object> args, CancellationToken ct)
+        private static async Task<string> WebSearchAsync(Dictionary<string, object> args, ToolExecutionPolicy policy, CancellationToken ct)
         {
             string query = GetArgString(args, "query", "");
             if (string.IsNullOrEmpty(query))
@@ -713,48 +746,8 @@ namespace LoomC
             }
 
             int maxResults = GetArgInt(args, "max_results", 5);
-            if (maxResults > 8) maxResults = 8;
-            if (maxResults < 1) maxResults = 1;
-
-            try
-            {
-                string url = "https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query);
-                string html;
-                using (var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
-                {
-                    html = await ReadResponseTextSmartAsync(resp, 512 * 1024, ct);
-                }
-
-                var results = new List<string>();
-                var titleLinkRegex = new Regex(@"<a[^>]+class=""result__a""[^>]+href=""([^""]+)""[^>]*>(.*?)</a>", RegexOptions.Singleline);
-                var snippetRegex = new Regex(@"<a[^>]+class=""result__snippet""[^>]*>(.*?)</a>", RegexOptions.Singleline);
-
-                var titleMatches = titleLinkRegex.Matches(html);
-                var snippetMatches = snippetRegex.Matches(html);
-
-                for (int i = 0; i < Math.Min(titleMatches.Count, maxResults); i++)
-                {
-                    string link = UnwrapDuckDuckGoUrl(WebUtility.HtmlDecode(titleMatches[i].Groups[1].Value));
-                    string title = WebUtility.HtmlDecode(Regex.Replace(titleMatches[i].Groups[2].Value, @"<[^>]+>", "")).Trim();
-                    string snippet = "";
-                    if (i < snippetMatches.Count)
-                    {
-                        snippet = WebUtility.HtmlDecode(Regex.Replace(snippetMatches[i].Groups[1].Value, @"<[^>]+>", "")).Trim();
-                    }
-                    results.Add(string.Format("{0}. {1}\n   链接: {2}\n   摘要: {3}", i + 1, title, link, snippet));
-                }
-
-                if (results.Count == 0)
-                {
-                    return "未找到搜索结果";
-                }
-
-                return string.Join("\n\n", results.ToArray());
-            }
-            catch (Exception ex)
-            {
-                return "错误: 搜索失败 - " + FormatNetException(ex);
-            }
+            string searxngUrl = (policy != null && !string.IsNullOrEmpty(policy.SearxngUrl)) ? policy.SearxngUrl : "";
+            return await WebSearchEngine.Default.SearchAsync(query, maxResults, searxngUrl, ct).ConfigureAwait(false);
         }
 
         private static async Task<string> WebFetchAsync(Dictionary<string, object> args, CancellationToken ct)
@@ -1295,29 +1288,41 @@ namespace LoomC
     {
         public bool Approved { get; private set; }
         public bool AutoApproveSession { get; private set; }
+        public bool TrustWorkspaceTierSession { get; private set; }
 
         private ModernCheckBox _autoApproveCheck;
+        private WorkspaceCommandTier _matchedTier;
+        private bool _isWorkspaceShell;
         private PillButton _btnReject;
         private PillButton _btnAllow;
 
         public ToolConfirmDialog(string toolName, string argsDetail)
-            : this(toolName, argsDetail, false)
+            : this(toolName, argsDetail, false, WorkspaceCommandTier.None)
         {
         }
 
         public ToolConfirmDialog(string toolName, string argsDetail, bool isWorkspaceMode)
+            : this(toolName, argsDetail, isWorkspaceMode, WorkspaceCommandTier.None)
+        {
+        }
+
+        public ToolConfirmDialog(string toolName, string argsDetail, bool isWorkspaceMode, WorkspaceCommandTier matchedTier)
         {
             this.Approved = false;
             this.AutoApproveSession = false;
+            this.TrustWorkspaceTierSession = false;
+            _matchedTier = matchedTier;
 
             bool isWorkspaceShell = isWorkspaceMode && string.Equals(toolName, "run_command", StringComparison.OrdinalIgnoreCase);
+            _isWorkspaceShell = isWorkspaceShell;
+            bool showTierTrust = isWorkspaceShell && matchedTier != WorkspaceCommandTier.None;
 
             this.Text = "操作确认";
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.CenterParent;
-            this.ClientSize = new Size(440, isWorkspaceShell ? 324 : 304);
+            this.ClientSize = new Size(440, showTierTrust ? 344 : (isWorkspaceShell ? 324 : 304));
             this.BackColor = Palette.CanvasBg;
             this.ShowInTaskbar = false;
 
@@ -1367,10 +1372,30 @@ namespace LoomC
                 warnLbl.Text = "提示：Shell 不受内核级路径隔离，请确认安全（JobObject 托管）";
                 warnLbl.Font = UiFonts.Tiny;
                 warnLbl.ForeColor = Palette.AmberText;
-                warnLbl.Location = new Point(22, 206);
-                warnLbl.Size = new Size(396, 36);
+                warnLbl.Location = new Point(22, 204);
+                warnLbl.Size = new Size(396, showTierTrust ? 20 : 36);
                 this.Controls.Add(warnLbl);
-                _autoApproveCheck.Visible = false;
+
+                if (showTierTrust)
+                {
+                    _autoApproveCheck.Location = new Point(22, 234);
+                    this.Controls.Add(_autoApproveCheck);
+                    var tierLbl = new CleanLabel();
+                    tierLbl.Text = (matchedTier == WorkspaceCommandTier.ReadOnlyInfo)
+                        ? "本会话信任只读 git 命令（仅内存有效，重启自动关闭）"
+                        : "本会话信任此类测试命令（会执行仓库代码，重启自动关闭）";
+                    tierLbl.Font = UiFonts.Tiny;
+                    tierLbl.ForeColor = Palette.Muted;
+                    tierLbl.Cursor = Cursors.Hand;
+                    tierLbl.Location = new Point(46, 233);
+                    tierLbl.Size = new Size(372, 22);
+                    tierLbl.Click += delegate { _autoApproveCheck.Checked = !_autoApproveCheck.Checked; };
+                    this.Controls.Add(tierLbl);
+                }
+                else
+                {
+                    _autoApproveCheck.Visible = false;
+                }
             }
             else if (!isWorkspaceMode)
             {
@@ -1390,7 +1415,7 @@ namespace LoomC
                 _autoApproveCheck.Visible = false;
             }
 
-            int btnY = isWorkspaceShell ? 268 : 250;
+            int btnY = showTierTrust ? 286 : (isWorkspaceShell ? 268 : 250);
             _btnReject = new PillButton();
             _btnReject.Text = "拒绝";
             _btnReject.Font = UiFonts.Small;
@@ -1439,7 +1464,16 @@ namespace LoomC
         private void BtnAllow_Click(object sender, EventArgs e)
         {
             this.Approved = true;
-            this.AutoApproveSession = _autoApproveCheck.Checked;
+            if (_isWorkspaceShell && _matchedTier != WorkspaceCommandTier.None)
+            {
+                this.TrustWorkspaceTierSession = _autoApproveCheck.Checked;
+                this.AutoApproveSession = false;
+            }
+            else
+            {
+                this.AutoApproveSession = _autoApproveCheck.Checked;
+                this.TrustWorkspaceTierSession = false;
+            }
             this.Close();
         }
 
@@ -1449,13 +1483,12 @@ namespace LoomC
             {
                 this.Approved = false;
                 this.AutoApproveSession = false;
+                this.TrustWorkspaceTierSession = false;
                 this.Close();
             }
             else if (e.KeyCode == Keys.Enter)
             {
-                this.Approved = true;
-                this.AutoApproveSession = _autoApproveCheck.Checked;
-                this.Close();
+                BtnAllow_Click(sender, EventArgs.Empty);
                 e.Handled = true;
                 e.SuppressKeyPress = true;
             }
