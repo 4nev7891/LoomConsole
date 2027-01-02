@@ -14,6 +14,7 @@ if _SRC_WORKER not in sys.path:
     sys.path.insert(0, _SRC_WORKER)
 
 import local_worker_mcp  # noqa: E402
+import worker_bus as wb  # noqa: E402
 
 
 class TestSavingsLedger(unittest.TestCase):
@@ -112,6 +113,23 @@ class TestSavingsLedger(unittest.TestCase):
         self.assertEqual(result["saved_input_tokens"], 800)
         self.assertEqual(result["saved_output_tokens"], 400)
         self.assertEqual(result["cached_kv_tokens"], 100)
+
+    def test_record_verify_fail_revokes_already_recorded_ledger_entry(self):
+        self._write_job("J-rev", 1200, 600, 300)
+        self._write_ledger(
+            ["J-rev"],
+            {self.today: {"jobs": 1, "input_tokens": 1200, "output_tokens": 600, "cached_tokens": 300}},
+        )
+        wb.record_verify(self.live_dir, "J-rev", "fail", "regression check")
+        result = local_worker_mcp.summarize_token_savings(self.live_dir)
+        self.assertEqual(result["total_jobs"], 0)
+        self.assertEqual(result["today_jobs"], 0)
+        self.assertEqual(result["saved_input_tokens"], 0)
+        self.assertEqual(result["saved_output_tokens"], 0)
+        self.assertEqual(result["cached_kv_tokens"], 0)
+        with open(os.path.join(self.data_dir, "savings_ledger.json"), "r", encoding="utf-8") as fh:
+            ledger = json.load(fh)
+        self.assertNotIn("J-rev", ledger.get("recorded_job_ids", []))
 
 
 if __name__ == "__main__":

@@ -623,9 +623,8 @@ namespace LoomC
                 psi.FileName = exe;
                 psi.Arguments = "--tab=jobs --job=" + (jobId ?? "");
                 psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
                 psi.WorkingDirectory = Path.GetDirectoryName(exe);
+                psi.EnvironmentVariables["LOOMC_DATA"] = Path.GetFullPath(targetData);
                 Process proc = Process.Start(psi);
                 if (proc != null)
                 {
@@ -1135,6 +1134,14 @@ namespace LoomC
             }
         }
 
+        private static HttpClient NewLocalHttpClient()
+        {
+            HttpClientHandler handler = new HttpClientHandler();
+            handler.AllowAutoRedirect = false;
+            handler.UseProxy = false;
+            return new HttpClient(handler, true);
+        }
+
         // ----- 健康探测 -----
 
         public static Dictionary<string, object> ProbeHealth(McpBackendConfig cfg, int timeoutMs)
@@ -1149,7 +1156,7 @@ namespace LoomC
             string apiKey = LoadApiKey(cfg);
             string[] endpoints = new string[] { "/v1/models", "/api/tags", "/v1/status", "/health" };
 
-            using (HttpClient client = new HttpClient())
+            using (HttpClient client = NewLocalHttpClient())
             {
                 client.Timeout = TimeSpan.FromMilliseconds(timeoutMs <= 0 ? 1500 : timeoutMs);
                 foreach (string ep in endpoints)
@@ -1400,7 +1407,8 @@ namespace LoomC
                 {
                     throw new IOException("total context files exceed 32 MiB limit");
                 }
-                string content = File.ReadAllText(norm, Encoding.UTF8);
+                FileEncodingInfo encInfo;
+                string content = IncrementalPatchEngine.ReadFilePreservingEncoding(norm, out encInfo);
                 sb.Append("--- FILE: ").Append(rawPath).Append(" ---\n").Append(content).Append("\n--- END FILE: ").Append(rawPath).Append(" ---\n\n");
             }
             return sb.ToString();
@@ -1463,6 +1471,29 @@ namespace LoomC
             int timeoutSec,
             bool openConsole,
             string liveDir)
+        {
+            return RunCompletion(cfg, task, contextFiles, caller, project, title,
+                conversationId, conversationTitle, stage, reasoningEffort,
+                temperature, maxTokens, timeoutSec, openConsole, liveDir, "");
+        }
+
+        public static McpWorkerResult RunCompletion(
+            McpBackendConfig cfg,
+            string task,
+            IList<string> contextFiles,
+            string caller,
+            string project,
+            string title,
+            string conversationId,
+            string conversationTitle,
+            string stage,
+            string reasoningEffort,
+            double temperature,
+            int maxTokens,
+            int timeoutSec,
+            bool openConsole,
+            string liveDir,
+            string sessionId)
         {
             McpWorkerResult result = new McpWorkerResult();
             string jobsDir = string.IsNullOrEmpty(liveDir) ? McpPaths.LiveJobsDir : liveDir;
@@ -1638,9 +1669,18 @@ namespace LoomC
                 }, null, 250, 250);
                 try
                 {
-                using (HttpClient client = new HttpClient())
+                using (HttpClient client = NewLocalHttpClient())
                 {
                     client.Timeout = Timeout.InfiniteTimeSpan;
+                    bool includeStreamOpts = true;
+                    for (int tryIdx = 0; tryIdx < 2; tryIdx++)
+                    {
+                    if (!includeStreamOpts)
+                    {
+                        payload.Remove("stream_options");
+                        payloadJson = McpJson.Serialize(payload);
+                    }
+                    bool retryWithoutStreamOpts = false;
                     try
                     {
                         HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, endpointUrl);
@@ -1649,6 +1689,10 @@ namespace LoomC
                         if (!string.IsNullOrEmpty(apiKey))
                         {
                             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                        }
+                        if (!string.IsNullOrEmpty(sessionId))
+                        {
+                            req.Headers.TryAddWithoutValidation("x-session-id", sessionId);
                         }
 
                         HttpResponseMessage resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
@@ -1673,7 +1717,17 @@ namespace LoomC
                             {
                                 body = body.Substring(0, 2000);
                             }
-                            httpError = "HTTP " + (int)resp.StatusCode + ": " + body;
+                            int code = (int)resp.StatusCode;
+                            if (tryIdx == 0 && includeStreamOpts && (code == 400 || code == 422) &&
+                                body != null && body.IndexOf("stream_options", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                includeStreamOpts = false;
+                                retryWithoutStreamOpts = true;
+                            }
+                            else
+                            {
+                                httpError = "HTTP " + code + ": " + body;
+                            }
                         }
                         else
                         {
@@ -1866,6 +1920,11 @@ namespace LoomC
                         {
                             httpError = exc.GetType().Name + ": " + exc.Message;
                         }
+                    }
+                    if (!retryWithoutStreamOpts)
+                    {
+                        break;
+                    }
                     }
                 }
                 }
@@ -2167,6 +2226,90 @@ namespace LoomC
 
         // ----- 验收 / 列表 / 省流账本 -----
 
+        private static readonly object _ledgerRevokeLock = new object();
+
+        private static void RevokeJobFromLedger(string liveDir, Dictionary<string, object> jobData)
+        {
+            if (string.IsNullOrEmpty(liveDir) || jobData == null)
+            {
+                return;
+            }
+            string jid = McpJson.GetString(jobData, "job_id", "").Trim();
+            if (jid.Length == 0)
+            {
+                return;
+            }
+            try
+            {
+                DirectoryInfo d1 = Directory.GetParent(Path.GetFullPath(liveDir));
+                DirectoryInfo d2 = d1 != null ? d1.Parent : null;
+                if (d2 == null)
+                {
+                    return;
+                }
+                string ledgerPath = Path.Combine(d2.FullName, "savings_ledger.json");
+                if (!File.Exists(ledgerPath))
+                {
+                    return;
+                }
+                lock (_ledgerRevokeLock)
+                {
+                    Dictionary<string, object> ledger = McpJson.DeserializeDict(File.ReadAllText(ledgerPath, Encoding.UTF8));
+                    if (ledger == null)
+                    {
+                        return;
+                    }
+                    IList recIds = GetObj(ledger, "recorded_job_ids") as IList;
+                    if (recIds == null)
+                    {
+                        return;
+                    }
+                    List<object> kept = new List<object>();
+                    bool found = false;
+                    foreach (object item in recIds)
+                    {
+                        string s = item != null ? item.ToString() : "";
+                        if (string.Equals(s, jid, StringComparison.OrdinalIgnoreCase))
+                        {
+                            found = true;
+                            continue;
+                        }
+                        if (s.Length > 0)
+                        {
+                            kept.Add(s);
+                        }
+                    }
+                    if (!found)
+                    {
+                        return;
+                    }
+                    ledger["recorded_job_ids"] = kept;
+                    Dictionary<string, object> days = GetObj(ledger, "days") as Dictionary<string, object>;
+                    string started = McpJson.GetString(jobData, "started_at", "");
+                    string dayKey = started.Length >= 10 ? started.Substring(0, 10) : DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    if (days != null && days.ContainsKey(dayKey))
+                    {
+                        Dictionary<string, object> bucket = days[dayKey] as Dictionary<string, object>;
+                        if (bucket != null)
+                        {
+                            Dictionary<string, object> metrics = GetObj(jobData, "metrics") as Dictionary<string, object>;
+                            long inTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "prompt_tokens"))) : 0L;
+                            long outTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "completion_tokens"))) : 0L;
+                            long cacheTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "cached_tokens"))) : 0L;
+                            bucket["jobs"] = Math.Max(0L, ToLong(GetObj(bucket, "jobs")) - 1L);
+                            bucket["input_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "input_tokens")) - inTok);
+                            bucket["output_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "output_tokens")) - outTok);
+                            bucket["cached_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "cached_tokens")) - cacheTok);
+                        }
+                    }
+                    McpPaths.AtomicWriteJson(ledgerPath, ledger);
+                }
+            }
+            catch
+            {
+            }
+        }
+
         public static Dictionary<string, object> RecordVerify(string liveDir, string jobId, string result, string note)
         {
             string[] valid = new string[] { "pass", "retry", "fail" };
@@ -2230,6 +2373,10 @@ namespace LoomC
             target["detail"] = detail;
 
             McpPaths.AtomicWriteJson(jobPath, data);
+            if (result == "fail")
+            {
+                RevokeJobFromLedger(liveDir, data);
+            }
             return data;
         }
 

@@ -449,6 +449,47 @@ namespace LoomC
             return PathGuardResult.Allow(rawPath);
         }
 
+        private static string FindGitRoot(string startDir)
+        {
+            string cur = startDir;
+            for (int i = 0; i < 32 && !string.IsNullOrEmpty(cur); i++)
+            {
+                string gitMarker = Path.Combine(cur, ".git");
+                if (Directory.Exists(gitMarker) || File.Exists(gitMarker))
+                {
+                    try { return NormalizeWorkspaceRoot(cur); }
+                    catch { return null; }
+                }
+                string parent = Path.GetDirectoryName(cur);
+                if (parent == cur)
+                {
+                    break;
+                }
+                cur = parent;
+            }
+            return null;
+        }
+
+        private static bool IsWithinNormalizedRoot(string normRoot, string rawPath)
+        {
+            if (string.IsNullOrEmpty(normRoot) || string.IsNullOrEmpty(rawPath))
+            {
+                return false;
+            }
+            string candidate;
+            try { candidate = Path.GetFullPath(rawPath); }
+            catch { return false; }
+            string resolved;
+            string err;
+            if (!TryResolvePhysical(candidate, out resolved, out err))
+            {
+                return false;
+            }
+            string rootNoTrail = normRoot.TrimEnd('\\');
+            return string.Equals(resolved, rootNoTrail, StringComparison.OrdinalIgnoreCase) ||
+                resolved.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase);
+        }
+
         // ----- 工单工作区自动锁定 -----
         public static string InferJobWorkspaceRoot(string verifyCwd, string writeToFile)
         {
@@ -474,7 +515,20 @@ namespace LoomC
             {
                 try
                 {
-                    return NormalizeWorkspaceRoot(verifyCwd);
+                    string normCwd = NormalizeWorkspaceRoot(verifyCwd);
+                    if (!string.IsNullOrEmpty(writeToFile) && writeToFile.Trim().Length > 0)
+                    {
+                        string wf = McpPaths.ExpandUser(writeToFile.Trim());
+                        if (Path.IsPathRooted(wf) && !IsWithinNormalizedRoot(normCwd, wf))
+                        {
+                            string gitV = FindGitRoot(normCwd.TrimEnd('\\'));
+                            if (!string.IsNullOrEmpty(gitV) && IsWithinNormalizedRoot(gitV, wf))
+                            {
+                                return gitV;
+                            }
+                        }
+                    }
+                    return normCwd;
                 }
                 catch
                 {
@@ -486,16 +540,18 @@ namespace LoomC
             {
                 try
                 {
-                    string full = Path.GetFullPath(writeToFile);
+                    string expanded = McpPaths.ExpandUser(writeToFile.Trim());
+                    string full = Path.GetFullPath(expanded);
                     string dir = Path.GetDirectoryName(full);
-                    string cur = dir;
-                    for (int i = 0; i < 32 && !string.IsNullOrEmpty(cur); i++)
+                    string gitW = FindGitRoot(dir);
+                    if (!string.IsNullOrEmpty(gitW))
                     {
-                        string gitMarker = Path.Combine(cur, ".git");
-                        if (Directory.Exists(gitMarker) || File.Exists(gitMarker))
-                        {
-                            return NormalizeWorkspaceRoot(cur);
-                        }
+                        return gitW;
+                    }
+                    // 非 Git 目录新建嵌套子目录时，沿祖先找到最近已存在目录作为规范化根
+                    string cur = dir;
+                    while (!string.IsNullOrEmpty(cur) && !Directory.Exists(cur))
+                    {
                         string parent = Path.GetDirectoryName(cur);
                         if (parent == cur)
                         {
@@ -503,9 +559,9 @@ namespace LoomC
                         }
                         cur = parent;
                     }
-                    if (!string.IsNullOrEmpty(dir))
+                    if (!string.IsNullOrEmpty(cur) && Directory.Exists(cur))
                     {
-                        return NormalizeWorkspaceRoot(dir);
+                        return NormalizeWorkspaceRoot(cur);
                     }
                 }
                 catch

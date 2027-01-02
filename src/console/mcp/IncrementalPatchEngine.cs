@@ -97,12 +97,12 @@ namespace LoomC
                 }
             }
 
-            // (a) SEARCH / REPLACE 块解析（围栏内或独立出现均可）
+            // (a) SEARCH / REPLACE 块解析（围栏内或独立出现均可；不额外附带尾随 \n，兼容无尾换行文件末行）
             string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
             bool inSearch = false;
             bool inReplace = false;
-            StringBuilder searchSb = new StringBuilder();
-            StringBuilder replaceSb = new StringBuilder();
+            List<string> searchLines = new List<string>();
+            List<string> replaceLines = new List<string>();
 
             foreach (string line in lines)
             {
@@ -110,10 +110,10 @@ namespace LoomC
 
                 if (!inSearch && !inReplace)
                 {
-                    if (t.StartsWith("<<<<<<<") && t.IndexOf("SEARCH", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (t.StartsWith("<<<<<") && t.IndexOf("SEARCH", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         inSearch = true;
-                        searchSb.Clear();
+                        searchLines.Clear();
                     }
                     continue;
                 }
@@ -124,10 +124,10 @@ namespace LoomC
                     {
                         inSearch = false;
                         inReplace = true;
-                        replaceSb.Clear();
+                        replaceLines.Clear();
                         continue;
                     }
-                    if (t.StartsWith(">>>>>>>"))
+                    if (t.StartsWith(">>>>>"))
                     {
                         // 缺少 ======= 分隔行
                         result.Truncated = true;
@@ -135,16 +135,16 @@ namespace LoomC
                         result.Error = "Unclosed SEARCH/REPLACE block";
                         return result;
                     }
-                    searchSb.Append(line).Append('\n');
+                    searchLines.Add(line);
                     continue;
                 }
 
                 // inReplace
-                if (t.StartsWith(">>>>>>>") && t.IndexOf("REPLACE", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (t.StartsWith(">>>>>") && t.IndexOf("REPLACE", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     inReplace = false;
-                    string searchStr = searchSb.ToString();
-                    string replaceStr = replaceSb.ToString();
+                    string searchStr = string.Join("\n", searchLines.ToArray());
+                    string replaceStr = string.Join("\n", replaceLines.ToArray());
                     if (searchStr.Trim().Length == 0)
                     {
                         result.Ok = false;
@@ -159,7 +159,7 @@ namespace LoomC
                     result.Hunks.Add(hunk);
                     continue;
                 }
-                replaceSb.Append(line).Append('\n');
+                replaceLines.Add(line);
             }
 
             if (inSearch || inReplace)
@@ -183,11 +183,11 @@ namespace LoomC
 
         private static bool IsSeparatorLine(string trimmedLine)
         {
-            if (trimmedLine.Length < 7)
+            if (trimmedLine.Length < 5)
             {
                 return false;
             }
-            if (!trimmedLine.StartsWith("======="))
+            if (!trimmedLine.StartsWith("====="))
             {
                 return false;
             }

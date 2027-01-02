@@ -370,6 +370,37 @@ class TestMcpEndToEnd(unittest.TestCase):
             # trailing newline, so the written file has no final "\n".
             self.assertEqual(fh.read(), "def hello():\n    return 'world'")
 
+    def test_search_replace_containing_json_array_not_hijacked(self):
+        orig = 'items = [{"id": 1}]\n'
+        patch_out = (
+            "```patch\n"
+            "<<<<<<< SEARCH\n"
+            'items = [{"id": 1}]\n'
+            "=======\n"
+            'items = [{"id": 1}, {"id": 2}]\n'
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+        parsed = pe.parse_patches(patch_out, expected_file_path="demo.py")
+        self.assertTrue(parsed.ok, parsed.error)
+        self.assertEqual(len(parsed.hunks), 1)
+        applied = pe.apply_hunks(orig, parsed.hunks)
+        self.assertTrue(applied.ok, applied.error)
+        self.assertEqual(applied.patched_text, 'items = [{"id": 1}, {"id": 2}]\n')
+
+    def test_local_worker_context_block_decodes_gbk_and_utf16(self):
+        import local_worker as lw
+
+        gbk_file = os.path.join(self.root, "gbk_doc.py")
+        utf16_file = os.path.join(self.root, "utf16_doc.py")
+        with open(gbk_file, "wb") as fh:
+            fh.write("# 中文注释 GBK\nx = 1\n".encode("gbk"))
+        with open(utf16_file, "wb") as fh:
+            fh.write(b"\xff\xfe" + "# 中文注释 UTF16\ny = 2\n".encode("utf-16-le"))
+        block = lw._build_context_block([gbk_file, utf16_file])
+        self.assertIn("中文注释 GBK", block)
+        self.assertIn("中文注释 UTF16", block)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

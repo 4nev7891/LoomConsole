@@ -878,8 +878,8 @@ namespace LoomC
                 throw new ArgumentException("task is required");
             }
 
-            string writeToFile = McpJson.GetString(args, "write_to_file", "").Trim();
-            string editFile = McpJson.GetString(args, "edit_file", "").Trim();
+            string writeToFile = McpPaths.ExpandUser(McpJson.GetString(args, "write_to_file", "").Trim());
+            string editFile = McpPaths.ExpandUser(McpJson.GetString(args, "edit_file", "").Trim());
             if (writeToFile.Length > 0 && editFile.Length > 0)
             {
                 Dictionary<string, object> err = new Dictionary<string, object>();
@@ -1004,7 +1004,12 @@ namespace LoomC
             string caller = McpJson.GetString(args, "caller", "mcp");
             string project = McpJson.GetString(args, "project", "").Trim();
             string title = McpJson.GetString(args, "title", "");
+            string sessionId = McpJson.GetString(args, "session_id", "").Trim();
             string convId = McpJson.GetString(args, "conversation_id", "").Trim();
+            if (convId.Length == 0 && sessionId.Length > 0)
+            {
+                convId = sessionId;
+            }
             string convTitle = McpJson.GetString(args, "conversation_title", "").Trim();
             string stage = McpJson.GetString(args, "stage", "execute");
             string rawReasoning = McpJson.GetString(args, "reasoning_effort", "").Trim().ToLowerInvariant();
@@ -1036,6 +1041,7 @@ namespace LoomC
             int linesAdded = 0;
             int linesRemoved = 0;
             string checkpointId = "";
+            string firstCheckpointId = "";
             string writeError = "";
             McpWorkerResult wr = null;
 
@@ -1052,7 +1058,7 @@ namespace LoomC
                 writeError = "";
 
                 wr = McpBackendClient.RunCompletion(cfg, currentTask, contextFiles, caller, project, title,
-                    convId, convTitle, stage, reasoning, temperature, maxTokens, effTimeout, openConsole, liveDir);
+                    convId, convTitle, stage, reasoning, temperature, maxTokens, effTimeout, openConsole, liveDir, sessionId);
                 jobId = wr.JobId ?? "";
                 content = wr.Content ?? "";
                 string workerStatus = wr.Status;
@@ -1170,6 +1176,10 @@ namespace LoomC
                         {
                             FileCheckpointStore.CompleteAfterWrite(cpRec, cpRoot, 50, 100L * 1024L * 1024L, 14);
                             checkpointId = cpRec.CheckpointId ?? "";
+                            if (firstCheckpointId.Length == 0 && checkpointId.Length > 0)
+                            {
+                                firstCheckpointId = checkpointId;
+                            }
                         }
                         catch { }
                     }
@@ -1302,11 +1312,6 @@ namespace LoomC
                 break;
             }
 
-            if (jobId.Length > 0 && verifyCmd.Length > 0 && passed != null)
-            {
-                RecordVerifySafe(liveDir, jobId, passed == true ? "pass" : "fail", Tail(verifyTail, 200));
-            }
-
             long localComp = 0;
             if (wr != null && wr.Metrics != null)
             {
@@ -1322,8 +1327,21 @@ namespace LoomC
             bool okFlag = wr != null && wr.ReturnCode == 0 &&
                 (targetFileArg.Length == 0 || (writtenFile.Length > 0 && writeError.Length == 0)) &&
                 !(passed == false);
-            long savedOut = okFlag ? localComp : 0;
             string statusBadge = wr != null && !string.IsNullOrEmpty(wr.Status) ? wr.Status : (wr != null && wr.ReturnCode == 0 ? "DONE" : "ERROR");
+            if (jobId.Length > 0)
+            {
+                if (verifyCmd.Length > 0 && passed != null)
+                {
+                    RecordVerifySafe(liveDir, jobId, passed == true ? "pass" : "fail", Tail(verifyTail, 200));
+                }
+                else if (!okFlag)
+                {
+                    string failNote = writeError.Length > 0 ? writeError : (verifyTail.Length > 0 ? verifyTail : statusBadge);
+                    RecordVerifySafe(liveDir, jobId, "fail", Tail(failNote, 200));
+                }
+            }
+            long savedOut = okFlag ? localComp : 0;
+            string effectiveCheckpointId = firstCheckpointId.Length > 0 ? firstCheckpointId : checkpointId;
             string editModeName = isPatchMode ? "patch" : (writeToFile.Length > 0 ? "write" : "none");
             string compactVerifyTail = (writeError.Length > 0 && verifyTail == writeError) ? "" : verifyTail;
             if (compactVerifyTail.Length > 0)
@@ -1347,7 +1365,7 @@ namespace LoomC
                     outDict["hunks_applied"] = hunksApplied;
                     outDict["lines_added"] = linesAdded;
                     outDict["lines_removed"] = linesRemoved;
-                    if (checkpointId.Length > 0) { outDict["checkpoint_id"] = checkpointId; }
+                    if (effectiveCheckpointId.Length > 0) { outDict["checkpoint_id"] = effectiveCheckpointId; }
                 }
                 if (passed.HasValue) { outDict["verify_passed"] = passed.Value; }
                 if (compactVerifyTail.Length > 0) { outDict["verify_tail"] = compactVerifyTail; }
@@ -1374,7 +1392,7 @@ namespace LoomC
                     outDict["hunks_applied"] = hunksApplied;
                     outDict["lines_added"] = linesAdded;
                     outDict["lines_removed"] = linesRemoved;
-                    if (checkpointId.Length > 0) { outDict["checkpoint_id"] = checkpointId; }
+                    if (effectiveCheckpointId.Length > 0) { outDict["checkpoint_id"] = effectiveCheckpointId; }
                 }
                 outDict["verify_passed"] = passed;
                 string finalError = writeError;
@@ -1436,7 +1454,12 @@ namespace LoomC
             string caller = McpJson.GetString(args, "caller", "mcp");
             string project = McpJson.GetString(args, "project", "").Trim();
             string title = McpJson.GetString(args, "title", "");
+            string sessionId = McpJson.GetString(args, "session_id", "").Trim();
             string convId = McpJson.GetString(args, "conversation_id", "").Trim();
+            if (convId.Length == 0 && sessionId.Length > 0)
+            {
+                convId = sessionId;
+            }
             string convTitle = McpJson.GetString(args, "conversation_title", "").Trim();
             int maxTokens = McpJson.GetInt(args, "max_tokens", 2048);
             string reasoning = McpJson.GetString(args, "reasoning_effort", "none");

@@ -593,6 +593,7 @@ namespace LoomC
                 int idx = Math.Max(0, Math.Min(secVals.Length - 1, dd.SelectedIndex));
                 _prefs.WorkerTimeoutSec = secVals[idx];
                 SaveAndNotify();
+                SyncAgentConfigsBackground(_prefs.McpMode);
             };
             parent.Controls.Add(dd);
 
@@ -664,6 +665,18 @@ namespace LoomC
                 try
                 {
                     AgentConfigWriter.SyncAllConnectedRules(null, AppPaths.PrefsPath, level);
+                }
+                catch { }
+            });
+        }
+
+        private static void SyncAgentConfigsBackground(string mcpMode)
+        {
+            Task.Run(delegate
+            {
+                try
+                {
+                    AgentConfigWriter.ReconfigureConnectedAgents(mcpMode, null, AppPaths.PrefsPath);
                 }
                 catch { }
             });

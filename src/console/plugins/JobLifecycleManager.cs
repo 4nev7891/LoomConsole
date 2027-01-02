@@ -139,11 +139,37 @@ namespace LoomC
                     }
                     Dictionary<string, object> days = root["days"] as Dictionary<string, object>;
 
-                    int added = 0;
+                    int changed = 0;
+                    HashSet<string> liveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (JobSummary j in jobs)
                     {
-                        if (j == null || j.IsActive() || string.IsNullOrEmpty(j.JobId)) continue;
-                        if (IsFailedJob(j)) continue;
+                        if (j == null || string.IsNullOrEmpty(j.JobId)) continue;
+                        liveIds.Add(j.JobId);
+                        if (j.IsActive()) continue;
+                        if (IsFailedJob(j))
+                        {
+                            // Self-heal: if a job was previously recorded before verify=fail arrived, deduct it.
+                            if (recorded.Contains(j.JobId))
+                            {
+                                recorded.Remove(j.JobId);
+                                for (int oi = orderedIds.Count - 1; oi >= 0; oi--)
+                                {
+                                    if (string.Equals(orderedIds[oi], j.JobId, StringComparison.OrdinalIgnoreCase))
+                                        orderedIds.RemoveAt(oi);
+                                }
+                                string fKey = DayKey(JobDate(j));
+                                Dictionary<string, object> fBucket = days.ContainsKey(fKey) ? days[fKey] as Dictionary<string, object> : null;
+                                if (fBucket != null)
+                                {
+                                    fBucket["jobs"] = Math.Max(0, ToInt(fBucket["jobs"]) - 1);
+                                    fBucket["input_tokens"] = Math.Max(0L, ToLong(fBucket["input_tokens"]) - Math.Max(0, (long)j.PromptTokens));
+                                    fBucket["output_tokens"] = Math.Max(0L, ToLong(fBucket["output_tokens"]) - Math.Max(0, (long)j.CompletionTokens));
+                                    fBucket["cached_tokens"] = Math.Max(0L, ToLong(fBucket["cached_tokens"]) - Math.Max(0, (long)j.CachedTokens));
+                                }
+                                changed++;
+                            }
+                            continue;
+                        }
                         if (recorded.Contains(j.JobId)) continue;
                         recorded.Add(j.JobId);
                         orderedIds.Add(j.JobId);
@@ -163,12 +189,27 @@ namespace LoomC
                         bucket["input_tokens"] = ToLong(bucket["input_tokens"]) + Math.Max(0, (long)j.PromptTokens);
                         bucket["output_tokens"] = ToLong(bucket["output_tokens"]) + Math.Max(0, (long)j.CompletionTokens);
                         bucket["cached_tokens"] = ToLong(bucket["cached_tokens"]) + Math.Max(0, (long)j.CachedTokens);
-                        added++;
+                        changed++;
                     }
-                    if (added == 0) return false;
+                    if (changed == 0) return false;
 
                     if (orderedIds.Count > MaxRecordedIds)
-                        orderedIds = orderedIds.GetRange(orderedIds.Count - MaxRecordedIds, MaxRecordedIds);
+                    {
+                        // Evict oldest IDs no longer present on disk first so live files are never double-counted.
+                        int excess = orderedIds.Count - MaxRecordedIds;
+                        List<string> pruned = new List<string>(orderedIds.Count);
+                        for (int oi = 0; oi < orderedIds.Count; oi++)
+                        {
+                            string id = orderedIds[oi];
+                            if (excess > 0 && !liveIds.Contains(id))
+                            {
+                                excess--;
+                                continue;
+                            }
+                            pruned.Add(id);
+                        }
+                        orderedIds = pruned;
+                    }
 
                     Dictionary<string, object> outRoot = new Dictionary<string, object>();
                     outRoot["version"] = 1;

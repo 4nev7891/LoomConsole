@@ -822,7 +822,7 @@ namespace LoomC
                 if (a == null) continue;
                 if (isChecked && !a.Connected)
                 {
-                    ConfigOpResult r = AgentConfigWriter.InstallAgent(a.ConfigPath, a.Format, _launchSpec);
+                    ConfigOpResult r = AgentConfigWriter.InstallAgent(a.ConfigPath, a.Format, _launchSpec, AppPaths.PrefsPath);
                     if (r.Ok)
                     {
                         if (!a.IsCustom)
@@ -862,7 +862,7 @@ namespace LoomC
             {
                 _launchSpec = AgentConfigWriter.ResolveLaunchSpec(_prefs.McpMode, null, null, null);
                 AgentConfigInfo ag = AgentConfigWriter.AddCustomAgent(name, path, fmt, AppPaths.PrefsPath);
-                ConfigOpResult r = AgentConfigWriter.InstallAgent(ag.ConfigPath, ag.Format, _launchSpec);
+                ConfigOpResult r = AgentConfigWriter.InstallAgent(ag.ConfigPath, ag.Format, _launchSpec, AppPaths.PrefsPath);
                 _txtName.Text = ""; _txtPath.Text = "";
                 ReloadAgents();
                 if (r.Ok)

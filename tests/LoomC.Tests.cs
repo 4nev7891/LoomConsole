@@ -145,6 +145,8 @@ namespace LoomC.Tests
             actions.Add(new Action(TestDshCordisYamlConnectAndUninstall));
             names.Add("TestMcpAuditHardeningAndDualTrackParity");
             actions.Add(new Action(TestMcpAuditHardeningAndDualTrackParity));
+            names.Add("TestV112AuditHardeningRegressions");
+            actions.Add(new Action(TestV112AuditHardeningRegressions));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -2076,6 +2078,190 @@ namespace LoomC.Tests
             finally
             {
                 try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 27. v1.1.2 深度审计回归：无尾换行末行补丁 / 引号 PATH 防崩 /
+        //     跨目录同仓工作区与非 Git 新建子目录 / 账本 fail 回滚 /
+        //     stream_options 降级 + x-session-id + GBK context 解码
+        // ------------------------------------------------------------------
+
+        private static void TestV112AuditHardeningRegressions()
+        {
+            string temp = NewTempDir();
+            UTF8Encoding utf8 = new UTF8Encoding(false);
+            string origPathEnv = Environment.GetEnvironmentVariable("PATH");
+            try
+            {
+                // 1) 无尾换行文件的末行 SEARCH/REPLACE 补丁必须匹配成功
+                string noEofOrig = "first = 1\nlast = 2";
+                PatchParseResult pNoEof = IncrementalPatchEngine.ParsePatches(
+                    "<<<<<<< SEARCH\nlast = 2\n=======\nlast = 99\n>>>>>>> REPLACE", "noeof.py");
+                AssertTrue(pNoEof.Ok && pNoEof.Hunks.Count == 1, "无尾换行末行补丁应解析成功");
+                PatchApplyResult aNoEof = IncrementalPatchEngine.ApplyHunks(noEofOrig, pNoEof.Hunks);
+                AssertTrue(aNoEof.Ok, "无尾换行末行补丁应应用成功: " + aNoEof.Error);
+                AssertEqual("first = 1\nlast = 99", aNoEof.PatchedText, "末行应精准替换且不破坏内容");
+
+                // 2) Windows PATH 含双引号不得抛 ArgumentException
+                Environment.SetEnvironmentVariable("PATH", "\"C:\\NonExistent Quoted Dir\\\";" + (origPathEnv ?? ""));
+                PythonProbeResult quotedProbe = AgentConfigWriter.DetectPython(null, temp, delegate(string e, string a) { return ""; });
+                AssertTrue(quotedProbe != null, "含双引号的 PATH 探测不应崩溃");
+
+                // 3) AddCustomAgent 连续 4 次同名去重 + InstallAgent 透传 prefsPath 超时
+                string prefsPath = Path.Combine(temp, "console_prefs.json");
+                File.WriteAllText(prefsPath, "{\"worker_timeout_sec\":600,\"custom_agents\":[]}", utf8);
+                AgentConfigInfo c1 = AgentConfigWriter.AddCustomAgent("My Tool", Path.Combine(temp, "c1.json"), "json", prefsPath);
+                AgentConfigInfo c2 = AgentConfigWriter.AddCustomAgent("My Tool", Path.Combine(temp, "c2.json"), "json", prefsPath);
+                AgentConfigInfo c3 = AgentConfigWriter.AddCustomAgent("My Tool", Path.Combine(temp, "c3.json"), "json", prefsPath);
+                AgentConfigInfo c4 = AgentConfigWriter.AddCustomAgent("My Tool", Path.Combine(temp, "c4.json"), "json", prefsPath);
+                AssertEqual("my-tool", c1.Id, "第 1 个自定义 ID");
+                AssertEqual("my-tool-2", c2.Id, "第 2 个自定义 ID");
+                AssertEqual("my-tool-3", c3.Id, "第 3 个自定义 ID");
+                AssertEqual("my-tool-4", c4.Id, "第 4 个自定义 ID（验证 while 去重）");
+
+                McpLaunchSpec spec = new McpLaunchSpec();
+                spec.Mode = "native";
+                spec.Command = @"C:\Tools\LoomC.exe";
+                spec.Args = new string[] { "--mcp" };
+                string codexCfg = Path.Combine(temp, ".codex", "config.toml");
+                AgentConfigWriter.InstallAgent(codexCfg, "toml", spec, prefsPath);
+                AssertTrue(File.ReadAllText(codexCfg, utf8).IndexOf("tool_timeout_sec = 600", StringComparison.Ordinal) >= 0,
+                    "InstallAgent 应按 prefsPath 写入 tool_timeout_sec=600");
+
+                // 4) 同仓跨目录 verify_cwd=tests + write_to_file=src/a.py 应提升至共享 .git 根；非 Git 新建嵌套子目录应放行
+                string repoDir = Path.Combine(temp, "repo");
+                Directory.CreateDirectory(Path.Combine(repoDir, ".git"));
+                string repoSrc = Path.Combine(repoDir, "src");
+                string repoTests = Path.Combine(repoDir, "tests");
+                Directory.CreateDirectory(repoSrc);
+                Directory.CreateDirectory(repoTests);
+                string targetInSrc = Path.Combine(repoSrc, "a.py");
+                string wsShared = WorkspacePathGuard.InferJobWorkspaceRoot(repoTests, targetInSrc, null);
+                PathGuardResult sharedRes = WorkspacePathGuard.ValidatePath(wsShared, targetInSrc, true);
+                AssertTrue(sharedRes.Allowed, "同仓跨目录写入应放行: " + sharedRes.Reason);
+
+                string outsideTarget = Path.Combine(temp, "outside.py");
+                string wsOut = WorkspacePathGuard.InferJobWorkspaceRoot(repoTests, outsideTarget, null);
+                PathGuardResult outRes = WorkspacePathGuard.ValidatePath(wsOut, outsideTarget, true);
+                AssertTrue(!outRes.Allowed, "仓外路径仍应被拦截");
+
+                string nonGitNewFile = Path.Combine(temp, "plain_proj", "nested", "deep", "new.txt");
+                string wsNew = WorkspacePathGuard.InferJobWorkspaceRoot("", nonGitNewFile, null);
+                PathGuardResult newRes = WorkspacePathGuard.ValidatePath(wsNew, nonGitNewFile, true);
+                AssertTrue(newRes.Allowed, "非 Git 目录新建不存在的嵌套子目录文件应放行: " + newRes.Reason);
+
+                // 5) RecordVerify("fail") 必须从已记账的 savings_ledger.json 撤回扣减
+                string dataDir = Path.Combine(temp, "ledger_data");
+                string liveDir = Path.Combine(dataDir, "live", "jobs");
+                Directory.CreateDirectory(liveDir);
+                string today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                File.WriteAllText(Path.Combine(liveDir, "J-rev-1.json"),
+                    "{\"job_id\":\"J-rev-1\",\"state\":\"done\",\"started_at\":\"" + today + "T10:00:00\",\"metrics\":{\"prompt_tokens\":1000,\"completion_tokens\":500,\"cached_tokens\":200}}",
+                    utf8);
+                File.WriteAllText(Path.Combine(dataDir, "savings_ledger.json"),
+                    "{\"version\":1,\"recorded_job_ids\":[\"J-rev-1\"],\"days\":{\"" + today + "\":{\"jobs\":1,\"input_tokens\":1000,\"output_tokens\":500,\"cached_tokens\":200}}}",
+                    utf8);
+                McpBackendClient.RecordVerify(liveDir, "J-rev-1", "fail", "bad output");
+                Dictionary<string, object> sumAfterFail = McpBackendClient.SummarizeTokenSavings(liveDir);
+                AssertEqual(0, McpJson.GetInt(sumAfterFail, "total_jobs", -1), "verify=fail 后账本应扣回工单数");
+                AssertEqual(0, McpJson.GetInt(sumAfterFail, "saved_output_tokens", -1), "verify=fail 后账本应扣回输出 token");
+
+                // 6) RunCompletion：stream_options 400 降级重试 + x-session-id 透传 + GBK context 无乱码
+                string gbkPath = Path.Combine(temp, "gbk_ctx.txt");
+                File.WriteAllBytes(gbkPath, Encoding.GetEncoding(936).GetBytes("你好GBK上下文"));
+                int reqCount = 0;
+                string secondReqHeaders = "";
+                string secondReqBody = "";
+                TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                System.Threading.Tasks.Task srvTask = System.Threading.Tasks.Task.Run(delegate
+                {
+                    try
+                    {
+                        for (int turn = 0; turn < 2; turn++)
+                        {
+                            using (TcpClient cli = listener.AcceptTcpClient())
+                            using (NetworkStream ns = cli.GetStream())
+                            {
+                                byte[] buf = new byte[65536];
+                                int total = 0;
+                                string raw = "";
+                                int hdrEnd = -1;
+                                int contentLen = -1;
+                                while (total < buf.Length)
+                                {
+                                    int n = ns.Read(buf, total, buf.Length - total);
+                                    if (n <= 0) break;
+                                    total += n;
+                                    raw = Encoding.UTF8.GetString(buf, 0, total);
+                                    if (hdrEnd < 0)
+                                    {
+                                        hdrEnd = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                                        if (hdrEnd >= 0)
+                                        {
+                                            System.Text.RegularExpressions.Match cm = System.Text.RegularExpressions.Regex.Match(
+                                                raw.Substring(0, hdrEnd), @"Content-Length:\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                                            if (cm.Success) int.TryParse(cm.Groups[1].Value, out contentLen);
+                                        }
+                                    }
+                                    if (hdrEnd >= 0 && contentLen >= 0 && (total - (hdrEnd + 4)) >= contentLen) break;
+                                }
+                                reqCount++;
+                                if (turn == 0)
+                                {
+                                    string errBody = "{\"error\":\"unknown field stream_options\"}";
+                                    byte[] errBytes = Encoding.UTF8.GetBytes(errBody);
+                                    string hdr400 = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: " + errBytes.Length + "\r\nConnection: close\r\n\r\n";
+                                    byte[] h4 = Encoding.ASCII.GetBytes(hdr400);
+                                    ns.Write(h4, 0, h4.Length);
+                                    ns.Write(errBytes, 0, errBytes.Length);
+                                    ns.Flush();
+                                }
+                                else
+                                {
+                                    if (hdrEnd >= 0)
+                                    {
+                                        secondReqHeaders = raw.Substring(0, hdrEnd);
+                                        secondReqBody = raw.Substring(hdrEnd + 4);
+                                    }
+                                    string sse = "data: {\"choices\":[{\"delta\":{\"content\":\"FALLBACK OK\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n";
+                                    byte[] sseBytes = Encoding.UTF8.GetBytes(sse);
+                                    string hdr200 = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " + sseBytes.Length + "\r\nConnection: close\r\n\r\n";
+                                    byte[] h2 = Encoding.ASCII.GetBytes(hdr200);
+                                    ns.Write(h2, 0, h2.Length);
+                                    ns.Write(sseBytes, 0, sseBytes.Length);
+                                    ns.Flush();
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally { try { listener.Stop(); } catch { } }
+                });
+                McpBackendConfig fbCfg = new McpBackendConfig();
+                fbCfg.Id = "fb";
+                fbCfg.BaseUrl = "http://127.0.0.1:" + port;
+                fbCfg.ModelAlias = "m1";
+                McpWorkerResult fbRes = McpBackendClient.RunCompletion(
+                    fbCfg, "check", new string[] { gbkPath }, "test", "proj", "t",
+                    "sess-42", "", "execute", "none", 0.1, 0, 15, false, liveDir, "sess-42");
+                srvTask.Wait(4000);
+                AssertEqual(0, fbRes.ReturnCode, "stream_options 400 降级重试后应成功: " + fbRes.Error);
+                AssertEqual(2, reqCount, "应发生 1 次降级重试（共 2 次请求）");
+                AssertTrue(secondReqHeaders.IndexOf("x-session-id: sess-42", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "应透传 x-session-id 请求头");
+                AssertTrue(secondReqBody.IndexOf("stream_options", StringComparison.Ordinal) < 0,
+                    "重试请求体不应再包含 stream_options");
+                AssertTrue(secondReqBody.IndexOf("你好GBK上下文", StringComparison.Ordinal) >= 0 ||
+                    secondReqBody.IndexOf("\\u4f60\\u597dGBK", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "GBK context 文件应正确解码无乱码");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH", origPathEnv);
+                DeleteTemp(temp);
             }
         }
     }

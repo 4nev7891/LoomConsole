@@ -254,7 +254,7 @@ namespace LoomCSetup
 
     public static class InstallEngine
     {
-        public const string AppVersion = "1.1.1";
+        public const string AppVersion = "1.1.2";
 
         private static readonly char[] UnsafeDirChars = new char[] { '&', '|', '<', '>', '^', '%', '"', '\r', '\n', '\0' };
 

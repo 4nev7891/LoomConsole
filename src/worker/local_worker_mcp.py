@@ -963,12 +963,6 @@ def _tool_dispatch_local_worker_inner(
             break
         break
 
-    if job_id and verify_cmd and passed is not None:
-        try:
-            wb.record_verify(live_dir, job_id, "pass" if passed else "fail", verify_tail[:200])
-        except Exception:
-            pass
-
     local_comp = int(metrics.get("completion_tokens") or 0)
     cur_level = load_participation_level()
     receipt_summary = ((metrics.get("receipt") or {}).get("summary") or "").strip()
@@ -977,6 +971,18 @@ def _tool_dispatch_local_worker_inner(
         and (not target_file_arg or (bool(written_file) and not write_error))
         and (passed is not False)
     )
+    if job_id:
+        if verify_cmd and passed is not None:
+            try:
+                wb.record_verify(live_dir, job_id, "pass" if passed else "fail", verify_tail[:200])
+            except Exception:
+                pass
+        elif not ok_flag:
+            try:
+                fail_note = (write_error or verify_tail or str(metrics.get("status") or "failed"))[:200]
+                wb.record_verify(live_dir, job_id, "fail", fail_note)
+            except Exception:
+                pass
     saved_out = local_comp if ok_flag else 0
     edit_mode_name = "patch" if is_patch_mode else ("write" if write_to_file else "none")
     compact_verify_tail = "" if (write_error and verify_tail == write_error) else verify_tail

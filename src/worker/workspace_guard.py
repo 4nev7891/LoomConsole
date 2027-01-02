@@ -225,28 +225,57 @@ def validate_workspace_path(
 # ---------------------------------------------------------------------------
 
 
+def _find_git_root(start_dir: str, max_levels: int = 32) -> str:
+    cur = os.path.abspath(start_dir)
+    for _ in range(max_levels):
+        if not cur:
+            break
+        if os.path.exists(os.path.join(cur, ".git")):
+            return os.path.realpath(cur)
+        up = os.path.dirname(cur)
+        if up == cur:
+            break
+        cur = up
+    return ""
+
+
+def _is_within_dir(root_dir: str, target_path: str) -> bool:
+    if not root_dir or not target_path:
+        return False
+    norm_r = os.path.realpath(os.path.abspath(root_dir))
+    if not norm_r.endswith(os.sep):
+        norm_r += os.sep
+    root_cmp = norm_r.rstrip(os.sep)
+    res_t = _resolve_with_ancestors(target_path)
+    if _IS_WINDOWS:
+        return res_t.lower() == root_cmp.lower() or res_t.lower().startswith(norm_r.lower())
+    return res_t == root_cmp or res_t.startswith(norm_r)
+
+
 def infer_job_workspace_root(
     verify_cwd: str = "", write_to_file: str = "", configured_root: str = ""
 ) -> str:
-    """configured_root（硬外边界）优先；否则 verify_cwd（非空且存在）；
-    再否则 write_to_file 父目录向上 6 层找 .git 根（兼容 Worktree 的 .git 文件）；
+    """configured_root（硬外边界）优先；否则 verify_cwd（若绝对目标文件与 verify_cwd 共属同一 .git 仓则放宽到该 .git 根）；
+    再否则 write_to_file 父目录向上 32 层找 .git 根（兼容 Worktree 的 .git 文件）；
     再否则返回 write_to_file 父目录。"""
     if configured_root and configured_root.strip() and os.path.isdir(configured_root.strip()):
         return os.path.realpath(os.path.abspath(configured_root.strip()))
 
     if verify_cwd and verify_cwd.strip() and os.path.isdir(verify_cwd.strip()):
-        return os.path.realpath(os.path.abspath(verify_cwd.strip()))
+        norm_cwd = os.path.realpath(os.path.abspath(verify_cwd.strip()))
+        if write_to_file and write_to_file.strip():
+            expanded_target = os.path.expanduser(write_to_file.strip())
+            if os.path.isabs(expanded_target) and not _is_within_dir(norm_cwd, expanded_target):
+                git_v = _find_git_root(norm_cwd, 32)
+                if git_v and _is_within_dir(git_v, expanded_target):
+                    return git_v
+        return norm_cwd
 
     if write_to_file and write_to_file.strip():
-        parent = os.path.dirname(os.path.abspath(write_to_file.strip()))
-        cur = parent
-        for _ in range(6):
-            if os.path.exists(os.path.join(cur, ".git")):
-                return os.path.realpath(cur)
-            up = os.path.dirname(cur)
-            if up == cur:
-                break
-            cur = up
+        parent = os.path.dirname(os.path.abspath(os.path.expanduser(write_to_file.strip())))
+        git_w = _find_git_root(parent, 32)
+        if git_w:
+            return git_w
         return os.path.realpath(parent)
 
     return ""

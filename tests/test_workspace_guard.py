@@ -352,6 +352,30 @@ class WorkspaceGuardAdversarialTests(unittest.TestCase):
         # 全空
         self.assertEqual(wg.infer_job_workspace_root(), "")
 
+    def test_infer_job_workspace_root_shared_git_repo_allows_sibling_dir(self):
+        ws = self._make_workspace()
+        os.makedirs(os.path.join(ws, ".git"), exist_ok=True)
+        src_dir = os.path.join(ws, "src")
+        tests_dir = os.path.join(ws, "tests")
+        os.makedirs(src_dir, exist_ok=True)
+        os.makedirs(tests_dir, exist_ok=True)
+        src_file = os.path.join(src_dir, "app.py")
+        _write_file(src_file, "x = 1\n")
+
+        # verify_cwd=tests/ 且目标在同仓 src/app.py -> 自动提升到共享 .git 根并放行
+        inferred = wg.infer_job_workspace_root(verify_cwd=tests_dir, write_to_file=src_file)
+        self.assertEqual(inferred, os.path.realpath(ws))
+        ok, _res, err = wg.validate_workspace_path(inferred, src_file, is_write=True)
+        self.assertTrue(ok, err)
+
+        # 目标在仓库外部 -> 仍锁死在 tests/ 并拒绝
+        with tempfile.TemporaryDirectory() as other:
+            evil = os.path.join(other, "evil.py")
+            inferred_evil = wg.infer_job_workspace_root(verify_cwd=tests_dir, write_to_file=evil)
+            self.assertEqual(inferred_evil, os.path.realpath(tests_dir))
+            ok2, _res2, _err2 = wg.validate_workspace_path(inferred_evil, evil, is_write=True)
+            self.assertFalse(ok2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

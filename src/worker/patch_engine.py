@@ -157,41 +157,35 @@ def _path_matches(candidate: str, expected: str) -> bool:
 
 
 def _extract_json_candidates(model_output: str) -> List[str]:
-    """Yield candidate JSON strings: raw text, fenced json blocks, first JSON value."""
+    """Yield candidate JSON strings from raw JSON output or fenced json/unlabeled blocks only.
+
+    Avoids scanning arbitrary `[...]` / `{...}` literals embedded inside SEARCH/REPLACE code blocks.
+    """
     text = _normalize_text(model_output).strip()
     candidates: List[str] = []
-    if text:
+    if text and text[0] in "{[":
         candidates.append(text)
 
     fence_lines = text.split("\n")
     in_fence = False
+    fence_lang = ""
     fence_buf: List[str] = []
     for line in fence_lines:
         m = _FENCE_RE.match(line)
         if m:
             if not in_fence:
                 in_fence = True
+                fence_lang = m.group(1).strip().lower()
                 fence_buf = []
-                if m.group(1).strip().lower() in ("json", "patch", ""):
-                    pass
             else:
-                if m.group(1).strip() == "" :
-                    candidates.append("\n".join(fence_buf))
+                if m.group(1).strip() == "":
+                    body = "\n".join(fence_buf).strip()
+                    if body and (fence_lang == "json" or (fence_lang == "" and body[0] in "{[")):
+                        candidates.append(body)
                     in_fence = False
             continue
         if in_fence:
             fence_buf.append(line)
-
-    # First balanced JSON value via raw_decode
-    dec = json.JSONDecoder()
-    for i, ch in enumerate(text):
-        if ch in "{[":
-            try:
-                obj, _end = dec.raw_decode(text[i:])
-                candidates.append(json.dumps(obj, ensure_ascii=False))
-            except ValueError:
-                pass
-            break
 
     return candidates
 
@@ -212,7 +206,9 @@ def _parse_json_edits(model_output: str) -> Optional[List[dict]]:
             if isinstance(raw, list):
                 edits = [e for e in raw if isinstance(e, dict)]
         elif isinstance(data, list):
-            edits = [e for e in data if isinstance(e, dict)]
+            dict_items = [e for e in data if isinstance(e, dict)]
+            if dict_items and any(("search" in e or "replace" in e) for e in dict_items):
+                edits = dict_items
 
         if edits is not None:
             return edits

@@ -719,6 +719,47 @@ class _job_file_lock:
 # ---------------------------------------------------------------------------
 
 
+def _revoke_job_from_ledger(live_dir: str, job_data: dict) -> bool:
+    """If job_id was already folded into savings_ledger.json before verify=fail, deduct it."""
+    if not live_dir or not isinstance(job_data, dict):
+        return False
+    jid = str(job_data.get("job_id") or "").strip()
+    if not jid:
+        return False
+    data_dir = os.path.dirname(os.path.dirname(os.path.abspath(live_dir)))
+    ledger_path = os.path.join(data_dir, "savings_ledger.json")
+    if not os.path.isfile(ledger_path):
+        return False
+    try:
+        with _job_file_lock(ledger_path):
+            with open(ledger_path, "r", encoding="utf-8-sig") as fh:
+                ledger = json.load(fh)
+            if not isinstance(ledger, dict):
+                return False
+            rec_ids = ledger.get("recorded_job_ids")
+            if not isinstance(rec_ids, list):
+                return False
+            jid_low = jid.lower()
+            kept = [x for x in rec_ids if str(x or "").lower() != jid_low]
+            if len(kept) == len(rec_ids):
+                return False
+            ledger["recorded_job_ids"] = kept
+            days = ledger.get("days")
+            started = str(job_data.get("started_at") or "")
+            day_key = started[:10] if len(started) >= 10 else datetime.now().strftime("%Y-%m-%d")
+            if isinstance(days, dict) and isinstance(days.get(day_key), dict):
+                bucket = days[day_key]
+                metrics = job_data.get("metrics") if isinstance(job_data.get("metrics"), dict) else {}
+                bucket["jobs"] = max(0, int(bucket.get("jobs") or 0) - 1)
+                bucket["input_tokens"] = max(0, int(bucket.get("input_tokens") or 0) - max(0, int(metrics.get("prompt_tokens") or 0)))
+                bucket["output_tokens"] = max(0, int(bucket.get("output_tokens") or 0) - max(0, int(metrics.get("completion_tokens") or 0)))
+                bucket["cached_tokens"] = max(0, int(bucket.get("cached_tokens") or 0) - max(0, int(metrics.get("cached_tokens") or 0)))
+            atomic_write_json(ledger_path, ledger)
+            return True
+    except Exception:
+        return False
+
+
 def record_verify(live_dir: str, job_id: str, result: str, note: str = "") -> dict:
     if result not in VALID_VERIFY_RESULTS:
         raise ValueError(
@@ -754,7 +795,9 @@ def record_verify(live_dir: str, job_id: str, result: str, note: str = "") -> di
         target["detail"] = detail
 
         atomic_write_json(job_path, data)
-        return data
+    if result == "fail":
+        _revoke_job_from_ledger(live_dir, data)
+    return data
 
 
 def request_cancel(live_dir: str, job_id: str) -> str:

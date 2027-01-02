@@ -30,6 +30,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import backend_discovery as bd
+import patch_engine as pe
 import worker_bus as wb
 import workspace_guard as wg
 
@@ -162,8 +163,7 @@ def _build_context_block(paths: List[str]) -> str:
         total_bytes += size
         if total_bytes > _MAX_CONTEXT_TOTAL_BYTES:
             raise ValueError("total context files exceed 32 MiB limit")
-        with open(norm, "r", encoding="utf-8", errors="replace") as fh:
-            content = fh.read()
+        content, _enc_info = pe.read_file_preserving_encoding(norm)
         parts.append(f"--- FILE: {raw_path} ---\n{content}\n--- END FILE: {raw_path} ---")
     return "\n\nREFERENCE CONTEXT (read-only; cached across retries/subtasks):\n\n" + "\n\n".join(parts)
 

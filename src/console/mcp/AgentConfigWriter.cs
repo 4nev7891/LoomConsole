@@ -390,13 +390,19 @@ namespace LoomC
                 string pathEnv = Environment.GetEnvironmentVariable("PATH");
                 if (!string.IsNullOrEmpty(pathEnv))
                 {
-                    foreach (string dir in pathEnv.Split(';'))
+                    foreach (string rawDir in pathEnv.Split(';'))
                     {
-                        if (string.IsNullOrEmpty(dir)) continue;
-                        string py = Path.Combine(dir.Trim(), "py.exe");
-                        if (File.Exists(py) && !IsWindowsAppsStub(py)) candidates.Add(py);
-                        string python = Path.Combine(dir.Trim(), "python.exe");
-                        if (File.Exists(python) && !IsWindowsAppsStub(python)) candidates.Add(python);
+                        if (string.IsNullOrEmpty(rawDir)) continue;
+                        string cleanDir = rawDir.Trim().Trim('"').Trim();
+                        if (cleanDir.Length == 0) continue;
+                        try
+                        {
+                            string py = Path.Combine(cleanDir, "py.exe");
+                            if (File.Exists(py) && !IsWindowsAppsStub(py)) candidates.Add(py);
+                            string python = Path.Combine(cleanDir, "python.exe");
+                            if (File.Exists(python) && !IsWindowsAppsStub(python)) candidates.Add(python);
+                        }
+                        catch (ArgumentException) { }
                     }
                 }
             }
@@ -784,13 +790,18 @@ namespace LoomC
 
         private static string BuildTomlBlock(McpLaunchSpec spec)
         {
+            return BuildTomlBlock(spec, null);
+        }
+
+        private static string BuildTomlBlock(McpLaunchSpec spec, string prefsPath)
+        {
             StringBuilder args = new StringBuilder();
             for (int i = 0; i < spec.Args.Length; i++)
             {
                 if (i > 0) args.Append(", ");
                 args.Append("\"").Append(TomlEscape(spec.Args[i])).Append("\"");
             }
-            int timeoutSec = ConfiguredClientTimeoutSec(null);
+            int timeoutSec = ConfiguredClientTimeoutSec(prefsPath);
             return "\n[mcp_servers." + McpServerName + "]\n" +
                 "command = \"" + TomlEscape(spec.Command) + "\"\n" +
                 "args = [" + args.ToString() + "]\n" +
@@ -825,6 +836,11 @@ namespace LoomC
 
         public static string BuildDshYamlBlock(McpLaunchSpec spec)
         {
+            return BuildDshYamlBlock(spec, null);
+        }
+
+        public static string BuildDshYamlBlock(McpLaunchSpec spec, string prefsPath)
+        {
             StringBuilder sb = new StringBuilder();
             sb.Append(DshYamlMarkerStart).Append("\n");
             sb.Append("- insert:\n");
@@ -842,7 +858,7 @@ namespace LoomC
                     sb.Append("          - \"").Append(YamlEscape(spec.Args[i])).Append("\"\n");
                 }
             }
-            int timeoutMs = ConfiguredClientTimeoutSec(null) * 1000;
+            int timeoutMs = ConfiguredClientTimeoutSec(prefsPath) * 1000;
             sb.Append("        toolCallTimeoutMs: ").Append(timeoutMs).Append("\n");
             sb.Append(DshYamlMarkerEnd).Append("\n");
             return sb.ToString();
@@ -1054,26 +1070,22 @@ namespace LoomC
             if (string.IsNullOrEmpty(configPath) || configPath.Trim().Length == 0) throw new ArgumentException("config_path is required");
             Dictionary<string, object> prefs = LoadPrefs(prefsPath);
             List<object> agents = (List<object>)prefs["custom_agents"];
-            string baseId = Slug(name);
-            string aid = baseId;
-            int n = 2;
+            HashSet<string> existingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (object o in agents)
             {
                 Dictionary<string, object> d = o as Dictionary<string, object>;
-                if (d != null && d.ContainsKey("id") && Convert.ToString(d["id"]) == aid)
+                if (d != null && d.ContainsKey("id") && d["id"] != null)
                 {
-                    aid = baseId + "-" + n;
-                    n++;
-                    foreach (object o2 in agents)
-                    {
-                        Dictionary<string, object> d2 = o2 as Dictionary<string, object>;
-                        if (d2 != null && d2.ContainsKey("id") && Convert.ToString(d2["id"]) == aid)
-                        {
-                            aid = baseId + "-" + n;
-                            n++;
-                        }
-                    }
+                    existingIds.Add(Convert.ToString(d["id"]));
                 }
+            }
+            string baseId = Slug(name);
+            string aid = baseId;
+            int n = 2;
+            while (existingIds.Contains(aid))
+            {
+                aid = baseId + "-" + n;
+                n++;
             }
             string expanded = Environment.ExpandEnvironmentVariables(configPath.Trim());
             if (expanded.StartsWith("~"))
@@ -1225,6 +1237,11 @@ namespace LoomC
 
         public static ConfigOpResult InstallAgent(string configPath, string fmt, McpLaunchSpec spec)
         {
+            return InstallAgent(configPath, fmt, spec, null);
+        }
+
+        public static ConfigOpResult InstallAgent(string configPath, string fmt, McpLaunchSpec spec, string prefsPath)
+        {
             ConfigOpResult res = new ConfigOpResult();
             res.ConfigPath = configPath;
             if (fmt != "json" && fmt != "toml" && fmt != "yaml")
@@ -1237,7 +1254,7 @@ namespace LoomC
             {
                 if (fmt == "yaml")
                 {
-                    string block = BuildDshYamlBlock(spec);
+                    string block = BuildDshYamlBlock(spec, prefsPath);
                     res.BackupPath = InstallDshYamlSingle(configPath, block);
                     foreach (string sibling in DshSiblingConfigs(configPath))
                     {
@@ -1288,7 +1305,7 @@ namespace LoomC
                     if (isVsCode) server["type"] = "stdio";
                     server["command"] = spec.Command;
                     server["args"] = new List<object>(spec.Args);
-                    if (IsGeminiCliSettingsPath(configPath)) server["timeout"] = ConfiguredClientTimeoutSec(null) * 1000;
+                    if (IsGeminiCliSettingsPath(configPath)) server["timeout"] = ConfiguredClientTimeoutSec(prefsPath) * 1000;
                     mcpServers[McpServerName] = server;
                     AtomicWriteText(configPath, WriteJsonValue(data, 0) + "\n");
                 }
@@ -1298,7 +1315,7 @@ namespace LoomC
                     bool removed;
                     text = RemoveTomlServerSections(text, out removed);
                     text = text.TrimEnd('\n');
-                    text = (text.Length > 0 ? text + "\n" : string.Empty) + BuildTomlBlock(spec);
+                    text = (text.Length > 0 ? text + "\n" : string.Empty) + BuildTomlBlock(spec, prefsPath);
                     AtomicWriteText(configPath, text);
                 }
                 res.Ok = true;
@@ -1636,7 +1653,7 @@ namespace LoomC
             foreach (AgentConfigInfo a in ScanAgents(userHome, prefsPath))
             {
                 if (!a.Connected || !File.Exists(a.ConfigPath)) continue;
-                ConfigOpResult r = InstallAgent(a.ConfigPath, a.Format, spec);
+                ConfigOpResult r = InstallAgent(a.ConfigPath, a.Format, spec, prefsPath);
                 if (r.Ok) count++;
             }
             SyncAllConnectedRules(userHome, prefsPath, null);
