@@ -69,7 +69,7 @@ py -3 -m unittest discover -s tests -p "test_*.py" -v
 # Note: remove dist\LoomC\portable.flag and dist\LoomC\data if you run LoomC from dist\LoomC in per-user mode.
 
 # 4. Privacy / hardcoded-path hygiene check
-$hits = Select-String -Path "src\console\*.cs","src\console\plugins\*.cs","src\installer\*.cs","src\worker\*.py","AGENTS.md","README.md" -Pattern "C:\\Users\\[^\\]+\\|D:\\AI\\"
+$hits = Select-String -Path "src\console\*.cs","src\console\plugins\*.cs","src\installer\*.cs","src\worker\*.py","AGENTS.md","README.md" -Pattern "C:\\Users\\[^\\]+\\|[D-Z]:\\(?:AI|Models)\\"
 if ($hits) { $hits; exit 1 } else { "HYGIENE_OK" }
 ```
 

@@ -153,7 +153,9 @@ def _path_matches(candidate: str, expected: str) -> bool:
         return True
     if cand_key == exp_key:
         return True
-    return os.path.basename(cand_key) == os.path.basename(exp_key)
+    if "/" not in cand_key:
+        return os.path.basename(cand_key) == os.path.basename(exp_key)
+    return False
 
 
 def _extract_json_candidates(model_output: str) -> List[str]:
@@ -228,7 +230,13 @@ def parse_patches(model_output: str, expected_file_path: str = "") -> PatchParse
         hunks: List[PatchHunk] = []
         for i, edit in enumerate(json_edits):
             search = str(edit.get("search") or "")
-            replace = str(edit.get("replace") or "")
+            if "replace" not in edit or edit.get("replace") is None:
+                return PatchParseResult(
+                    ok=False,
+                    hunks=[],
+                    error=f"Edit #{i + 1} is missing required 'replace' field",
+                )
+            replace = str(edit.get("replace"))
             file_path = str(edit.get("file_path") or "")
             if not search:
                 return PatchParseResult(
@@ -326,7 +334,7 @@ def _near_match_hint(text: str, search_block: str) -> str:
     lines = text.split("\n")
     ln = _line_number_at(text, idx)
     lo = max(0, ln - 2)  # 1-based ln-1 -> 0-based ln-2
-    hi = min(len(lines), ln)  # 1-based ln+1 -> 0-based ln (exclusive end)
+    hi = min(len(lines), ln + 1)  # include 1-based ln+1 line
     snippet = "\n".join(lines[lo:hi])
     if len(snippet) > 240:
         snippet = snippet[:237] + "..."

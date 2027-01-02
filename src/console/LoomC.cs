@@ -895,11 +895,26 @@ namespace LoomC
             Application.AddMessageFilter(this);
         }
 
+        private readonly object _ledgerSyncLock = new object();
+
+        private void CleanupResourcesOnce()
+        {
+            if (_pollTimer != null) { _pollTimer.Stop(); _pollTimer.Dispose(); _pollTimer = null; }
+            if (_jobsDebounceTimer != null) { _jobsDebounceTimer.Stop(); _jobsDebounceTimer.Dispose(); _jobsDebounceTimer = null; }
+            if (_jobsActiveFallbackTimer != null) { _jobsActiveFallbackTimer.Stop(); _jobsActiveFallbackTimer.Dispose(); _jobsActiveFallbackTimer = null; }
+            if (_focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Dispose(); _focusDebounceTimer = null; }
+            if (_jobsWatcher != null) { _jobsWatcher.EnableRaisingEvents = false; _jobsWatcher.Dispose(); _jobsWatcher = null; }
+            if (_focusWatcher != null) { _focusWatcher.EnableRaisingEvents = false; _focusWatcher.Dispose(); _focusWatcher = null; }
+            if (_cts != null) { try { _cts.Cancel(); } catch { } try { _cts.Dispose(); } catch { } _cts = null; }
+            if (_http != null) { try { _http.Dispose(); } catch { } _http = null; }
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
                 try { Application.RemoveMessageFilter(this); } catch { }
+                CleanupResourcesOnce();
                 if (_permPopup != null && !_permPopup.IsDisposed) { try { _permPopup.Close(); } catch { } }
                 if (_tip != null) { try { _tip.Dispose(); } catch { } _tip = null; }
             }
@@ -1717,34 +1732,40 @@ namespace LoomC
 
             Shown += async delegate
             {
-                LayoutWinBar();
-                LayoutSidebarLists();
-                LayoutTopBar();
-                LayoutComposer();
-                RefreshAgentJobs(true);
-                bool launchedForJobs = string.Equals(_startupTab, "jobs", StringComparison.OrdinalIgnoreCase);
-                if (launchedForJobs)
+                try
                 {
-                    SwitchSidebarTab(true);
-                    if (!string.IsNullOrEmpty(_startupJobId)) SelectWorkspaceNode("job:" + _startupJobId, true);
-                    Native.SurfaceWithoutActivation(Handle, false, TopMost);
+                    LayoutWinBar();
+                    LayoutSidebarLists();
+                    LayoutTopBar();
+                    LayoutComposer();
+                    RefreshAgentJobs(true);
+                    bool launchedForJobs = string.Equals(_startupTab, "jobs", StringComparison.OrdinalIgnoreCase);
+                    if (launchedForJobs)
+                    {
+                        SwitchSidebarTab(true);
+                        if (!string.IsNullOrEmpty(_startupJobId)) SelectWorkspaceNode("job:" + _startupJobId, true);
+                        Native.SurfaceWithoutActivation(Handle, false, TopMost);
+                    }
+                    else
+                    {
+                        _inputBox.Focus();
+                    }
+                    await EnsureBackendOnStartupAsync();
+                    if (IsDisposed || _pollTimer == null) return;
+                    _pollTimer.Start();
+                    if (!launchedForJobs
+                        && !_prefs.OnboardingDone
+                        && Environment.GetEnvironmentVariable("LOOMC_SKIP_ONBOARDING") != "1"
+                        && Environment.GetEnvironmentVariable("LOOM_CONSOLE_SKIP_ONBOARDING") != "1"
+                        && Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_SKIP_ONBOARDING") != "1")
+                    {
+                        _prefs.OnboardingDone = true;
+                        ConsolePrefs.Save(_prefs);
+                        OpenAgentConnectDialog(true);
+                    }
                 }
-                else
-                {
-                    _inputBox.Focus();
-                }
-                await EnsureBackendOnStartupAsync();
-                _pollTimer.Start();
-                if (!launchedForJobs
-                    && !_prefs.OnboardingDone
-                    && Environment.GetEnvironmentVariable("LOOMC_SKIP_ONBOARDING") != "1"
-                    && Environment.GetEnvironmentVariable("LOOM_CONSOLE_SKIP_ONBOARDING") != "1"
-                    && Environment.GetEnvironmentVariable("LOCAL_AI_CONSOLE_SKIP_ONBOARDING") != "1")
-                {
-                    _prefs.OnboardingDone = true;
-                    ConsolePrefs.Save(_prefs);
-                    OpenAgentConnectDialog(true);
-                }
+                catch (ObjectDisposedException) { }
+                catch (Exception) { }
             };
 
             FormClosing += delegate(object s, FormClosingEventArgs e)
@@ -1755,17 +1776,11 @@ namespace LoomC
                     if (r != DialogResult.Yes) { e.Cancel = true; return; }
                     if (_cts != null) _cts.Cancel();
                 }
-                if (_pollTimer != null) { _pollTimer.Stop(); _pollTimer.Dispose(); _pollTimer = null; }
-                if (_jobsDebounceTimer != null) { _jobsDebounceTimer.Stop(); _jobsDebounceTimer.Dispose(); _jobsDebounceTimer = null; }
-                if (_jobsActiveFallbackTimer != null) { _jobsActiveFallbackTimer.Stop(); _jobsActiveFallbackTimer.Dispose(); _jobsActiveFallbackTimer = null; }
-                if (_focusDebounceTimer != null) { _focusDebounceTimer.Stop(); _focusDebounceTimer.Dispose(); _focusDebounceTimer = null; }
-                if (_jobsWatcher != null) { _jobsWatcher.EnableRaisingEvents = false; _jobsWatcher.Dispose(); _jobsWatcher = null; }
-                if (_focusWatcher != null) { _focusWatcher.EnableRaisingEvents = false; _focusWatcher.Dispose(); _focusWatcher = null; }
                 for (int i = 0; i < _attachments.Count; i++) DeleteTempAttachment(_attachments[i]);
                 _attachments.Clear();
                 SaveCurrentSession();
                 if (_prefs.StopOnClose && !string.IsNullOrEmpty(StopCmd)) StopBasaltSync();
-                if (_http != null) { try { _http.Dispose(); } catch { } _http = null; }
+                CleanupResourcesOnce();
             };
         }
 
@@ -2516,13 +2531,16 @@ namespace LoomC
                     bool retSlim = _prefs != null && _prefs.JobRetentionSlimOnly;
                     Task.Run(delegate
                     {
-                        JobLifecycleManager.SyncJobsToLedger(ledgerPath, snap);
-                        if (runRetention)
+                        lock (_ledgerSyncLock)
                         {
-                            int affected = JobLifecycleManager.ApplyRetentionPolicy(_liveJobsDir, ledgerPath, retDays, retSlim, snap);
-                            if (affected > 0 && !IsDisposed && IsHandleCreated)
+                            JobLifecycleManager.SyncJobsToLedger(ledgerPath, snap);
+                            if (runRetention)
                             {
-                                try { BeginInvoke((Action)delegate { RefreshAgentJobs(true); }); } catch { }
+                                int affected = JobLifecycleManager.ApplyRetentionPolicy(_liveJobsDir, ledgerPath, retDays, retSlim, snap);
+                                if (affected > 0 && !IsDisposed && IsHandleCreated)
+                                {
+                                    try { BeginInvoke((Action)delegate { if (!IsDisposed) RefreshAgentJobs(true); }); } catch { }
+                                }
                             }
                         }
                     });
@@ -3039,9 +3057,12 @@ namespace LoomC
         private void SelectSession(SessionRecord rec)
         {
             EnsureSessionLoaded(rec);
-            // 离开空白占位时不保留它，避免历史栏残留一条“新对话”。
-            if (_currentSession != null && !object.ReferenceEquals(_currentSession, rec) && IsBlankSession(_currentSession))
-                _sessions.Remove(_currentSession);
+            if (_currentSession != null && !object.ReferenceEquals(_currentSession, rec))
+            {
+                if (IsBlankSession(_currentSession)) _sessions.Remove(_currentSession);
+                _lastCompactBackup = null;
+                _lastCompactBackupSessionId = null;
+            }
             _currentSession = rec; _pendingPlanText = null; _pendingPlanTask = null;
             if (!_viewingJobsTab) _lblSessionTitle.Text = rec.Title;
             RenderAllMessages(); RebuildHistorySidebar(); RefreshSendButtonLabel();
@@ -3324,6 +3345,7 @@ namespace LoomC
                     timeoutCts.CancelAfter(90000);
                     using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, cleanBase + "/v1/chat/completions"))
                     {
+                        if (_http == null || IsDisposed) return;
                         req.Content = new StringContent(_json.Serialize(payload), Encoding.UTF8, "application/json");
                         if (!string.IsNullOrEmpty(_apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
                         using (HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token))
@@ -3343,6 +3365,7 @@ namespace LoomC
                     }
                 }
 
+                if (IsDisposed) return;
                 if (string.IsNullOrWhiteSpace(summaryText))
                 {
                     if (_lblFootStatus != null) _lblFootStatus.Text = "压缩失败：模型返回空摘要，原对话已保持不动";
@@ -3373,7 +3396,7 @@ namespace LoomC
             }
             catch (Exception ex)
             {
-                if (_lblFootStatus != null) _lblFootStatus.Text = "压缩失败（原对话未改动）：" + ex.Message;
+                if (!IsDisposed && _lblFootStatus != null) _lblFootStatus.Text = "压缩失败（原对话未改动）：" + ex.Message;
             }
             finally
             {
@@ -3522,8 +3545,11 @@ namespace LoomC
             {
                 _btnPower.Enabled = false; _lblFootStatus.Text = "正在停止服务…";
                 await Task.Run(delegate { StopBasaltSync(); });
+                if (IsDisposed) return;
                 _booting = false; _serverLoaded = false; _btnPower.Enabled = true;
-                await PollStatusAsync(); _lblFootStatus.Text = "服务已停止";
+                await PollStatusAsync();
+                if (IsDisposed) return;
+                if (_lblFootStatus != null) _lblFootStatus.Text = "服务已停止";
             }
             else StartBasaltBackground();
         }
@@ -3573,9 +3599,13 @@ namespace LoomC
                     using (Process p = Process.Start(psi))
                     {
                         StringBuilder outSb = new StringBuilder();
+                        object sbLock = new object();
                         p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
                         {
-                            if (e.Data != null) outSb.AppendLine(e.Data);
+                            if (e.Data != null)
+                            {
+                                lock (sbLock) { outSb.AppendLine(e.Data); }
+                            }
                         };
                         p.BeginOutputReadLine();
                         if (!p.WaitForExit(1500))
@@ -3584,8 +3614,8 @@ namespace LoomC
                             try { p.CancelOutputRead(); } catch { }
                             return "";
                         }
-                        p.WaitForExit(500);
-                        return outSb.ToString();
+                        p.WaitForExit();
+                        lock (sbLock) { return outSb.ToString(); }
                     }
                 }
                 catch { return "__NA__"; }

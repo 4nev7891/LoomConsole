@@ -140,6 +140,20 @@ namespace LoomC
                 }
 
                 // inReplace
+                if (t.StartsWith("<<<<<") && t.IndexOf("SEARCH", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    result.Truncated = true;
+                    result.Ok = false;
+                    result.Error = "Unclosed REPLACE block (nested SEARCH marker detected)";
+                    return result;
+                }
+                if (IsSeparatorLine(t))
+                {
+                    result.Truncated = true;
+                    result.Ok = false;
+                    result.Error = "Unclosed REPLACE block (unexpected separator line)";
+                    return result;
+                }
                 if (t.StartsWith(">>>>>") && t.IndexOf("REPLACE", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     inReplace = false;
@@ -323,9 +337,13 @@ namespace LoomC
             {
                 return true;
             }
-            string baseA = Path.GetFileName(na.TrimEnd('\\', '/'));
-            string baseB = Path.GetFileName(nb.TrimEnd('\\', '/'));
-            return string.Equals(baseA, baseB, StringComparison.OrdinalIgnoreCase);
+            if (na.IndexOf('\\') < 0 && na.IndexOf('/') < 0)
+            {
+                string baseA = Path.GetFileName(na.TrimEnd('\\', '/'));
+                string baseB = Path.GetFileName(nb.TrimEnd('\\', '/'));
+                return string.Equals(baseA, baseB, StringComparison.OrdinalIgnoreCase);
+            }
+            return false;
         }
 
         private static string NormalizePath(string path)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -67,13 +68,15 @@ namespace LoomC
         {
             try
             {
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
             }
             catch { }
-            var client = new HttpClient();
+            var handler = new HttpClientHandler();
+            handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            handler.AllowAutoRedirect = false;
+            var client = new HttpClient(handler);
             client.Timeout = Timeout.InfiniteTimeSpan;
             client.DefaultRequestHeaders.Add("Accept", "text/html,application/xhtml+xml");
-            client.DefaultRequestHeaders.Add("Accept-Encoding", "gzip, deflate");
             client.DefaultRequestHeaders.Add("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
             client.DefaultRequestHeaders.Add("User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
@@ -116,25 +119,34 @@ namespace LoomC
                         try
                         {
                             using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                            using (var httpResp = await SharedClient
+                                .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, combined.Token)
+                                .ConfigureAwait(false))
                             {
-                                var httpResp = await SharedClient
-                                    .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, combined.Token)
-                                    .ConfigureAwait(false);
                                 resp.StatusCode = (int)httpResp.StatusCode;
-                                byte[] bytes = await httpResp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                                if (bytes.Length > 512 * 1024)
+                                const int MaxBodyBytes = 512 * 1024;
+                                using (Stream bodyStream = await httpResp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                                using (MemoryStream ms = new MemoryStream())
                                 {
-                                    var trimmed = new byte[512 * 1024];
-                                    Array.Copy(bytes, trimmed, trimmed.Length);
-                                    bytes = trimmed;
+                                    byte[] buf = new byte[16384];
+                                    int total = 0;
+                                    while (total < MaxBodyBytes)
+                                    {
+                                        int toRead = Math.Min(buf.Length, MaxBodyBytes - total);
+                                        int n = await bodyStream.ReadAsync(buf, 0, toRead, combined.Token).ConfigureAwait(false);
+                                        if (n <= 0) break;
+                                        ms.Write(buf, 0, n);
+                                        total += n;
+                                    }
+                                    resp.Body = Encoding.UTF8.GetString(ms.ToArray());
                                 }
-                                resp.Body = Encoding.UTF8.GetString(bytes);
                             }
                         }
                         catch (OperationCanceledException)
                         {
+                            if (ct.IsCancellationRequested) throw;
                             resp.TimedOut = true;
-                            resp.Error = "请求超时或取消";
+                            resp.Error = "请求超时";
                         }
                         catch (Exception ex)
                         {
@@ -303,6 +315,7 @@ namespace LoomC
 
         public async Task<string> SearchAsync(string query, int maxResults, string searxngBaseUrl, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(query))
             {
                 return "错误: 查询词为空。";
@@ -324,8 +337,11 @@ namespace LoomC
             if (!string.IsNullOrWhiteSpace(searxngBaseUrl))
             {
                 string trimmedUrl = searxngBaseUrl.Trim();
-                if (trimmedUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                    || trimmedUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                Uri parsedSearx;
+                if (Uri.TryCreate(trimmedUrl, UriKind.Absolute, out parsedSearx)
+                    && (string.Equals(parsedSearx.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(parsedSearx.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+                    && !string.IsNullOrEmpty(parsedSearx.Host))
                 {
                     sources.Add("searxng");
                 }
@@ -381,10 +397,17 @@ namespace LoomC
 
                 triedSources.Add(sourceName);
 
+                ct.ThrowIfCancellationRequested();
                 SearchHttpResponse resp;
                 try
                 {
                     resp = await _fetcher(url, timeout, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (ct.IsCancellationRequested) throw;
+                    RecordFailure(sourceName);
+                    continue;
                 }
                 catch (Exception)
                 {

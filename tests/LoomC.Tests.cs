@@ -147,6 +147,8 @@ namespace LoomC.Tests
             actions.Add(new Action(TestMcpAuditHardeningAndDualTrackParity));
             names.Add("TestV112AuditHardeningRegressions");
             actions.Add(new Action(TestV112AuditHardeningRegressions));
+            names.Add("TestV113FullAuditRegressions");
+            actions.Add(new Action(TestV113FullAuditRegressions));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -1349,7 +1351,7 @@ namespace LoomC.Tests
                 AssertTrue(cp1.DiffPreview.Contains("-old_value = 1") && cp1.DiffPreview.Contains("+new_value = 2"),
                     "DiffPreview 应包含删除与新增行: " + cp1.DiffPreview);
 
-                RevertResult rv1 = FileCheckpointStore.TryRevert(cp1, false, ws, true);
+                RevertResult rv1 = FileCheckpointStore.TryRevert(cp1, false, ws, true, cpRoot);
                 AssertEqual(RevertStatus.Success, rv1.Status, "正常撤销应成功: " + rv1.Message);
                 AssertEqual(origContent, File.ReadAllText(f1, Encoding.UTF8), "撤销后应精确恢复原文件内容");
 
@@ -1360,7 +1362,7 @@ namespace LoomC.Tests
                 File.WriteAllText(f2, "hello new\n", new UTF8Encoding(false));
                 FileCheckpointStore.CompleteAfterWrite(cp2, cpRoot, 10, 1024 * 1024, 7);
 
-                RevertResult rv2 = FileCheckpointStore.TryRevert(cp2, false, ws, true);
+                RevertResult rv2 = FileCheckpointStore.TryRevert(cp2, false, ws, true, cpRoot);
                 AssertEqual(RevertStatus.Success, rv2.Status, "新建文件撤销应成功: " + rv2.Message);
                 AssertTrue(!File.Exists(f2), "新建文件撤销后应被删除");
 
@@ -1373,11 +1375,11 @@ namespace LoomC.Tests
 
                 // 模拟外部编辑器改动
                 File.WriteAllText(f3, "v3_manual_edit\n", new UTF8Encoding(false));
-                RevertResult rv3Conflict = FileCheckpointStore.TryRevert(cp3, false, ws, true);
+                RevertResult rv3Conflict = FileCheckpointStore.TryRevert(cp3, false, ws, true, cpRoot);
                 AssertEqual(RevertStatus.ConflictExternalModified, rv3Conflict.Status, "外部修改后非强制撤销应拦截冲突");
                 AssertEqual("v3_manual_edit\n", File.ReadAllText(f3, Encoding.UTF8), "冲突时绝不能覆写用户手动改动");
 
-                RevertResult rv3Force = FileCheckpointStore.TryRevert(cp3, true, ws, true);
+                RevertResult rv3Force = FileCheckpointStore.TryRevert(cp3, true, ws, true, cpRoot);
                 AssertEqual(RevertStatus.Success, rv3Force.Status, "用户确认 forceOverwrite=true 后应允许撤销");
                 AssertEqual("v1\n", File.ReadAllText(f3, Encoding.UTF8), "强制撤销后应恢复 v1");
 
@@ -1392,7 +1394,7 @@ namespace LoomC.Tests
                 cpGit.BackupPath = cp1.BackupPath;
                 cpGit.HashAfter = FileCheckpointStore.ComputeFileSha256(gitCfg);
                 cpGit.WorkspaceRoot = ws;
-                RevertResult rvGit = FileCheckpointStore.TryRevert(cpGit, true, ws, true);
+                RevertResult rvGit = FileCheckpointStore.TryRevert(cpGit, true, ws, true, cpRoot);
                 AssertEqual(RevertStatus.AccessDenied, rvGit.Status, "受保护目录 .git 撤销必须返回 AccessDenied");
 
                 string outsideDir = Path.Combine(temp, "outside");
@@ -1411,7 +1413,7 @@ namespace LoomC.Tests
                     cpJunc.BackupPath = cp1.BackupPath;
                     cpJunc.HashAfter = FileCheckpointStore.ComputeFileSha256(outsideFile);
                     cpJunc.WorkspaceRoot = ws;
-                    RevertResult rvJunc = FileCheckpointStore.TryRevert(cpJunc, true, ws, true);
+                    RevertResult rvJunc = FileCheckpointStore.TryRevert(cpJunc, true, ws, true, cpRoot);
                     AssertEqual(RevertStatus.AccessDenied, rvJunc.Status, "通过 Junction 指向工作区外目标撤销必须返回 AccessDenied");
                 }
 
@@ -2261,6 +2263,127 @@ namespace LoomC.Tests
             finally
             {
                 Environment.SetEnvironmentVariable("PATH", origPathEnv);
+                DeleteTemp(temp);
+            }
+        }
+        private static void TestV113FullAuditRegressions()
+        {
+            string temp = NewTempDir();
+            try
+            {
+                // 1) WorkspaceCommandWhitelist: ^, %, !, --upload-pack=, --exec=
+                AssertEqual(WorkspaceCommandTier.None, WorkspaceCommandWhitelist.Classify("git diff ^--output=x").Tier, "caret bypass must be blocked");
+                AssertEqual(WorkspaceCommandTier.None, WorkspaceCommandWhitelist.Classify("git log %TEMP%").Tier, "percent env var bypass must be blocked");
+                AssertEqual(WorkspaceCommandTier.None, WorkspaceCommandWhitelist.Classify("dotnet test !foo").Tier, "delayed expansion ! must be blocked");
+                AssertEqual(WorkspaceCommandTier.None, WorkspaceCommandWhitelist.Classify("git diff --upload-pack=calc").Tier, "--upload-pack= must be blocked");
+                AssertEqual(WorkspaceCommandTier.None, WorkspaceCommandWhitelist.Classify("git log --exec=calc").Tier, "--exec= must be blocked");
+
+                // 2) WorkspaceRulesLoader: truncated AGENTS.md must still populate LoadedFiles & BuildSystemPromptBlock
+                string rulesWs = Path.Combine(temp, "rules_ws");
+                Directory.CreateDirectory(rulesWs);
+                string agentsPath = Path.Combine(rulesWs, "AGENTS.md");
+                StringBuilder bigSb = new StringBuilder();
+                for (int i = 0; i < 600; i++) bigSb.Append("Rule line number ").Append(i).Append(" keep strict checks.\n");
+                File.WriteAllText(agentsPath, bigSb.ToString(), new UTF8Encoding(false));
+                WorkspaceRulesSnapshot snap = WorkspaceRulesLoader.Load(rulesWs, 200, 1024 * 1024);
+                AssertTrue(snap.LoadedFiles.Count > 0, "truncated AGENTS.md must still record LoadedFiles");
+                AssertTrue(snap.BuildSystemPromptBlock().Length > 0, "truncated AGENTS.md must produce non-empty system prompt block");
+
+                // 2b) WorkspaceRulesCache invalidation on file update
+                WorkspaceRulesCache cache = new WorkspaceRulesCache();
+                string smallAgents = Path.Combine(temp, "cache_ws");
+                Directory.CreateDirectory(smallAgents);
+                string caPath = Path.Combine(smallAgents, "AGENTS.md");
+                File.WriteAllText(caPath, "VERSION_ONE_RULE", new UTF8Encoding(false));
+                WorkspaceRulesSnapshot s1 = cache.GetOrReload(smallAgents);
+                AssertTrue(s1.BuildSystemPromptBlock().Contains("VERSION_ONE_RULE"), "initial rule should be loaded");
+                File.WriteAllText(caPath, "VERSION_TWO_RULE_LONGER", new UTF8Encoding(false));
+                File.SetLastWriteTimeUtc(caPath, DateTime.UtcNow.AddSeconds(5));
+                WorkspaceRulesSnapshot s2 = cache.GetOrReload(smallAgents);
+                AssertTrue(s2.BuildSystemPromptBlock().Contains("VERSION_TWO_RULE_LONGER"), "cache must reload when AGENTS.md changes");
+
+                // 3) IncrementalPatchEngine: nested SEARCH / unexpected separator in REPLACE + cross-dir basename mismatch
+                string nested = "<<<<<<< SEARCH\nold\n=======\nnew\n<<<<<<< SEARCH\nother\n=======\nx\n>>>>>>> REPLACE\n";
+                PatchParseResult prNested = IncrementalPatchEngine.ParsePatches(nested, "src/a/foo.cs");
+                AssertTrue(!prNested.Ok && prNested.Truncated, "nested SEARCH inside REPLACE must be rejected");
+                string unexpSep = "<<<<<<< SEARCH\nold\n=======\nnew\n=======\nx\n>>>>>>> REPLACE\n";
+                PatchParseResult prSep = IncrementalPatchEngine.ParsePatches(unexpSep, "src/a/foo.cs");
+                AssertTrue(!prSep.Ok && prSep.Truncated, "unexpected separator inside REPLACE must be rejected");
+                string mismatchJson = "{\"edits\":[{\"file_path\":\"src/b/foo.cs\",\"search\":\"a\",\"replace\":\"b\"}]}";
+                PatchParseResult prMis = IncrementalPatchEngine.ParsePatches(mismatchJson, "src/a/foo.cs");
+                AssertTrue(!prMis.Ok, "cross-directory basename mismatch must be rejected");
+
+                // 4) WebSearchEngine: invalid searxngBaseUrl ignored & caller cancel rethrows without tripping circuit
+                int calls = 0;
+                List<string> seenUrls = new List<string>();
+                WebSearchEngine wse = new WebSearchEngine(
+                    delegate(string u, int t, CancellationToken ct)
+                    {
+                        calls++;
+                        seenUrls.Add(u);
+                        if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+                        SearchHttpResponse r = new SearchHttpResponse();
+                        r.StatusCode = 200;
+                        r.Body = "<html><body>ok</body></html>";
+                        return System.Threading.Tasks.Task.FromResult(r);
+                    },
+                    delegate { return new DateTime(2027, 1, 3, 0, 0, 0, DateTimeKind.Utc); },
+                    2000, 5000, 1, 300, 180);
+                wse.SearchAsync("test", 3, "http://", CancellationToken.None).GetAwaiter().GetResult();
+                wse.SearchAsync("test2", 3, "ftp://example.com", CancellationToken.None).GetAwaiter().GetResult();
+                foreach (string u in seenUrls)
+                {
+                    AssertTrue(!u.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase), "ftp searxng URL must be ignored");
+                    AssertTrue(!string.Equals(u, "http://", StringComparison.OrdinalIgnoreCase), "malformed http:// URL must be ignored");
+                }
+                CancellationTokenSource cts = new CancellationTokenSource();
+                cts.Cancel();
+                bool threwCancel = false;
+                try
+                {
+                    wse.SearchAsync("cancelled_q", 3, "", cts.Token).GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
+                {
+                    threwCancel = true;
+                }
+                AssertTrue(threwCancel, "caller CancellationToken must rethrow OperationCanceledException");
+
+                // 5) FileCheckpointStore: TryRevert blocks external BackupPath outside allowedCheckpointRoot
+                string ws = Path.Combine(temp, "cp_ws");
+                string cpRoot = Path.Combine(temp, "cp_root");
+                Directory.CreateDirectory(ws);
+                Directory.CreateDirectory(cpRoot);
+                string extBak = Path.Combine(temp, "outside_secret.txt");
+                File.WriteAllText(extBak, "SECRET", new UTF8Encoding(false));
+                string target = Path.Combine(ws, "target.txt");
+                File.WriteAllText(target, "SAFE", new UTF8Encoding(false));
+                FileCheckpointRecord evilRec = new FileCheckpointRecord();
+                evilRec.FilePath = target;
+                evilRec.ExistedBefore = true;
+                evilRec.BackupPath = extBak;
+                evilRec.HashAfter = FileCheckpointStore.ComputeFileSha256(target);
+                evilRec.WorkspaceRoot = ws;
+                RevertResult rvExt = FileCheckpointStore.TryRevert(evilRec, true, ws, true, cpRoot);
+                AssertEqual(RevertStatus.AccessDenied, rvExt.Status, "external BackupPath must be denied");
+                AssertEqual("SAFE", File.ReadAllText(target, Encoding.UTF8), "target must remain untouched");
+
+                // 6) AgentConfigWriter.ScanAgents: missing optional keys in custom_agents must not throw
+                string fakeHome = Path.Combine(temp, "fake_home");
+                Directory.CreateDirectory(fakeHome);
+                string prefsFile = Path.Combine(temp, "console_prefs.json");
+                File.WriteAllText(prefsFile, "{\"custom_agents\":[{\"id\":\"custom-min\",\"config_path\":\"" +
+                    Path.Combine(fakeHome, "min.json").Replace("\\", "\\\\") + "\"}]}", new UTF8Encoding(false));
+                List<AgentConfigInfo> scanned = AgentConfigWriter.ScanAgents(fakeHome, prefsFile);
+                bool foundCustom = false;
+                foreach (AgentConfigInfo aci in scanned)
+                {
+                    if (aci.Id == "custom-min") foundCustom = true;
+                }
+                AssertTrue(foundCustom, "custom_agents entry with missing optional keys should load cleanly");
+            }
+            finally
+            {
                 DeleteTemp(temp);
             }
         }

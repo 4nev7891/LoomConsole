@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 _SKIP_DIRS = frozenset({
@@ -96,7 +97,29 @@ def _is_reparse_or_link(path: str) -> bool:
                 return True
         except OSError:
             pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+            if attrs != 0xFFFFFFFF and (attrs & 0x0400):
+                return True
+        except Exception:
+            pass
     return False
+
+
+def _has_unsafe_cmd_chars(path: str) -> bool:
+    if not path:
+        return False
+    return any(ord(ch) < 0x20 or ch in ('"', '&', '|', '^', '%', '<', '>') for ch in path)
+
+
+def _quote_safe_cmd_path(path: str) -> str:
+    if not path or _has_unsafe_cmd_chars(path):
+        return ""
+    if " " in path:
+        return f'"{path}"'
+    return path
 
 
 def _walk_limited(root: str, max_depth: int = 3, max_files: int = 2000) -> List[Tuple[str, str]]:
@@ -272,40 +295,46 @@ def inspect_backend_folder(folder_path: str) -> Dict[str, Any]:
         engine = "basalt"
         supports_reasoning = True
         config_path = basalt_cfg
-        stop_cmd = stop_basalt or generic_stop
+        stop_cmd = _quote_safe_cmd_path(stop_basalt or generic_stop)
         if start_basalt:
-            start_cmd = start_basalt
+            start_cmd = _quote_safe_cmd_path(start_basalt)
             preferred_script = start_basalt
         elif basalt_exe and basalt_cfg:
-            key_part = f' --api-key-file "{api_key_txt}"' if api_key_txt else ""
-            start_cmd = f'"{basalt_exe}" serve --config "{basalt_cfg}"{key_part}'
+            if not (_has_unsafe_cmd_chars(basalt_exe) or _has_unsafe_cmd_chars(basalt_cfg) or _has_unsafe_cmd_chars(api_key_txt)):
+                key_part = f' --api-key-file "{api_key_txt}"' if api_key_txt else ""
+                start_cmd = f'"{basalt_exe}" serve --config "{basalt_cfg}"{key_part}'
         elif basalt_exe:
-            start_cmd = f'"{basalt_exe}" serve'
+            if not _has_unsafe_cmd_chars(basalt_exe):
+                start_cmd = f'"{basalt_exe}" serve'
     elif ollama_exe:
         engine = "ollama"
-        if os.path.basename(ollama_exe).lower() == "ollama.exe":
-            start_cmd = f'"{ollama_exe}" serve'
-        else:
-            start_cmd = f'"{ollama_exe}"'
+        if not _has_unsafe_cmd_chars(ollama_exe):
+            if os.path.basename(ollama_exe).lower() == "ollama.exe":
+                start_cmd = f'"{ollama_exe}" serve'
+            else:
+                start_cmd = f'"{ollama_exe}"'
         preferred_script = generic_start
     elif lms_exe or lmstudio_exe:
         engine = "lmstudio"
-        start_cmd = f'"{lms_exe}" server start' if lms_exe else f'"{lmstudio_exe}"'
+        chosen = lms_exe or lmstudio_exe
+        if not _has_unsafe_cmd_chars(chosen):
+            start_cmd = f'"{lms_exe}" server start' if lms_exe else f'"{lmstudio_exe}"'
         preferred_script = generic_start
     elif jan_exe:
         engine = "jan"
-        start_cmd = f'"{jan_exe}"'
+        if not _has_unsafe_cmd_chars(jan_exe):
+            start_cmd = f'"{jan_exe}"'
         preferred_script = generic_start
     elif llama_srv:
         engine = "llama.cpp"
-        stop_cmd = generic_stop
+        stop_cmd = _quote_safe_cmd_path(generic_stop)
         if generic_start:
-            start_cmd = generic_start
+            start_cmd = _quote_safe_cmd_path(generic_start)
             preferred_script = generic_start
     elif generic_start:
         engine = "openai"
-        start_cmd = generic_start
-        stop_cmd = generic_stop
+        start_cmd = _quote_safe_cmd_path(generic_start)
+        stop_cmd = _quote_safe_cmd_path(generic_stop)
         preferred_script = generic_start
     else:
         return {

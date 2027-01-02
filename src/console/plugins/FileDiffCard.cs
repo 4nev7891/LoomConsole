@@ -184,6 +184,10 @@ namespace LoomC
                 }
 
                 int diffH = raw;
+                if (!verticalOverflow && horizontalOverflow)
+                {
+                    diffH += SystemInformation.HorizontalScrollBarHeight;
+                }
                 if (diffH > DiffMaxHeight)
                 {
                     diffH = DiffMaxHeight;

@@ -74,7 +74,7 @@ def find_git_exe() -> str:
     查找顺序：
     1. 环境变量 ``GIT_EXE``
     2. ``shutil.which("git")``
-    3. ``C:\\Program Files\\Git\\cmd\\git.exe`` / ``D:\\git\\cmd\\git.exe``
+    3. ``C:\\Program Files\\Git\\cmd\\git.exe`` (or standard install paths)
     4. ``%LOCALAPPDATA%\\GitHubDesktop\\app-*\\resources\\app\\git\\cmd\\git.exe``（版本号倒序取最新）
     5. ``%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\**\\git.exe``
     """

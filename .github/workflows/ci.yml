@@ -21,15 +21,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run Python unit & E2E tests
-        shell: pwsh
-        run: |
-          python -m unittest discover -s tests -p "test_*.py" -v
-
       - name: Build native WinForms console
         shell: pwsh
         run: |
           ./scripts/build.ps1 -OutDir dist/LoomC
+
+      - name: Run Python unit & E2E tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Package release zip & installer
         shell: pwsh

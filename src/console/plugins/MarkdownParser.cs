@@ -113,7 +113,7 @@ namespace LoomC
                 }
 
                 // ---- table --------------------------------------------------
-                if (IsTableRow(line))
+                if (IsTableRow(line) && i + 1 < lines.Length && IsTableRow(lines[i + 1]) && IsSeparatorLine(lines[i + 1]))
                 {
                     int j = i;
                     List<string> run = new List<string>();
@@ -123,20 +123,16 @@ namespace LoomC
                         j = j + 1;
                     }
 
-                    if (run.Count >= 2 && IsSeparatorLine(run[1]))
-                    {
-                        FlushProse(blocks, prose);
+                    FlushProse(blocks, prose);
 
-                        MarkdownBlock tableBlock = new MarkdownBlock();
-                        tableBlock.Kind = MarkdownBlockKind.Table;
-                        tableBlock.Language = string.Empty;
-                        tableBlock.Content = FormatAlignedTable(run);
-                        blocks.Add(tableBlock);
+                    MarkdownBlock tableBlock = new MarkdownBlock();
+                    tableBlock.Kind = MarkdownBlockKind.Table;
+                    tableBlock.Language = string.Empty;
+                    tableBlock.Content = FormatAlignedTable(run);
+                    blocks.Add(tableBlock);
 
-                        i = j;
-                        continue;
-                    }
-                    // not a real table -> fall through and treat as prose
+                    i = j;
+                    continue;
                 }
 
                 // ---- blank line ---------------------------------------------

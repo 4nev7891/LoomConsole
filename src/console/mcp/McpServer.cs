@@ -319,92 +319,102 @@ namespace LoomC
 
         public void Serve(StdioTransport transport)
         {
-            SemaphoreSlim throttle = new SemaphoreSlim(8, 8);
-            object activeLock = new object();
-            List<Task> active = new List<Task>();
-
-            string line;
-            while ((line = transport.ReadLine()) != null)
+            using (SemaphoreSlim throttle = new SemaphoreSlim(8, 8))
             {
-                line = line.Trim();
-                if (line.Length == 0)
-                {
-                    continue;
-                }
+                object activeLock = new object();
+                Dictionary<int, Task> active = new Dictionary<int, Task>();
+                int nextTaskId = 0;
 
-                Dictionary<string, object> msg = null;
-                try
+                string line;
+                while ((line = transport.ReadLine()) != null)
                 {
-                    object parsed = McpJson.DeserializeObject(line);
-                    msg = parsed as Dictionary<string, object>;
-                }
-                catch
-                {
-                    msg = null;
-                }
-                if (msg == null)
-                {
-                    transport.WriteJson(MakeError(null, -32700, "Parse error"));
-                    continue;
-                }
+                    line = line.Trim();
+                    if (line.Length == 0)
+                    {
+                        continue;
+                    }
 
-                string method = McpJson.GetString(msg, "method", "");
-                if (method == "tools/call")
-                {
-                    Dictionary<string, object> captured = msg;
-                    Task task = null;
-                    task = Task.Run(delegate
+                    Dictionary<string, object> msg = null;
+                    try
                     {
-                        throttle.Wait();
-                        try
-                        {
-                            Dictionary<string, object> resp = HandleMessage(captured);
-                            if (resp != null)
-                            {
-                                transport.WriteJson(resp);
-                            }
-                        }
-                        catch (Exception exc)
-                        {
-                            transport.Log("[loomc-mcp] async tool error: " + exc.Message);
-                        }
-                        finally
-                        {
-                            throttle.Release();
-                            lock (activeLock)
-                            {
-                                active.Remove(task);
-                            }
-                        }
-                    });
-                    lock (activeLock)
+                        object parsed = McpJson.DeserializeObject(line);
+                        msg = parsed as Dictionary<string, object>;
+                    }
+                    catch
                     {
-                        active.Add(task);
+                        msg = null;
+                    }
+                    if (msg == null)
+                    {
+                        transport.WriteJson(MakeError(null, -32700, "Parse error"));
+                        continue;
+                    }
+
+                    string method = McpJson.GetString(msg, "method", "");
+                    if (method == "tools/call")
+                    {
+                        Dictionary<string, object> captured = msg;
+                        int taskId = Interlocked.Increment(ref nextTaskId);
+                        Task task = new Task(delegate
+                        {
+                            throttle.Wait();
+                            try
+                            {
+                                Dictionary<string, object> resp = HandleMessage(captured);
+                                if (resp != null)
+                                {
+                                    transport.WriteJson(resp);
+                                }
+                            }
+                            catch (Exception exc)
+                            {
+                                transport.Log("[loomc-mcp] async tool error: " + exc.Message);
+                                if (captured.ContainsKey("id"))
+                                {
+                                    object idObj = GetVal(captured, "id");
+                                    transport.WriteJson(MakeError(idObj, -32603, "Internal error: " + exc.Message));
+                                }
+                            }
+                            finally
+                            {
+                                throttle.Release();
+                                lock (activeLock)
+                                {
+                                    active.Remove(taskId);
+                                }
+                            }
+                        });
+                        lock (activeLock)
+                        {
+                            active[taskId] = task;
+                        }
+                        task.Start();
+                    }
+                    else
+                    {
+                        Dictionary<string, object> resp = HandleMessage(msg);
+                        if (resp != null)
+                        {
+                            transport.WriteJson(resp);
+                        }
                     }
                 }
-                else
-                {
-                    Dictionary<string, object> resp = HandleMessage(msg);
-                    if (resp != null)
-                    {
-                        transport.WriteJson(resp);
-                    }
-                }
-            }
 
-            Task[] pending;
-            lock (activeLock)
-            {
-                pending = active.ToArray();
-            }
-            if (pending.Length > 0)
-            {
-                try
+                Task[] pending;
+                lock (activeLock)
                 {
-                    Task.WaitAll(pending);
+                    pending = new Task[active.Count];
+                    active.Values.CopyTo(pending, 0);
                 }
-                catch
+                if (pending.Length > 0)
                 {
+                    try
+                    {
+                        Task.WaitAll(pending);
+                    }
+                    catch
+                    {
+                    }
                 }
             }
         }
@@ -920,8 +930,19 @@ namespace LoomC
                 {
                     return PathGuardResult.Deny("strict_workspace_no_shell is enabled; verify_cmd blocked").ToAccessDeniedJson();
                 }
-                CommandCheckResult preCmd = (enforcedRoot != null)
-                    ? CommandSafetyGuard.CheckWorkspaceCommand(verifyCmd, enforcedRoot)
+                if (verifyCwd.Length > 0)
+                {
+                    PathGuardResult staticCwdCheck = WorkspacePathGuard.ValidateStaticPathOnly(verifyCwd, false);
+                    if (!staticCwdCheck.Allowed) { return staticCwdCheck.ToAccessDeniedJson(); }
+                }
+                string jobWsForCmd = "";
+                try
+                {
+                    jobWsForCmd = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, targetFileArg, enforcedRoot);
+                }
+                catch { }
+                CommandCheckResult preCmd = (permMode != "full")
+                    ? CommandSafetyGuard.CheckWorkspaceCommand(verifyCmd, jobWsForCmd)
                     : CommandSafetyGuard.CheckDisasterDeny(verifyCmd);
                 if (!preCmd.Allowed) { return PathGuardResult.Deny(preCmd.Reason).ToAccessDeniedJson(); }
                 if (verifyCwd.Length > 0 && enforcedRoot != null)
@@ -1262,8 +1283,10 @@ namespace LoomC
 
                 if (verifyCmd.Length > 0 && writtenFile.Length > 0)
                 {
-                    CommandCheckResult cmdCheck = (enforcedRoot != null)
-                        ? CommandSafetyGuard.CheckWorkspaceCommand(verifyCmd, enforcedRoot)
+                    string jobWsExec = "";
+                    try { jobWsExec = WorkspacePathGuard.InferJobWorkspaceRoot(verifyCwd, writtenFile, enforcedRoot); } catch { }
+                    CommandCheckResult cmdCheck = (permMode != "full")
+                        ? CommandSafetyGuard.CheckWorkspaceCommand(verifyCmd, jobWsExec)
                         : CommandSafetyGuard.CheckDisasterDeny(verifyCmd);
                     if (!cmdCheck.Allowed)
                     {
@@ -1284,6 +1307,8 @@ namespace LoomC
                     vpsi.RedirectStandardInput = true;
                     vpsi.RedirectStandardOutput = true;
                     vpsi.RedirectStandardError = true;
+                    vpsi.StandardOutputEncoding = Encoding.UTF8;
+                    vpsi.StandardErrorEncoding = Encoding.UTF8;
                     ManagedProcessResult mpr = ManagedProcessRunner.Run(vpsi, 120000, CancellationToken.None, 16000, 16000);
                     if (!mpr.TimedOut && mpr.ExitCode == 0)
                     {
@@ -1476,7 +1501,7 @@ namespace LoomC
             Stopwatch sw = Stopwatch.StartNew();
             McpWorkerResult wr = McpBackendClient.RunCompletion(cfg, digestPrompt, files, caller, project, title,
                 convId, convTitle, "execute", reasoning, 0.1, maxTokens,
-                McpPaths.LoadWorkerTimeoutSec(null), openConsole, liveDir);
+                McpPaths.LoadWorkerTimeoutSec(null), openConsole, liveDir, sessionId);
             double elapsed = Math.Round(sw.Elapsed.TotalSeconds, 2);
 
             Dictionary<string, object> outDict = new Dictionary<string, object>();
@@ -1611,11 +1636,31 @@ namespace LoomC
             {
                 throw new ArgumentException("worktree_path contains unsafe characters (option/quote injection blocked)");
             }
+            if (!string.IsNullOrEmpty(repoDir))
+            {
+                PathGuardResult repoCheck = WorkspacePathGuard.ValidateStaticPathOnly(repoDir, false);
+                if (!repoCheck.Allowed)
+                {
+                    throw new UnauthorizedAccessException("repo_dir blocked: " + repoCheck.Reason);
+                }
+            }
+            if (wtPath.Length > 0)
+            {
+                PathGuardResult wtCheck = WorkspacePathGuard.ValidateStaticPathOnly(wtPath, false);
+                if (!wtCheck.Allowed)
+                {
+                    throw new UnauthorizedAccessException("worktree_path blocked: " + wtCheck.Reason);
+                }
+            }
             string cleanWtPath = wtPath.TrimEnd('\\');
 
             Dictionary<string, object> gitResult;
             if (action == "create")
             {
+                if (!Directory.Exists(repoDir))
+                {
+                    throw new DirectoryNotFoundException("repo_dir does not exist: " + repoDir);
+                }
                 string branch = "agent/" + SanitizeSlug(agentName) + "/" + SanitizeSlug(taskSlug) + "-" + Guid.NewGuid().ToString("N").Substring(0, 4);
                 if (cleanWtPath.Length == 0)
                 {
@@ -1632,6 +1677,10 @@ namespace LoomC
             }
             else if (action == "list")
             {
+                if (!Directory.Exists(repoDir))
+                {
+                    throw new DirectoryNotFoundException("repo_dir does not exist: " + repoDir);
+                }
                 gitResult = RunGit(repoDir, "worktree list --porcelain");
             }
             else if (action == "diff")
@@ -1639,6 +1688,10 @@ namespace LoomC
                 if (cleanWtPath.Length == 0)
                 {
                     throw new ArgumentException("worktree_path is required");
+                }
+                if (!Directory.Exists(cleanWtPath))
+                {
+                    throw new DirectoryNotFoundException("worktree_path does not exist: " + cleanWtPath);
                 }
                 string diffArgs = "diff";
                 if (baseRef.Length > 0 && !baseRef.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
@@ -1649,6 +1702,10 @@ namespace LoomC
             }
             else if (action == "remove")
             {
+                if (!Directory.Exists(repoDir))
+                {
+                    throw new DirectoryNotFoundException("repo_dir does not exist: " + repoDir);
+                }
                 if (cleanWtPath.Length == 0)
                 {
                     throw new ArgumentException("worktree_path is required");
@@ -1780,6 +1837,7 @@ namespace LoomC
                 McpPaths.ForcePortable = true;
             }
 
+            bool ownsLogWriter = false;
             if (logPath != null && logPath.Length > 0)
             {
                 try
@@ -1792,10 +1850,12 @@ namespace LoomC
                     logWriter = new StreamWriter(
                         new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.Read),
                         new UTF8Encoding(false));
+                    ownsLogWriter = true;
                 }
                 catch
                 {
                     logWriter = Console.Error;
+                    ownsLogWriter = false;
                 }
             }
 
@@ -1809,6 +1869,10 @@ namespace LoomC
                 }
                 catch
                 {
+                }
+                finally
+                {
+                    if (ownsLogWriter && logWriter != null) { try { logWriter.Dispose(); } catch { } }
                 }
                 return 2;
             }
@@ -1832,6 +1896,13 @@ namespace LoomC
                 {
                 }
                 return 1;
+            }
+            finally
+            {
+                if (ownsLogWriter && logWriter != null)
+                {
+                    try { logWriter.Dispose(); } catch { }
+                }
             }
         }
     }

@@ -20,6 +20,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
       - name: Setup Python 3.12
@@ -27,9 +28,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run full Python & C# regression tests
+      - name: Build console & run full Python + C# regression tests
         shell: pwsh
         run: |
+          ./scripts/build.ps1 -OutDir dist/LoomC -SkipTests
           python -m unittest discover -s tests -p "test_*.py" -v
           ./scripts/test_csharp.ps1
 
@@ -117,9 +119,19 @@ jobs:
           - ``LoomC-v$env:VER-win64.zip``（绿色便携版）：``$env:ZIP_HASH``
           "@
           $notes | Set-Content -Path "dist/release_notes.md" -Encoding utf8
-          gh release create $env:TAG `
-            "dist/LoomCSetup-v$env:VER-win64.exe" `
-            "dist/LoomC-v$env:VER-win64.zip" `
-            "dist/SHA256SUMS.txt" `
-            --title "LoomC $env:TAG" `
-            --notes-file "dist/release_notes.md"
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG `
+              "dist/LoomCSetup-v$env:VER-win64.exe" `
+              "dist/LoomC-v$env:VER-win64.zip" `
+              "dist/SHA256SUMS.txt" `
+              --clobber
+            gh release edit $env:TAG --title "LoomC $env:TAG" --notes-file "dist/release_notes.md"
+          } else {
+            gh release create $env:TAG `
+              "dist/LoomCSetup-v$env:VER-win64.exe" `
+              "dist/LoomC-v$env:VER-win64.zip" `
+              "dist/SHA256SUMS.txt" `
+              --title "LoomC $env:TAG" `
+              --notes-file "dist/release_notes.md"
+          }

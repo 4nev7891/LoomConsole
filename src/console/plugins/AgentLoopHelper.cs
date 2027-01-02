@@ -614,26 +614,34 @@ namespace LoomC
             string n = NormalizeWhitespace(name);
             string a = NormalizeWhitespace(argsJson);
 
-            if (_repeatCount > 0
-                && string.Equals(_lastName, n, StringComparison.Ordinal)
-                && string.Equals(_lastArgs, a, StringComparison.Ordinal))
+            lock (_lock)
             {
-                _repeatCount++;
+                if (_repeatCount > 0
+                    && string.Equals(_lastName, n, StringComparison.Ordinal)
+                    && string.Equals(_lastArgs, a, StringComparison.Ordinal))
+                {
+                    _repeatCount++;
+                }
+                else
+                {
+                    _lastName = n;
+                    _lastArgs = a;
+                    _repeatCount = 1;
+                }
+                return _repeatCount;
             }
-            else
-            {
-                _lastName = n;
-                _lastArgs = a;
-                _repeatCount = 1;
-            }
-            return _repeatCount;
         }
+
+        private readonly object _lock = new object();
 
         public void Reset()
         {
-            _lastName = null;
-            _lastArgs = null;
-            _repeatCount = 0;
+            lock (_lock)
+            {
+                _lastName = null;
+                _lastArgs = null;
+                _repeatCount = 0;
+            }
         }
 
         public static string BuildRepeatNudge(string name, int count)

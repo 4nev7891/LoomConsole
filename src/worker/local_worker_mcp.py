@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -43,7 +44,6 @@ import workspace_guard as wg
 LOCAL_WORKER_PY = os.path.join(_HERE, "local_worker.py")
 SERVER_INFO = {"name": "loomc", "version": "3.0.0"}
 DEFAULT_PROTOCOL = "2025-03-26"
-TOOL_TIMEOUT_SEC = 1800
 DEFAULT_WORKER_TIMEOUT_SEC = 300
 
 PARTICIPATION_POLICIES: Dict[str, Dict[str, Any]] = {
@@ -178,24 +178,54 @@ def _probe_health(base_url: str, api_key: str = "", engine: str = "", timeout: f
     return pr
 
 
-_START_LOCK = threading.Lock()
-_START_GEN = 0
+_START_LOCKS_GUARD = threading.Lock()
+_START_LOCKS: Dict[str, threading.Lock] = {}
+_START_GENS: Dict[str, int] = {}
+
+
+def _get_start_state(url_key: str) -> Tuple[threading.Lock, int]:
+    with _START_LOCKS_GUARD:
+        lock = _START_LOCKS.get(url_key)
+        if lock is None:
+            lock = threading.Lock()
+            _START_LOCKS[url_key] = lock
+        return lock, _START_GENS.get(url_key, 0)
+
+
+def _launch_start_cmd(start_cmd: str, creationflags: int) -> None:
+    cmd_s = str(start_cmd or "").strip()
+    if sys.platform == "win32":
+        # Avoid cmd.exe /c quote-stripping & metacharacter issues for direct script/exe paths
+        stripped = cmd_s.strip('"')
+        if stripped.lower().endswith((".cmd", ".bat")) and os.path.isfile(stripped):
+            argv = ["cmd.exe", "/c", "call", stripped]
+        else:
+            argv = ["cmd.exe", "/c", cmd_s]
+    else:
+        argv = ["sh", "-c", cmd_s]
+    subprocess.Popen(
+        argv,
+        creationflags=creationflags,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
 
 
 def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, str]:
     """Ensure active local AI backend is reachable; auto-start via start_cmd when configured."""
-    global _START_GEN
     base_url = str(backend_cfg.get("base_url") or "").rstrip("/")
+    url_key = base_url.lower()
     api_key = wb.load_api_key(backend_cfg)
     engine = str(backend_cfg.get("engine") or "")
-    gen_before = _START_GEN
+    start_lock, gen_before = _get_start_state(url_key)
     health = _probe_health(base_url, api_key=api_key, engine=engine)
     if health is not None and health.get("loaded", True):
         return (True, "already_ready")
 
     start_cmd = str(backend_cfg.get("start_cmd") or "").strip()
     if not start_cmd:
-        # Provide helpful list of other reachable local engines if any exist
         others = [
             f"{b['display_name']} ({b['base_url']})"
             for b in bd.discover_local_backends(timeout=0.5)
@@ -205,8 +235,10 @@ def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, st
             return (False, f"{base_url} unreachable; detected running: {', '.join(others)}")
         return (False, f"{base_url} unreachable and no start_cmd configured")
 
-    with _START_LOCK:
-        if _START_GEN != gen_before:
+    with start_lock:
+        with _START_LOCKS_GUARD:
+            cur_gen = _START_GENS.get(url_key, 0)
+        if cur_gen != gen_before:
             health2 = _probe_health(base_url, api_key=api_key, engine=engine)
             if health2 is not None and health2.get("loaded", True):
                 return (True, "already_ready")
@@ -219,15 +251,9 @@ def ensure_backend_ready(backend_cfg: dict, timeout: int = 45) -> Tuple[bool, st
             creationflags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
 
         try:
-            subprocess.Popen(
-                ["cmd.exe", "/c", start_cmd] if sys.platform == "win32" else ["sh", "-c", start_cmd],
-                creationflags=creationflags,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-            )
-            _START_GEN += 1
+            _launch_start_cmd(start_cmd, creationflags)
+            with _START_LOCKS_GUARD:
+                _START_GENS[url_key] = cur_gen + 1
         except OSError as exc:
             return (False, f"start_cmd failed: {exc}")
 
@@ -321,7 +347,7 @@ def summarize_token_savings(live_dir: str) -> dict:
         data_dir = os.path.dirname(os.path.dirname(os.path.abspath(live_dir)))
         ledger_path = os.path.join(data_dir, "savings_ledger.json")
         if os.path.isfile(ledger_path):
-            with open(ledger_path, "r", encoding="utf-8") as fh:
+            with open(ledger_path, "r", encoding="utf-8-sig") as fh:
                 ledger = json.load(fh)
             if isinstance(ledger, dict):
                 for jid in (ledger.get("recorded_job_ids") or []):
@@ -599,7 +625,7 @@ def _load_workspace_security_prefs() -> Tuple[str, str, bool]:
     prefs_path = os.path.join(wb.resolve_data_dir(), "console_prefs.json")
     try:
         if os.path.isfile(prefs_path):
-            with open(prefs_path, "r", encoding="utf-8") as fh:
+            with open(prefs_path, "r", encoding="utf-8-sig") as fh:
                 data = json.load(fh)
             if isinstance(data, dict):
                 mode = str(data.get("permission_mode") or "workspace").strip().lower()
@@ -678,6 +704,9 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     if verify_cmd:
         if strict_no_shell:
             return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": "strict_workspace_no_shell is enabled; verify_cmd blocked"}, ensure_ascii=False)
+        if verify_cwd:
+            if "\x00" in verify_cwd or verify_cwd.replace("/", "\\").startswith("\\\\"):
+                return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": "verify_cwd UNC/device/NUL path blocked"}, ensure_ascii=False)
         cmd_denied_pre, cmd_err_pre = wg.check_disaster_command(verify_cmd)
         if cmd_denied_pre:
             return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": cmd_err_pre}, ensure_ascii=False)
@@ -911,14 +940,26 @@ def _tool_dispatch_local_worker_inner(
                         }, ensure_ascii=False)
                     target = resolved_target or os.path.abspath(os.path.expanduser(write_to_file))
                     os.makedirs(os.path.dirname(target), exist_ok=True)
-                    tmp_target = f"{target}.tmp.{os.getpid()}.{int(time.monotonic() * 1000)}"
-                    with open(tmp_target, "w", encoding="utf-8") as fh:
-                        fh.write(code)
-                    wb.atomic_replace_with_retry(tmp_target, target)
+                    tmp_target = f"{target}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+                    try:
+                        with open(tmp_target, "w", encoding="utf-8") as fh:
+                            fh.write(code)
+                            fh.flush()
+                            os.fsync(fh.fileno())
+                        wb.atomic_replace_with_retry(tmp_target, target)
+                    except BaseException:
+                        try:
+                            if os.path.exists(tmp_target):
+                                os.remove(tmp_target)
+                        except OSError:
+                            pass
+                        raise
                     written_file = target
                     lines_written = code.count("\n") + (1 if code else 0)
                 else:
                     write_error = "Extracted code block is empty"
+            elif write_to_file and worker_status in ("BLOCKED", "NEED_INPUT", "ERROR") and not write_error:
+                write_error = f"Worker status is {worker_status}; refused to overwrite target file"
 
         if verify_cmd and written_file:
             cmd_denied, cmd_err = wg.check_disaster_command(verify_cmd)

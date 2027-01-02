@@ -82,11 +82,19 @@ namespace LoomC
             return false;
         }
 
+        private const long MaxImageFileBytes = 50L * 1024 * 1024;
+        private const long MaxImagePixels = 64L * 1024 * 1024;
+
         public static Image LoadImageSafe(string path)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
                 throw new FileNotFoundException("图片文件不存在", path);
+            }
+            FileInfo fi = new FileInfo(path);
+            if (fi.Length <= 0 || fi.Length > MaxImageFileBytes)
+            {
+                throw new IOException("图片文件为空或超过 50 MiB 安全上限。");
             }
             bool isWebp = WicWebpDecoder.IsWebpPath(path);
             if (!isWebp)
@@ -108,7 +116,13 @@ namespace LoomC
             {
                 return WicWebpDecoder.DecodeFile(path);
             }
-            return Image.FromFile(path);
+            Image img = Image.FromFile(path);
+            if ((long)img.Width * (long)img.Height > MaxImagePixels)
+            {
+                img.Dispose();
+                throw new InvalidOperationException("图片像素总数超出安全上限（64M 像素）。");
+            }
+            return img;
         }
 
         public static bool HasClipboardWebpOrImageFile()
@@ -196,26 +210,28 @@ namespace LoomC
             // 2) 剪贴板直接包含原始 image/webp 流
             if (!Clipboard.ContainsImage() && Clipboard.ContainsData("image/webp"))
             {
-                MemoryStream webpMs = Clipboard.GetData("image/webp") as MemoryStream;
-                if (webpMs != null)
+                using (MemoryStream webpMs = Clipboard.GetData("image/webp") as MemoryStream)
                 {
-                    byte[] raw = webpMs.ToArray();
-                    if (WicWebpDecoder.HasWebpMagic(raw))
+                    if (webpMs != null)
                     {
-                        using (Bitmap decoded = WicWebpDecoder.DecodeBytes(raw))
+                        byte[] raw = webpMs.ToArray();
+                        if (WicWebpDecoder.HasWebpMagic(raw))
                         {
-                            string wName = "LoomC_paste_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png";
-                            string wPath = Path.Combine(Path.GetTempPath(), wName);
-                            decoded.Save(wPath, ImageFormat.Png);
-                            ChatAttachment watt = new ChatAttachment();
-                            watt.Path = wPath;
-                            watt.Name = wName;
-                            watt.Kind = "image";
-                            watt.MimeType = "image/png";
-                            watt.IsTemp = true;
-                            watt.SizeBytes = new FileInfo(wPath).Length;
-                            watt.MetaText = decoded.Width.ToString() + "x" + decoded.Height.ToString();
-                            return watt;
+                            using (Bitmap decoded = WicWebpDecoder.DecodeBytes(raw))
+                            {
+                                string wName = "LoomC_paste_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png";
+                                string wPath = Path.Combine(Path.GetTempPath(), wName);
+                                decoded.Save(wPath, ImageFormat.Png);
+                                ChatAttachment watt = new ChatAttachment();
+                                watt.Path = wPath;
+                                watt.Name = wName;
+                                watt.Kind = "image";
+                                watt.MimeType = "image/png";
+                                watt.IsTemp = true;
+                                watt.SizeBytes = new FileInfo(wPath).Length;
+                                watt.MetaText = decoded.Width.ToString() + "x" + decoded.Height.ToString();
+                                return watt;
+                            }
                         }
                     }
                 }
@@ -234,9 +250,13 @@ namespace LoomC
 
             string fileName = "LoomC_paste_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png";
             string tempPath = Path.Combine(Path.GetTempPath(), fileName);
+            int imgW;
+            int imgH;
 
             try
             {
+                imgW = img.Width;
+                imgH = img.Height;
                 img.Save(tempPath, ImageFormat.Png);
             }
             finally
@@ -250,12 +270,8 @@ namespace LoomC
             att.Kind = "image";
             att.MimeType = "image/png";
             att.IsTemp = true;
-
-            using (Image loaded = Image.FromFile(tempPath))
-            {
-                att.SizeBytes = new FileInfo(tempPath).Length;
-                att.MetaText = loaded.Width.ToString() + "x" + loaded.Height.ToString();
-            }
+            att.SizeBytes = new FileInfo(tempPath).Length;
+            att.MetaText = imgW.ToString() + "x" + imgH.ToString();
 
             return att;
         }
@@ -273,13 +289,16 @@ namespace LoomC
             if (isPng)
             {
                 FileInfo fi = new FileInfo(path);
-                using (Image img = Image.FromFile(path))
+                if (fi.Length < 250 * 1024)
                 {
-                    if (fi.Length < 250 * 1024 && img.Width <= maxSide && img.Height <= maxSide)
+                    using (Image img = LoadImageSafe(path))
                     {
-                        byte[] bytes = File.ReadAllBytes(path);
-                        string b64 = Convert.ToBase64String(bytes);
-                        return "data:image/png;base64," + b64;
+                        if (img.RawFormat.Equals(ImageFormat.Png) && img.Width <= maxSide && img.Height <= maxSide)
+                        {
+                            byte[] bytes = File.ReadAllBytes(path);
+                            string b64 = Convert.ToBase64String(bytes);
+                            return "data:image/png;base64," + b64;
+                        }
                     }
                 }
             }
@@ -357,15 +376,15 @@ namespace LoomC
             {
                 if (ext == ".docx")
                 {
-                    raw = ExtractDocxText(path);
+                    raw = ExtractDocxText(path, maxChars);
                 }
                 else if (ext == ".xlsx")
                 {
-                    raw = ExtractXlsxText(path);
+                    raw = ExtractXlsxText(path, maxChars);
                 }
                 else if (ext == ".pptx")
                 {
-                    raw = ExtractPptxText(path);
+                    raw = ExtractPptxText(path, maxChars);
                 }
                 else
                 {
@@ -393,9 +412,11 @@ namespace LoomC
             return raw;
         }
 
-        private const long MaxOoxmlEntryBytes = 16 * 1024 * 1024; // 16MB 防 Zip Bomb
+        private const long MaxOoxmlEntryBytes = 16 * 1024 * 1024; // 16MB 单条上限
+        private const long MaxOoxmlTotalBytes = 32 * 1024 * 1024; // 32MB 总解压预算防累积 Zip Bomb
+        private const int MaxOoxmlEntries = 200;
 
-        private static XDocument LoadXmlSafe(Stream entryStream)
+        private static XDocument LoadXmlSafe(Stream entryStream, ref long remainingBytes)
         {
             using (MemoryStream ms = new MemoryStream())
             {
@@ -405,9 +426,14 @@ namespace LoomC
                 while ((n = entryStream.Read(buf, 0, buf.Length)) > 0)
                 {
                     total += n;
+                    remainingBytes -= n;
                     if (total > MaxOoxmlEntryBytes)
                     {
                         throw new InvalidDataException("OOXML XML entry exceeds 16 MiB safety limit");
+                    }
+                    if (remainingBytes < 0)
+                    {
+                        throw new InvalidDataException("OOXML archive exceeds 32 MiB cumulative decompression limit");
                     }
                     ms.Write(buf, 0, n);
                 }
@@ -424,9 +450,10 @@ namespace LoomC
             }
         }
 
-        private static string ExtractDocxText(string path)
+        private static string ExtractDocxText(string path, int maxChars)
         {
             StringBuilder sb = new StringBuilder();
+            long budget = MaxOoxmlTotalBytes;
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (ZipArchive archive = new ZipArchive(fs, ZipArchiveMode.Read))
             {
@@ -438,12 +465,13 @@ namespace LoomC
 
                 using (Stream entryStream = entry.Open())
                 {
-                    XDocument doc = LoadXmlSafe(entryStream);
+                    XDocument doc = LoadXmlSafe(entryStream, ref budget);
                     XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
                     IEnumerable<XElement> paragraphs = doc.Descendants(w + "p");
                     foreach (XElement p in paragraphs)
                     {
+                        if (maxChars > 0 && sb.Length > maxChars) break;
                         IEnumerable<XElement> textNodes = p.Descendants(w + "t");
                         StringBuilder paraSb = new StringBuilder();
                         foreach (XElement t in textNodes)
@@ -461,9 +489,10 @@ namespace LoomC
             return sb.ToString();
         }
 
-        private static string ExtractXlsxText(string path)
+        private static string ExtractXlsxText(string path, int maxChars)
         {
             StringBuilder sb = new StringBuilder();
+            long budget = MaxOoxmlTotalBytes;
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (ZipArchive archive = new ZipArchive(fs, ZipArchiveMode.Read))
             {
@@ -473,18 +502,21 @@ namespace LoomC
                 {
                     using (Stream ssStream = ssEntry.Open())
                     {
-                        XDocument ssDoc = LoadXmlSafe(ssStream);
-                        XNamespace ns = ssDoc.Root.Name.Namespace;
-                        IEnumerable<XElement> siElements = ssDoc.Root.Elements(ns + "si");
-                        foreach (XElement si in siElements)
+                        XDocument ssDoc = LoadXmlSafe(ssStream, ref budget);
+                        if (ssDoc.Root != null)
                         {
-                            IEnumerable<XElement> tElements = si.Descendants(ns + "t");
-                            StringBuilder valSb = new StringBuilder();
-                            foreach (XElement t in tElements)
+                            XNamespace ns = ssDoc.Root.Name.Namespace;
+                            IEnumerable<XElement> siElements = ssDoc.Root.Elements(ns + "si");
+                            foreach (XElement si in siElements)
                             {
-                                valSb.Append(t.Value);
+                                IEnumerable<XElement> tElements = si.Descendants(ns + "t");
+                                StringBuilder valSb = new StringBuilder();
+                                foreach (XElement t in tElements)
+                                {
+                                    valSb.Append(t.Value);
+                                }
+                                sharedStrings.Add(valSb.ToString());
                             }
-                            sharedStrings.Add(valSb.ToString());
                         }
                     }
                 }
@@ -495,6 +527,7 @@ namespace LoomC
                     if (entry.FullName.StartsWith("xl/worksheets/sheet") && entry.FullName.EndsWith(".xml"))
                     {
                         sheetEntries.Add(entry);
+                        if (sheetEntries.Count >= MaxOoxmlEntries) break;
                     }
                 }
                 sheetEntries.Sort(delegate(ZipArchiveEntry a, ZipArchiveEntry b)
@@ -504,60 +537,62 @@ namespace LoomC
 
                 foreach (ZipArchiveEntry entry in sheetEntries)
                 {
+                    if (maxChars > 0 && sb.Length > maxChars) break;
+                    if (budget <= 0) break;
+                    using (Stream sheetStream = entry.Open())
                     {
-                        using (Stream sheetStream = entry.Open())
+                        XDocument sheetDoc = LoadXmlSafe(sheetStream, ref budget);
+                        if (sheetDoc.Root == null) continue;
+                        XNamespace ws = sheetDoc.Root.Name.Namespace;
+
+                        IEnumerable<XElement> rows = sheetDoc.Descendants(ws + "row");
+                        foreach (XElement row in rows)
                         {
-                            XDocument sheetDoc = LoadXmlSafe(sheetStream);
-                            XNamespace ws = sheetDoc.Root.Name.Namespace;
-
-                            IEnumerable<XElement> rows = sheetDoc.Descendants(ws + "row");
-                            foreach (XElement row in rows)
+                            if (maxChars > 0 && sb.Length > maxChars) break;
+                            IEnumerable<XElement> cells = row.Elements(ws + "c");
+                            StringBuilder rowSb = new StringBuilder();
+                            foreach (XElement cell in cells)
                             {
-                                IEnumerable<XElement> cells = row.Elements(ws + "c");
-                                StringBuilder rowSb = new StringBuilder();
-                                foreach (XElement cell in cells)
-                                {
-                                    string cellType = (string)cell.Attribute("t");
-                                    XElement vElement = cell.Element(ws + "v");
-                                    string cellValue = "";
+                                string cellType = (string)cell.Attribute("t");
+                                XElement vElement = cell.Element(ws + "v");
+                                string cellValue = "";
 
-                                    if (vElement != null)
+                                if (vElement != null)
+                                {
+                                    if (cellType == "s")
                                     {
-                                        if (cellType == "s")
+                                        int idx;
+                                        if (int.TryParse(vElement.Value, out idx) && idx >= 0 && idx < sharedStrings.Count)
                                         {
-                                            int idx;
-                                            if (int.TryParse(vElement.Value, out idx) && idx >= 0 && idx < sharedStrings.Count)
-                                            {
-                                                cellValue = sharedStrings[idx];
-                                            }
-                                        }
-                                        else
-                                        {
-                                            cellValue = vElement.Value;
+                                            cellValue = sharedStrings[idx];
                                         }
                                     }
                                     else
                                     {
-                                        IEnumerable<XElement> inlineStr = cell.Descendants(ws + "t");
-                                        StringBuilder isSb = new StringBuilder();
-                                        foreach (XElement t in inlineStr)
-                                        {
-                                            isSb.Append(t.Value);
-                                        }
-                                        cellValue = isSb.ToString();
+                                        cellValue = vElement.Value;
                                     }
-
-                                    if (rowSb.Length > 0)
-                                    {
-                                        rowSb.Append("\t");
-                                    }
-                                    rowSb.Append(cellValue);
                                 }
+                                else
+                                {
+                                    IEnumerable<XElement> inlineStr = cell.Descendants(ws + "t");
+                                    StringBuilder isSb = new StringBuilder();
+                                    foreach (XElement t in inlineStr)
+                                    {
+                                        isSb.Append(t.Value);
+                                    }
+                                    cellValue = isSb.ToString();
+                                }
+
                                 if (rowSb.Length > 0)
                                 {
-                                    sb.Append(rowSb.ToString());
-                                    sb.Append("\n");
+                                    rowSb.Append("\t");
                                 }
+                                rowSb.Append(cellValue);
+                            }
+                            if (rowSb.Length > 0)
+                            {
+                                sb.Append(rowSb.ToString());
+                                sb.Append("\n");
                             }
                         }
                     }
@@ -578,9 +613,10 @@ namespace LoomC
             return int.MaxValue;
         }
 
-        private static string ExtractPptxText(string path)
+        private static string ExtractPptxText(string path, int maxChars)
         {
             StringBuilder sb = new StringBuilder();
+            long budget = MaxOoxmlTotalBytes;
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (ZipArchive archive = new ZipArchive(fs, ZipArchiveMode.Read))
             {
@@ -590,6 +626,7 @@ namespace LoomC
                     if (entry.FullName.StartsWith("ppt/slides/slide") && entry.FullName.EndsWith(".xml"))
                     {
                         slideEntries.Add(entry);
+                        if (slideEntries.Count >= MaxOoxmlEntries) break;
                     }
                 }
 
@@ -600,14 +637,17 @@ namespace LoomC
 
                 foreach (ZipArchiveEntry entry in slideEntries)
                 {
+                    if (maxChars > 0 && sb.Length > maxChars) break;
+                    if (budget <= 0) break;
                     using (Stream slideStream = entry.Open())
                     {
-                        XDocument slideDoc = LoadXmlSafe(slideStream);
+                        XDocument slideDoc = LoadXmlSafe(slideStream, ref budget);
                         XNamespace a = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
                         IEnumerable<XElement> paragraphs = slideDoc.Descendants(a + "p");
                         foreach (XElement p in paragraphs)
                         {
+                            if (maxChars > 0 && sb.Length > maxChars) break;
                             IEnumerable<XElement> textNodes = p.Descendants(a + "t");
                             StringBuilder paraSb = new StringBuilder();
                             foreach (XElement t in textNodes)
@@ -635,7 +675,13 @@ namespace LoomC
             {
                 int toRead = (int)Math.Min(fs.Length, maxReadBytes);
                 buf = new byte[toRead];
-                bytesRead = fs.Read(buf, 0, toRead);
+                bytesRead = 0;
+                while (bytesRead < toRead)
+                {
+                    int n = fs.Read(buf, bytesRead, toRead - bytesRead);
+                    if (n <= 0) break;
+                    bytesRead += n;
+                }
             }
             int probeLen = Math.Min(bytesRead, 2048);
             for (int i = 0; i < probeLen; i++)
@@ -892,9 +938,10 @@ namespace LoomC
                     Rectangle thumbRect = new Rectangle(contentX, chipY + (chipH - 20) / 2, 20, 20);
                     using (GraphicsPath thumbPath = CreateRoundedRectPath(thumbRect, 4))
                     {
+                        System.Drawing.Drawing2D.GraphicsState state = g.Save();
                         g.SetClip(thumbPath);
                         g.DrawImage(_thumbnails[i], thumbRect);
-                        g.ResetClip();
+                        g.Restore(state);
                     }
                     contentX += 20 + 5;
                 }
@@ -961,6 +1008,7 @@ namespace LoomC
             int d = radius * 2;
             if (d > rect.Width) { d = rect.Width; }
             if (d > rect.Height) { d = rect.Height; }
+            if (d < 1) { d = 1; }
 
             path.AddArc(rect.X, rect.Y, d, d, 180, 90);
             path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);

@@ -85,7 +85,8 @@ namespace LoomC
             }
 
             Native.SendMessage(box.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
-
+            try
+            {
             box.BackColor = bgColor;
             box.SelectionBackColor = bgColor;
             box.Clear();
@@ -171,9 +172,12 @@ namespace LoomC
             box.SelectionBackColor = bgColor;
             box.SelectionStart = 0;
             box.SelectionLength = 0;
-
-            Native.SendMessage(box.Handle, Native.WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
-            box.Invalidate();
+            }
+            finally
+            {
+                Native.SendMessage(box.Handle, Native.WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                box.Invalidate();
+            }
         }
 
         // -------------------------------------------------------------------
@@ -188,7 +192,8 @@ namespace LoomC
             }
 
             Native.SendMessage(box.Handle, Native.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
-
+            try
+            {
             box.BackColor = bgColor;
             box.SelectionBackColor = bgColor;
             box.Clear();
@@ -231,9 +236,12 @@ namespace LoomC
 
             box.SelectionStart = 0;
             box.SelectionLength = 0;
-
-            Native.SendMessage(box.Handle, Native.WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
-            box.Invalidate();
+            }
+            finally
+            {
+                Native.SendMessage(box.Handle, Native.WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                box.Invalidate();
+            }
         }
 
         // -------------------------------------------------------------------
@@ -348,9 +356,10 @@ namespace LoomC
                     if (end > i + 1)
                     {
                         FlushPlain(box, text, plainStart, i, baseFont, baseColor);
-                        Font bold = new Font(baseFont, FontStyle.Bold);
-                        AppendText(box, text.Substring(i + 2, end - i - 2), bold, baseColor);
-                        bold.Dispose();
+                        using (Font bold = new Font(baseFont, FontStyle.Bold))
+                        {
+                            AppendText(box, text.Substring(i + 2, end - i - 2), bold, baseColor);
+                        }
                         i = end + 2;
                         plainStart = i;
                         continue;

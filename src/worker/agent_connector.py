@@ -746,7 +746,7 @@ def _upsert_managed_rule_file(rule_path: Path, body: str) -> None:
     block = _managed_block(body)
     pat = _rule_block_re()
     if pat.search(existing):
-        updated = pat.sub(block, existing, count=1)
+        updated = pat.sub(lambda _m: block, existing, count=1)
     else:
         sep = "" if (not existing or existing.endswith("\n\n")) else ("\n" if existing.endswith("\n") else "\n\n")
         updated = existing + sep + block

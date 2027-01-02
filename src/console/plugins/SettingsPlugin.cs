@@ -173,6 +173,8 @@ namespace LoomC
     {
         private ConsolePrefs _prefs;
         private Action _onPrefsChanged;
+        private RoundedTextBox _searxngBox;
+        private static readonly object _syncConfigLock = new object();
         public string RequestedAction { get; private set; } // "backends", "connect", "webui", or null
 
         public SettingsDialog(ConsolePrefs prefs, string backendSummary, string webUrl, bool hasStopCmd, Action onPrefsChanged)
@@ -355,21 +357,11 @@ namespace LoomC
             parent.Controls.Add(title);
 
             RoundedTextBox tb = new RoundedTextBox();
+            _searxngBox = tb;
             tb.Location = new Point(124, topY + 6);
             tb.Size = new Size(278, 28);
             tb.Text = _prefs != null ? (_prefs.SearxngUrl ?? "") : "";
-            tb.InnerBox.Leave += delegate
-            {
-                if (_prefs != null)
-                {
-                    string v = (tb.Text ?? "").Trim();
-                    if (!string.Equals(_prefs.SearxngUrl ?? "", v, StringComparison.Ordinal))
-                    {
-                        _prefs.SearxngUrl = v;
-                        SaveAndNotify();
-                    }
-                }
-            };
+            tb.InnerBox.Leave += delegate { CommitSearxngUrl(); };
             parent.Controls.Add(tb);
 
             if (divider)
@@ -658,15 +650,35 @@ namespace LoomC
             }
         }
 
+        private void CommitSearxngUrl()
+        {
+            if (_prefs == null || _searxngBox == null || _searxngBox.IsDisposed) return;
+            string v = (_searxngBox.Text ?? "").Trim();
+            if (!string.Equals(_prefs.SearxngUrl ?? "", v, StringComparison.Ordinal))
+            {
+                _prefs.SearxngUrl = v;
+                SaveAndNotify();
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            CommitSearxngUrl();
+            base.OnFormClosing(e);
+        }
+
         private static void SyncAgentRulesBackground(string level)
         {
             Task.Run(delegate
             {
-                try
+                lock (_syncConfigLock)
                 {
-                    AgentConfigWriter.SyncAllConnectedRules(null, AppPaths.PrefsPath, level);
+                    try
+                    {
+                        AgentConfigWriter.SyncAllConnectedRules(null, AppPaths.PrefsPath, level);
+                    }
+                    catch { }
                 }
-                catch { }
             });
         }
 
@@ -674,11 +686,14 @@ namespace LoomC
         {
             Task.Run(delegate
             {
-                try
+                lock (_syncConfigLock)
                 {
-                    AgentConfigWriter.ReconfigureConnectedAgents(mcpMode, null, AppPaths.PrefsPath);
+                    try
+                    {
+                        AgentConfigWriter.ReconfigureConnectedAgents(mcpMode, null, AppPaths.PrefsPath);
+                    }
+                    catch { }
                 }
-                catch { }
             });
         }
 
@@ -711,6 +726,17 @@ namespace LoomC
                 {
                     CleanLabel cl = (CleanLabel)c;
                     cl.ForeColor = (cl.Font == UiFonts.SmallBold || cl.Font == UiFonts.Heading) ? Palette.Ink : Palette.Muted;
+                    if (cl.Parent is RoundPanel) cl.BackColor = Palette.FlatSurface;
+                }
+                else if (c is RoundedTextBox)
+                {
+                    RoundedTextBox rtb = (RoundedTextBox)c;
+                    rtb.BackColor = Palette.CardBg;
+                    if (rtb.InnerBox != null)
+                    {
+                        rtb.InnerBox.BackColor = Palette.CardBg;
+                        rtb.InnerBox.ForeColor = Palette.Ink;
+                    }
                 }
                 else if (c is Panel && c.Height <= 2)
                 {

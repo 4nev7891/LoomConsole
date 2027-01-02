@@ -139,12 +139,7 @@ def probe_backend(
     Handles Ollama (/v1/models + /api/tags), LM Studio, llama.cpp, vLLM (empty /health 200),
     and Basalt (/v1/status).
     """
-    clean_url = (base_url or "").strip().rstrip("/")
-    if clean_url.endswith("/v1"):
-        clean_url = clean_url[:-3].rstrip("/")
-    if clean_url.endswith("/v1/chat/completions"):
-        clean_url = clean_url[: -len("/v1/chat/completions")].rstrip("/")
-
+    clean_url = _normalize_base_url(base_url)
     result: Dict[str, Any] = {
         "reachable": False,
         "loaded": False,
@@ -156,10 +151,12 @@ def probe_backend(
         "status_info": None,
         "http_status": None,
     }
-    clean_url = _normalize_base_url(base_url)
     parsed = urlparse(clean_url)
-    result["base_url"] = clean_url
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return result
+    try:
+        parsed_port = parsed.port
+    except ValueError:
         return result
 
     # 1) Standard OpenAI-compatible GET /v1/models
@@ -175,7 +172,7 @@ def probe_backend(
             result["loaded"] = True
 
     # 2) Ollama native /api/tags fallback or enrichment
-    if (engine_hint == "ollama" or parsed.port == 11434) and (not result["models"]):
+    if (engine_hint == "ollama" or parsed_port == 11434) and (not result["models"]):
         ot_st, ot_body = _http_get(f"{clean_url}/api/tags", api_key=api_key, timeout=timeout)
         if ot_st == 200:
             result["reachable"] = True
@@ -187,7 +184,7 @@ def probe_backend(
                 result["loaded"] = True
 
     # 3) Basalt rich /v1/status detection (only when explicitly hinted or port 8001)
-    if engine_hint == "basalt" or parsed.port == 8001:
+    if engine_hint == "basalt" or parsed_port == 8001:
         bs_st, bs_body = _http_get(f"{clean_url}/v1/status", api_key=api_key, timeout=min(timeout, 0.8))
         if bs_st == 200 and bs_body:
             try:

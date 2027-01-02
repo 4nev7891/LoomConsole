@@ -108,6 +108,7 @@ namespace LoomC
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr hObject);
 
+        private readonly object _sync = new object();
         private IntPtr _handle;
         private bool _disposed;
 
@@ -121,7 +122,11 @@ namespace LoomC
             NativeExtendedLimitInformation info = new NativeExtendedLimitInformation();
             info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
             int size = Marshal.SizeOf(typeof(NativeExtendedLimitInformation));
-            SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, size);
+            if (!SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, size))
+            {
+                try { CloseHandle(_handle); } catch { }
+                _handle = IntPtr.Zero;
+            }
         }
 
         ~Win32JobObject()
@@ -131,58 +136,77 @@ namespace LoomC
 
         public bool IsValid
         {
-            get { return !_disposed && _handle != IntPtr.Zero; }
+            get
+            {
+                lock (_sync)
+                {
+                    return !_disposed && _handle != IntPtr.Zero;
+                }
+            }
         }
 
         public bool Assign(Process process)
         {
-            if (!IsValid || process == null)
+            if (process == null)
             {
                 return false;
             }
-            try
+            lock (_sync)
             {
-                IntPtr hProcess = process.Handle;
-                return AssignProcessToJobObject(_handle, hProcess);
-            }
-            catch
-            {
-                return false;
+                if (_disposed || _handle == IntPtr.Zero)
+                {
+                    return false;
+                }
+                try
+                {
+                    IntPtr hProcess = process.Handle;
+                    return AssignProcessToJobObject(_handle, hProcess);
+                }
+                catch
+                {
+                    return false;
+                }
             }
         }
 
         public void TerminateAll(uint exitCode)
         {
-            if (!IsValid)
+            lock (_sync)
             {
-                return;
-            }
-            try
-            {
-                TerminateJobObject(_handle, exitCode);
-            }
-            catch
-            {
+                if (_disposed || _handle == IntPtr.Zero)
+                {
+                    return;
+                }
+                try
+                {
+                    TerminateJobObject(_handle, exitCode);
+                }
+                catch
+                {
+                }
             }
         }
 
         public void Dispose()
         {
-            if (_disposed)
+            lock (_sync)
             {
-                return;
-            }
-            _disposed = true;
-            if (_handle != IntPtr.Zero)
-            {
-                try
+                if (_disposed)
                 {
-                    CloseHandle(_handle);
+                    return;
                 }
-                catch
+                _disposed = true;
+                if (_handle != IntPtr.Zero)
                 {
+                    try
+                    {
+                        CloseHandle(_handle);
+                    }
+                    catch
+                    {
+                    }
+                    _handle = IntPtr.Zero;
                 }
-                _handle = IntPtr.Zero;
             }
             GC.SuppressFinalize(this);
         }
@@ -233,7 +257,7 @@ namespace LoomC
         // ----- 永久灾难命令黑名单（工作区模式与完全权限模式均生效） -----
 
         private static readonly Regex RmRootRegex = new Regex(
-            @"\brm\s+(?:-[\w-]+\s+)*(?:-[a-z0-9-]*r[a-z0-9-]*f[a-z0-9-]*|-[a-z0-9-]*f[a-z0-9-]*r[a-z0-9-]*|-[a-z0-9-]*r[a-z0-9-]*\s+-[a-z0-9-]*f[a-z0-9-]*)\s+(?:-[\w-]+\s+)*(?:~/\*|/\*|~|\$home|\$\{home\}|/)(?=$|[\s;|&])",
+            @"\brm\s+(?:-[\w-]+\s+)*(?:-[a-z0-9-]*r[a-z0-9-]*f[a-z0-9-]*|-[a-z0-9-]*f[a-z0-9-]*r[a-z0-9-]*|-[a-z0-9-]*r[a-z0-9-]*\s+-[a-z0-9-]*f[a-z0-9-]*|-[a-z0-9-]*f[a-z0-9-]*\s+-[a-z0-9-]*r[a-z0-9-]*)\s+(?:-[\w-]+\s+)*(?:~/\*|/\*|~|\$home|\$\{home\}|/)(?=$|[\s;|&])",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex DelRootRegex = new Regex(
@@ -263,7 +287,7 @@ namespace LoomC
         private static readonly Regex CipherRegex = new Regex(@"\bcipher\s+/w:", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex ShutdownRegex = new Regex(
-            @"\bshutdown(?:\.exe)?\s+/(?:s|r)\b",
+            @"\bshutdown(?:\.exe)?\s+[-/](?:s|r)\b",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex StopRestartComputerRegex = new Regex(
@@ -293,7 +317,7 @@ namespace LoomC
 
         // ----- 工作区静态预检 -----
 
-        private static readonly Regex UncPathRegex = new Regex(@"\\\\(?![?.])", RegexOptions.Compiled);
+        private static readonly Regex UncPathRegex = new Regex(@"\\\\(?![?.])|//[^/?.\s]", RegexOptions.Compiled);
 
         private static readonly Regex ProtectedDirRegex = new Regex(
             @"\.(?:git|claude|codex|agents)(?=[\\/\s""']|$)",
@@ -336,6 +360,16 @@ namespace LoomC
             return r;
         }
 
+        private static string NormalizeDeobfuscated(string command)
+        {
+            if (string.IsNullOrEmpty(command))
+            {
+                return "";
+            }
+            string stripped = command.Replace("^", "").Replace("`", "");
+            return WhitespaceRegex.Replace(stripped, " ").Trim().ToLowerInvariant();
+        }
+
         public static CommandCheckResult CheckDisasterDeny(string command)
         {
             string norm = Normalize(command);
@@ -343,9 +377,10 @@ namespace LoomC
             {
                 return Allow("OK", "空命令，无灾难风险", false);
             }
+            string deobf = NormalizeDeobfuscated(command);
             for (int i = 0; i < DisasterRules.Length; i++)
             {
-                if (DisasterRules[i].Regex.IsMatch(norm))
+                if (DisasterRules[i].Regex.IsMatch(norm) || (deobf != norm && DisasterRules[i].Regex.IsMatch(deobf)))
                 {
                     return Deny("ACCESS_DENIED",
                         "命中永久灾难命令黑名单（" + DisasterRules[i].Label + "），工作区/完全权限模式均禁止执行");
@@ -482,28 +517,25 @@ namespace LoomC
                 {
                 }
 
-                if (wantStdout)
+                proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
                 {
-                    proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    if (!wantStdout) return;
+                    lock (outLock)
                     {
-                        lock (outLock)
-                        {
-                            AppendCapped(stdout, e.Data, maxStdoutChars, ref stdoutTruncated);
-                        }
-                    };
-                    proc.BeginOutputReadLine();
-                }
-                if (wantStderr)
+                        AppendCapped(stdout, e.Data, maxStdoutChars, ref stdoutTruncated);
+                    }
+                };
+                proc.BeginOutputReadLine();
+
+                proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
                 {
-                    proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    if (!wantStderr) return;
+                    lock (outLock)
                     {
-                        lock (outLock)
-                        {
-                            AppendCapped(stderr, e.Data, maxStderrChars, ref stderrTruncated);
-                        }
-                    };
-                    proc.BeginErrorReadLine();
-                }
+                        AppendCapped(stderr, e.Data, maxStderrChars, ref stderrTruncated);
+                    }
+                };
+                proc.BeginErrorReadLine();
 
                 CancellationTokenRegistration reg = ct.Register(delegate
                 {

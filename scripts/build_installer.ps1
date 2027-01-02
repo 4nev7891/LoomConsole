@@ -10,9 +10,10 @@ if ([string]::IsNullOrWhiteSpace($OutExe)) {
     $OutExe = Join-Path $distRoot "LoomCSetup-v$Version-win64.exe"
 }
 
+$winDir = if ($env:WINDIR) { $env:WINDIR } else { "C:\Windows" }
 $cscCandidates = @(
-    "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
-    "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+    (Join-Path $winDir "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+    (Join-Path $winDir "Microsoft.NET\Framework\v4.0.30319\csc.exe")
 )
 $csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $csc) { throw "未找到 .NET Framework 4.x csc.exe 编译器。" }

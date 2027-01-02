@@ -2162,7 +2162,7 @@ namespace LoomC
             if (scr.Y + _popup.Height > wa.Bottom - 6) scr.Y = Math.Max(wa.Top + 6, PointToScreen(new Point(0, -_popup.Height - 4)).Y);
             _popup.Location = scr;
             _popup.ItemPicked += delegate(int idx) { SelectedIndex = idx; };
-            _popup.PopupDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
+            _popup.PopupDismissed += delegate { _open = false; _popup = null; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
             _popup.Show(FindForm());
         }
 
@@ -2653,8 +2653,8 @@ namespace LoomC
                 _open = true; AnimateHover(1f);
                 _popover = custom;
                 DailySavingsPopoverForm ds = custom as DailySavingsPopoverForm;
-                if (ds != null) ds.PopoverDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
-                else custom.FormClosed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
+                if (ds != null) ds.PopoverDismissed += delegate { _open = false; _popover = null; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
+                else custom.FormClosed += delegate { _open = false; _popover = null; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
             }
             else
             {
@@ -2662,7 +2662,7 @@ namespace LoomC
                 if (data == null) return;
                 _open = true; AnimateHover(1f);
                 UsagePopoverForm up = new UsagePopoverForm(data.Item1, data.Item2, data.Item3);
-                up.PopoverDismissed += delegate { _open = false; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
+                up.PopoverDismissed += delegate { _open = false; _popover = null; _lastClosedUtc = DateTime.UtcNow; if (!IsDisposed) AnimateHover(_hover ? 1f : 0f); };
                 _popover = up;
             }
 

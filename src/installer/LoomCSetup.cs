@@ -113,12 +113,19 @@ namespace LoomCSetup
         public Color PressColor = Palette.Border;
         public Color BorderColor = Palette.Border;
         public Color TextColor = Palette.Ink;
+        internal static readonly Font FontUi95 = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+        internal static readonly Font FontUi95Bold = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+        internal static readonly Font FontUi9 = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular);
+        internal static readonly Font FontUi9Bold = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+        internal static readonly Font FontUi85 = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
+        internal static readonly Font FontTitle14Bold = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold);
+
         private bool _hover, _down;
 
         public FlatButton()
         {
             Cursor = Cursors.Hand;
-            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+            Font = FontUi95;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.StandardClick, false);
@@ -166,7 +173,7 @@ namespace LoomCSetup
             Text = text;
             _checked = isChecked;
             Cursor = Cursors.Hand;
-            Font = new Font("Microsoft YaHei UI", 9f);
+            Font = FlatButton.FontUi9;
             Size = new Size(420, 24);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -258,25 +265,82 @@ namespace LoomCSetup
 
         private static readonly char[] UnsafeDirChars = new char[] { '&', '|', '<', '>', '^', '%', '"', '\r', '\n', '\0' };
 
-        public static void RunInstall(InstallOptions opts, Action<float, string> onProgress)
+        private static void ValidateInstallDir(string rawDir)
         {
-            if (opts == null || string.IsNullOrEmpty(opts.InstallDir) || opts.InstallDir.Trim().Length == 0)
+            if (string.IsNullOrEmpty(rawDir) || rawDir.Trim().Length == 0)
             {
                 throw new ArgumentException("安装目录不能为空。");
             }
-            if (opts.InstallDir.IndexOfAny(UnsafeDirChars) >= 0)
+            if (rawDir.IndexOfAny(UnsafeDirChars) >= 0)
             {
                 throw new ArgumentException("安装目录包含不安全字符（& | < > ^ % \"），请更换常规路径。");
             }
-            if (onProgress != null) onProgress(0.08f, "正在检查运行中的进程…");
-            StopRunningLoomC(opts.InstallDir);
+            string full = Path.GetFullPath(rawDir).TrimEnd('\\');
+            string root = (Path.GetPathRoot(full) ?? "").TrimEnd('\\');
+            if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException("禁止直接安装到盘符根目录（" + full + "\\），请选择子文件夹（例如 " + full + "\\LoomC）。");
+            }
+            Environment.SpecialFolder[] protectedFolders = new Environment.SpecialFolder[]
+            {
+                Environment.SpecialFolder.Windows,
+                Environment.SpecialFolder.System,
+                Environment.SpecialFolder.ProgramFiles,
+                Environment.SpecialFolder.ProgramFilesX86,
+                Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyDocuments,
+                Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolder.ApplicationData,
+                Environment.SpecialFolder.CommonApplicationData
+            };
+            for (int i = 0; i < protectedFolders.Length; i++)
+            {
+                string pf = Environment.GetFolderPath(protectedFolders[i]);
+                if (!string.IsNullOrEmpty(pf) && string.Equals(full, pf.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ArgumentException("禁止直接安装到系统或用户根目录，请选择独立子文件夹（如 ...\\LoomC）。");
+                }
+            }
+            if (Directory.Exists(full))
+            {
+                string[] entries = Directory.GetFileSystemEntries(full);
+                if (entries.Length > 0 && !File.Exists(Path.Combine(full, "LoomC.exe")))
+                {
+                    throw new ArgumentException("目标目录非空且不包含 LoomC.exe，请选择空目录或独立子文件夹（例如 " + full + "\\LoomC）。");
+                }
+            }
+        }
 
-            if (onProgress != null) onProgress(0.22f, "正在解压 LoomC 程序文件…");
-            Directory.CreateDirectory(opts.InstallDir);
-            ExtractEmbeddedPayload(opts.InstallDir);
+        private static void ProbeWritable(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            string probe = Path.Combine(dir, ".loomc_write_probe_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            File.WriteAllText(probe, "ok", new UTF8Encoding(false));
+            File.Delete(probe);
+        }
+
+        public static void RunInstall(InstallOptions opts, Action<float, string> onProgress)
+        {
+            if (opts == null)
+            {
+                throw new ArgumentException("安装选项无效。");
+            }
+            ValidateInstallDir(opts.InstallDir);
+            string targetDir = Path.GetFullPath(opts.InstallDir).TrimEnd('\\');
+            opts.InstallDir = targetDir;
+
+            if (onProgress != null) onProgress(0.08f, "正在检查运行中的进程…");
+            StopRunningLoomC(targetDir);
+
+            if (onProgress != null) onProgress(0.18f, "正在校验目录权限…");
+            ProbeWritable(targetDir);
+
+            if (onProgress != null) onProgress(0.26f, "正在解压 LoomC 程序文件…");
+            List<string> installedRelFiles = ExtractEmbeddedPayloadStaged(targetDir);
 
             if (onProgress != null) onProgress(0.55f, "正在写入卸载程序与系统注册信息…");
-            WriteUninstallScriptAndRegistry(opts.InstallDir);
+            WriteUninstallScriptAndRegistry(targetDir, installedRelFiles);
 
             if (onProgress != null) onProgress(0.74f, "正在创建快捷方式…");
             string exePath = Path.Combine(opts.InstallDir, "LoomC.exe");
@@ -316,8 +380,12 @@ namespace LoomCSetup
                         string pPath = p.MainModule != null ? Path.GetDirectoryName(p.MainModule.FileName) : "";
                         if (!string.IsNullOrEmpty(pPath) && pPath.TrimEnd('\\').ToLowerInvariant() == normTarget)
                         {
-                            p.Kill();
-                            p.WaitForExit(3000);
+                            try { p.CloseMainWindow(); } catch { }
+                            if (!p.WaitForExit(1500))
+                            {
+                                p.Kill();
+                                p.WaitForExit(3000);
+                            }
                         }
                     }
                     catch { }
@@ -327,41 +395,64 @@ namespace LoomCSetup
             catch { }
         }
 
-        private static void ExtractEmbeddedPayload(string destDir)
+        private static List<string> ExtractEmbeddedPayloadStaged(string destDir)
         {
-            Assembly asm = Assembly.GetExecutingAssembly();
-            using (Stream s = asm.GetManifestResourceStream("LoomC.payload.zip"))
+            string stageDir = Path.Combine(destDir, ".loomc_stage_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            List<string> relFiles = new List<string>();
+            try
             {
-                if (s == null) throw new InvalidOperationException("安装包内缺少嵌入式程序载荷 (LoomC.payload.zip)。");
-                string destRoot = Path.GetFullPath(destDir).TrimEnd('\\') + "\\";
-                using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
+                Directory.CreateDirectory(stageDir);
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream s = asm.GetManifestResourceStream("LoomC.payload.zip"))
                 {
-                    foreach (ZipArchiveEntry entry in zip.Entries)
+                    if (s == null) throw new InvalidOperationException("安装包内缺少嵌入式程序载荷 (LoomC.payload.zip)。");
+                    string stageRoot = Path.GetFullPath(stageDir).TrimEnd('\\') + "\\";
+                    using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
                     {
-                        string rel = entry.FullName.Replace('/', '\\').TrimStart('\\');
-                        if (string.IsNullOrEmpty(rel)) continue;
-                        string outPath = Path.GetFullPath(Path.Combine(destDir, rel));
-                        if (!outPath.StartsWith(destRoot, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (rel.EndsWith("\\")) { Directory.CreateDirectory(outPath); continue; }
-                        Directory.CreateDirectory(Path.GetDirectoryName(outPath));
-                        using (Stream es = entry.Open())
-                        using (FileStream fs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        foreach (ZipArchiveEntry entry in zip.Entries)
                         {
-                            es.CopyTo(fs);
+                            string rel = entry.FullName.Replace('/', '\\').TrimStart('\\');
+                            if (string.IsNullOrEmpty(rel)) continue;
+                            string outPath = Path.GetFullPath(Path.Combine(stageDir, rel));
+                            if (!outPath.StartsWith(stageRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                            if (rel.EndsWith("\\")) { Directory.CreateDirectory(outPath); continue; }
+                            Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                            using (Stream es = entry.Open())
+                            using (FileStream fs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                            {
+                                es.CopyTo(fs);
+                            }
+                            relFiles.Add(rel);
                         }
                     }
                 }
+
+                foreach (string rel in relFiles)
+                {
+                    string src = Path.Combine(stageDir, rel);
+                    string dst = Path.Combine(destDir, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    if (File.Exists(dst)) File.Delete(dst);
+                    File.Move(src, dst);
+                }
+                return relFiles;
+            }
+            finally
+            {
+                try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, true); } catch { }
             }
         }
 
         private static void CreateShortcut(string lnkPath, string targetPath, string workDir, string iconPath, string desc)
         {
+            object shell = null;
+            object sc = null;
             try
             {
                 Type shellType = Type.GetTypeFromProgID("WScript.Shell");
                 if (shellType == null) return;
-                object shell = Activator.CreateInstance(shellType);
-                object sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+                shell = Activator.CreateInstance(shellType);
+                sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
                 Type scType = sc.GetType();
                 scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { targetPath });
                 scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
@@ -369,33 +460,67 @@ namespace LoomCSetup
                 if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
                     scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { iconPath });
                 scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
-                Marshal.FinalReleaseComObject(sc);
-                Marshal.FinalReleaseComObject(shell);
             }
             catch { }
+            finally
+            {
+                if (sc != null) { try { Marshal.FinalReleaseComObject(sc); } catch { } }
+                if (shell != null) { try { Marshal.FinalReleaseComObject(shell); } catch { } }
+            }
         }
 
-        private static void WriteUninstallScriptAndRegistry(string installDir)
+        private static void WriteUninstallScriptAndRegistry(string installDir, List<string> installedRelFiles)
         {
             string uninstCmd = Path.Combine(installDir, "uninstall.cmd");
+            string manifestPath = Path.Combine(installDir, "install_manifest.txt");
             string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "LoomC.lnk");
             string smDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "LoomC");
 
             string cleanDir = Path.GetFullPath(installDir).TrimEnd('\\');
-            string psCleanup = "Start-Sleep -Seconds 2; Remove-Item -LiteralPath '" + cleanDir.Replace("'", "''") + "' -Recurse -Force -ErrorAction SilentlyContinue";
+            List<string> manifest = new List<string>();
+            if (installedRelFiles != null)
+            {
+                foreach (string r in installedRelFiles)
+                {
+                    if (!string.IsNullOrEmpty(r)) manifest.Add(r);
+                }
+            }
+            manifest.Add("install_manifest.txt");
+            manifest.Add("uninstall.cmd");
+            File.WriteAllLines(manifestPath, manifest.ToArray(), new UTF8Encoding(false));
+
+            string psDir = cleanDir.Replace("'", "''");
+            string psExe = Path.Combine(cleanDir, "LoomC.exe").Replace("'", "''");
+            string psDesktop = desktopLnk.Replace("'", "''");
+            string psSm = smDir.Replace("'", "''");
+            string psManifest = manifestPath.Replace("'", "''");
+            string psCleanup =
+                "$ErrorActionPreference='SilentlyContinue';" +
+                "Get-Process LoomC | Where-Object { $_.Path -eq '" + psExe + "' } | Stop-Process -Force;" +
+                "if (Test-Path -LiteralPath '" + psDesktop + "') { Remove-Item -LiteralPath '" + psDesktop + "' -Force };" +
+                "if (Test-Path -LiteralPath '" + psSm + "') { Remove-Item -LiteralPath '" + psSm + "' -Recurse -Force };" +
+                "Start-Sleep -Seconds 2;" +
+                "$root='" + psDir + "';" +
+                "$m='" + psManifest + "';" +
+                "if (Test-Path -LiteralPath $m) {" +
+                "  $lines = Get-Content -LiteralPath $m -Encoding UTF8;" +
+                "  foreach ($rel in $lines) {" +
+                "    if ([string]::IsNullOrWhiteSpace($rel)) { continue };" +
+                "    $p = [System.IO.Path]::GetFullPath((Join-Path $root $rel));" +
+                "    if ($p.StartsWith($root + '\\', [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $p -PathType Leaf)) { Remove-Item -LiteralPath $p -Force }" +
+                "  }" +
+                "};" +
+                "Get-ChildItem -LiteralPath $root -Directory -Recurse | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object { if ((Get-ChildItem -LiteralPath $_.FullName -Force).Count -eq 0) { Remove-Item -LiteralPath $_.FullName -Force } };" +
+                "if ((Get-ChildItem -LiteralPath $root -Force).Count -eq 0) { Remove-Item -LiteralPath $root -Force }";
             string psEncoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psCleanup));
 
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("@echo off");
             sb.AppendLine("chcp 65001 >nul");
             sb.AppendLine("echo 正在卸载 LoomC...");
-            sb.AppendLine("taskkill /F /IM LoomC.exe >nul 2>&1");
-            sb.AppendLine("if exist \"" + desktopLnk.Replace("\"", "") + "\" del /F /Q \"" + desktopLnk.Replace("\"", "") + "\" >nul 2>&1");
-            sb.AppendLine("if exist \"" + smDir.Replace("\"", "") + "\" rmdir /S /Q \"" + smDir.Replace("\"", "") + "\" >nul 2>&1");
             sb.AppendLine("reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LoomC\" /f >nul 2>&1");
-            sb.AppendLine("echo 已移除快捷方式与卸载注册信息。");
             sb.AppendLine("start \"\" /b powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand " + psEncoded);
-            sb.AppendLine("echo 卸载完成，用户对话与工单数据仍保留在 %%LOCALAPPDATA%%\\LoomC。");
+            sb.AppendLine("echo 卸载已启动，仅移除 LoomC 安装清单文件与快捷方式。用户数据仍保留在 %%LOCALAPPDATA%%\\LoomC。");
             File.WriteAllText(uninstCmd, sb.ToString(), new UTF8Encoding(false));
 
             try
@@ -415,7 +540,10 @@ namespace LoomCSetup
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("Registry uninstall registration failed: " + ex.Message);
+            }
         }
 
         private static void BootstrapLocalBackends()
@@ -527,6 +655,7 @@ namespace LoomCSetup
         private bool _installing = false;
         private bool _done = false;
         private Image _markImg;
+        private Icon _formIcon;
 
         public InstallerForm()
         {
@@ -537,7 +666,7 @@ namespace LoomCSetup
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(520, 424);
             BackColor = Palette.Bg;
-            Font = new Font("Microsoft YaHei UI", 9.5f);
+            Font = FlatButton.FontUi95;
 
             try
             {
@@ -545,7 +674,8 @@ namespace LoomCSetup
                     if (s != null)
                         using (Image tmp = Image.FromStream(s))
                             _markImg = new Bitmap(tmp);
-                Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                _formIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                Icon = _formIcon;
             }
             catch { }
 
@@ -558,7 +688,7 @@ namespace LoomCSetup
 
             Label title = new Label();
             title.Text = "LoomC (LoomConsole)";
-            title.Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold);
+            title.Font = FlatButton.FontTitle14Bold;
             title.ForeColor = Palette.Ink;
             title.Location = new Point(72, 18);
             title.Size = new Size(360, 26);
@@ -566,7 +696,7 @@ namespace LoomCSetup
 
             Label sub = new Label();
             sub.Text = "轻量、零显存本地 AI 编排控制台 · 安装向导 v" + InstallEngine.AppVersion;
-            sub.Font = new Font("Microsoft YaHei UI", 9f);
+            sub.Font = FlatButton.FontUi9;
             sub.ForeColor = Palette.Muted;
             sub.Location = new Point(73, 45);
             sub.Size = new Size(420, 18);
@@ -574,7 +704,7 @@ namespace LoomCSetup
 
             Label dirLbl = new Label();
             dirLbl.Text = "安装目录（无需管理员权限）";
-            dirLbl.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+            dirLbl.Font = FlatButton.FontUi9Bold;
             dirLbl.ForeColor = Palette.Ink;
             dirLbl.Location = new Point(26, 82);
             dirLbl.Size = new Size(300, 18);
@@ -588,7 +718,7 @@ namespace LoomCSetup
             _txtDir.BorderStyle = BorderStyle.None;
             _txtDir.BackColor = Palette.FlatSurface;
             _txtDir.ForeColor = Palette.Ink;
-            _txtDir.Font = new Font("Microsoft YaHei UI", 9f);
+            _txtDir.Font = FlatButton.FontUi9;
             _txtDir.Location = new Point(10, 8);
             _txtDir.Size = new Size(370, 18);
             dirBox.Controls.Add(_txtDir);
@@ -628,7 +758,7 @@ namespace LoomCSetup
             _lblPyHint.Text = hasPy
                 ? "✓ 已检测到 Python 环境，安装后可一键接入所有 Agent MCP 协同。"
                 : "✓ 已内置原生 --mcp 模式，无 Python 也可直接使用对话、工具与 Agent MCP 协同。";
-            _lblPyHint.Font = new Font("Microsoft YaHei UI", 8.5f);
+            _lblPyHint.Font = FlatButton.FontUi85;
             _lblPyHint.ForeColor = Palette.Green;
             _lblPyHint.Location = new Point(26, 290);
             _lblPyHint.Size = new Size(468, 20);
@@ -639,7 +769,7 @@ namespace LoomCSetup
 
             _lblStatus = new Label();
             _lblStatus.Text = "准备就绪，点击「立即安装」开始部署（约 1 秒）。";
-            _lblStatus.Font = new Font("Microsoft YaHei UI", 8.5f);
+            _lblStatus.Font = FlatButton.FontUi85;
             _lblStatus.ForeColor = Palette.Muted;
             _lblStatus.Location = new Point(26, 336);
             _lblStatus.Size = new Size(468, 20);
@@ -664,9 +794,24 @@ namespace LoomCSetup
                 BorderColor = Color.Transparent,
                 TextColor = Color.White
             };
-            _btnInstall.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
-            _btnInstall.Click += async delegate { await OnInstallOrFinishAsync(); };
+            _btnInstall.Font = FlatButton.FontUi95Bold;
+            _btnInstall.Click += async delegate
+            {
+                try { await OnInstallOrFinishAsync(); }
+                catch (ObjectDisposedException) { }
+                catch (Exception) { }
+            };
             Controls.Add(_btnInstall);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_installing)
+            {
+                e.Cancel = true;
+                return;
+            }
+            base.OnFormClosing(e);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -677,7 +822,11 @@ namespace LoomCSetup
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _markImg != null) { _markImg.Dispose(); _markImg = null; }
+            if (disposing)
+            {
+                if (_markImg != null) { _markImg.Dispose(); _markImg = null; }
+                if (_formIcon != null) { _formIcon.Dispose(); _formIcon = null; }
+            }
             base.Dispose(disposing);
         }
 
@@ -726,10 +875,19 @@ namespace LoomCSetup
                     {
                         if (!IsDisposed && IsHandleCreated)
                         {
-                            BeginInvoke((MethodInvoker)delegate { _progress.Ratio = r; _lblStatus.Text = msg; });
+                            try
+                            {
+                                BeginInvoke((MethodInvoker)delegate
+                                {
+                                    if (!IsDisposed) { _progress.Ratio = r; _lblStatus.Text = msg; }
+                                });
+                            }
+                            catch (ObjectDisposedException) { }
+                            catch (InvalidOperationException) { }
                         }
                     });
                 });
+                if (IsDisposed) return;
                 _done = true;
                 _lblStatus.ForeColor = Palette.Green;
                 _lblStatus.Text = "安装成功！首次打开将自动弹出 Agent 接入向导。";
@@ -740,6 +898,7 @@ namespace LoomCSetup
             }
             catch (Exception ex)
             {
+                if (IsDisposed) return;
                 _lblStatus.ForeColor = Palette.Red;
                 _lblStatus.Text = "安装失败：" + ex.Message;
                 _btnInstall.Enabled = true;
@@ -788,13 +947,21 @@ namespace LoomCSetup
 
             if (opts.Silent)
             {
-                InstallEngine.RunInstall(opts, null);
-                if (opts.LaunchAfter)
+                try
                 {
-                    string exe = Path.Combine(opts.InstallDir, "LoomC.exe");
-                    if (File.Exists(exe)) Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = opts.InstallDir });
+                    InstallEngine.RunInstall(opts, null);
+                    if (opts.LaunchAfter)
+                    {
+                        string exe = Path.Combine(opts.InstallDir, "LoomC.exe");
+                        if (File.Exists(exe)) Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = opts.InstallDir });
+                    }
+                    return 0;
                 }
-                return 0;
+                catch (Exception ex)
+                {
+                    try { Console.Error.WriteLine("[LoomCSetup] Install failed: " + ex.Message); } catch { }
+                    return 1;
+                }
             }
 
             try { SetProcessDPIAware(); } catch { }

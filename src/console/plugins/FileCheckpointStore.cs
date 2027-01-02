@@ -201,6 +201,8 @@ namespace LoomC
         }
 
         // ----- 写入前捕获 -----
+        private const long MaxBackupFileBytes = 16L * 1024 * 1024; // 16 MiB 单备份上限
+
         public static FileCheckpointRecord CaptureBeforeWrite(
             string checkpointRoot,
             string sessionId,
@@ -236,23 +238,30 @@ namespace LoomC
             if (File.Exists(filePath))
             {
                 rec.ExistedBefore = true;
-                rec.HashBefore = ComputeFileSha256(filePath);
-
-                string hashPrefix = rec.HashBefore.Length >= 16 ? rec.HashBefore.Substring(0, 16) : rec.HashBefore;
-                string sessionDir = Path.Combine(checkpointRoot, rec.SessionId);
-                rec.BackupPath = Path.Combine(sessionDir, hashPrefix + ".bak");
-
-                if (!string.IsNullOrEmpty(rec.HashBefore) && !File.Exists(rec.BackupPath))
+                FileInfo srcFi = new FileInfo(filePath);
+                if (srcFi.Length <= MaxBackupFileBytes)
                 {
-                    try
+                    rec.HashBefore = ComputeFileSha256(filePath);
+                    string sessionDir = Path.Combine(checkpointRoot, rec.SessionId);
+                    rec.BackupPath = Path.Combine(sessionDir, rec.HashBefore + ".bak");
+
+                    if (!string.IsNullOrEmpty(rec.HashBefore) && !File.Exists(rec.BackupPath))
                     {
-                        Directory.CreateDirectory(sessionDir);
-                        CopyFileBytes(filePath, rec.BackupPath);
+                        try
+                        {
+                            Directory.CreateDirectory(sessionDir);
+                            CopyFileBytesAtomic(filePath, rec.BackupPath);
+                        }
+                        catch
+                        {
+                            // 备份失败时保留记录但 BackupPath 指向不存在文件，撤销时报 BackupMissing
+                        }
                     }
-                    catch
-                    {
-                        // 备份失败时保留记录但 BackupPath 指向不存在文件，撤销时报 BackupMissing
-                    }
+                }
+                else
+                {
+                    rec.HashBefore = ComputeFileSha256(filePath);
+                    rec.BackupPath = "";
                 }
 
                 rec.OriginalTextForDiff = ReadTextForDiff(filePath);
@@ -261,17 +270,29 @@ namespace LoomC
             return rec;
         }
 
-        private static void CopyFileBytes(string src, string dst)
+        private static void CopyFileBytesAtomic(string src, string dst)
         {
-            using (FileStream inFs = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (FileStream outFs = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None))
+            string tmp = dst + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+            try
             {
-                byte[] buffer = new byte[81920];
-                int read;
-                while ((read = inFs.Read(buffer, 0, buffer.Length)) > 0)
+                using (FileStream inFs = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (FileStream outFs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
-                    outFs.Write(buffer, 0, read);
+                    byte[] buffer = new byte[81920];
+                    int read;
+                    while ((read = inFs.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        outFs.Write(buffer, 0, read);
+                    }
+                    outFs.Flush();
                 }
+                if (File.Exists(dst)) File.Replace(tmp, dst, null);
+                else File.Move(tmp, dst);
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
             }
         }
 
@@ -467,10 +488,11 @@ namespace LoomC
             List<string> outLines = new List<string>();
 
             // 块头（旧起点 / 新起点，1 基）
+            bool hasTrailingCtx = oldMidEnd < n;
             int oldStart = oldMidStart + 1;
             int newStart = newMidStart + 1;
-            int oldCount = removed + 1; // 含 1 行上下文（若存在）
-            int newCount = added + 1;
+            int oldCount = removed + (hasTrailingCtx ? 1 : 0);
+            int newCount = added + (hasTrailingCtx ? 1 : 0);
 
             bool hasOldCtx = oldMidStart > 0;
             bool hasNewCtx = newMidStart > 0;
@@ -655,18 +677,27 @@ namespace LoomC
             if (maxSessions > 0 && sessions.Length > maxSessions)
             {
                 int excess = sessions.Length - maxSessions;
-                for (int i = 0; i < excess; i++)
+                List<DirectoryInfo> kept = new List<DirectoryInfo>();
+                for (int i = 0; i < sessions.Length; i++)
                 {
-                    try
+                    if (i < excess)
                     {
-                        sessions[i].Delete(true);
-                        deleted++;
+                        try
+                        {
+                            sessions[i].Delete(true);
+                            deleted++;
+                        }
+                        catch
+                        {
+                            kept.Add(sessions[i]);
+                        }
                     }
-                    catch
+                    else
                     {
-                        // 忽略占用中的目录
+                        kept.Add(sessions[i]);
                     }
                 }
+                sessions = kept.ToArray();
             }
 
             // 3) 总字节超限：从最旧 .bak 开始删除
@@ -743,6 +774,11 @@ namespace LoomC
         // 安全撤销
         // -------------------------------------------------------------------
         public static RevertResult TryRevert(FileCheckpointRecord rec, bool forceOverwrite, string currentWorkspaceRoot, bool isWorkspaceMode)
+        {
+            return TryRevert(rec, forceOverwrite, currentWorkspaceRoot, isWorkspaceMode, DefaultCheckpointRoot());
+        }
+
+        public static RevertResult TryRevert(FileCheckpointRecord rec, bool forceOverwrite, string currentWorkspaceRoot, bool isWorkspaceMode, string allowedCheckpointRoot)
         {
             RevertResult result = new RevertResult();
 
@@ -831,8 +867,17 @@ namespace LoomC
                         return result;
                     }
 
-                    byte[] bytes = File.ReadAllBytes(rec.BackupPath);
-                    File.WriteAllBytes(target, bytes);
+                    string effectiveRoot = string.IsNullOrEmpty(allowedCheckpointRoot) ? DefaultCheckpointRoot() : allowedCheckpointRoot;
+                    string allowedBackupRoot = Path.GetFullPath(effectiveRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    string fullBackupPath = Path.GetFullPath(rec.BackupPath);
+                    if (!fullBackupPath.StartsWith(allowedBackupRoot, StringComparison.OrdinalIgnoreCase) || IsReparsePoint(fullBackupPath))
+                    {
+                        result.Status = RevertStatus.AccessDenied;
+                        result.Message = "backup path is outside checkpoint root or is a reparse point";
+                        return result;
+                    }
+
+                    CopyFileBytesAtomic(fullBackupPath, target);
                     rec.Reverted = true;
                     result.Status = RevertStatus.Success;
                     result.Message = "reverted from backup";
@@ -871,7 +916,7 @@ namespace LoomC
             }
             catch
             {
-                return false;
+                return true;
             }
         }
 
@@ -896,7 +941,7 @@ namespace LoomC
             }
             catch
             {
-                // 无法枚举时不阻断（后续守卫仍会校验）
+                return true;
             }
             return false;
         }

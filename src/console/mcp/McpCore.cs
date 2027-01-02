@@ -364,10 +364,10 @@ namespace LoomC
                 throw new ArgumentException("invalid job_id: " + jobId);
             }
             string baseDir = Path.GetFullPath(liveDir);
+            string basePrefix = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             string target = Path.GetFullPath(Path.Combine(baseDir, jid + suffix));
-            string common = Path.GetPathRoot(baseDir);
-            if (!target.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(Path.GetDirectoryName(target), baseDir, StringComparison.OrdinalIgnoreCase))
+            if (!target.StartsWith(basePrefix, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(Path.GetDirectoryName(target), baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
             {
                 throw new ArgumentException("job_id escapes live_dir: " + jobId);
             }
@@ -623,12 +623,16 @@ namespace LoomC
                 psi.FileName = exe;
                 psi.Arguments = "--tab=jobs --job=" + (jobId ?? "");
                 psi.UseShellExecute = false;
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
                 psi.WorkingDirectory = Path.GetDirectoryName(exe);
                 psi.EnvironmentVariables["LOOMC_DATA"] = Path.GetFullPath(targetData);
                 Process proc = Process.Start(psi);
                 if (proc != null)
                 {
-                    proc.Close();
+                    try { proc.StandardInput.Close(); } catch { }
+                    proc.Dispose();
                 }
             }
             catch
@@ -831,7 +835,7 @@ namespace LoomC
                 List<string> body = new List<string>();
                 foreach (string line in lines)
                 {
-                    if (Regex.IsMatch(line, @"^\s*[\*#>\-\s]*STATUS\s*\**\s*[:：]"))
+                    if (Regex.IsMatch(line, @"^\s*[\*#>\-\s]*STATUS\s*\**\s*[:：]", RegexOptions.IgnoreCase))
                     {
                         break;
                     }
@@ -1163,52 +1167,56 @@ namespace LoomC
                 {
                     try
                     {
-                        HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, baseUrl + ep);
-                        if (!string.IsNullOrEmpty(apiKey))
+                        using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, baseUrl + ep))
                         {
-                            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-                        }
-                        HttpResponseMessage resp = client.SendAsync(req).GetAwaiter().GetResult();
-                        if (!resp.IsSuccessStatusCode)
-                        {
-                            continue;
-                        }
-                        result["reachable"] = true;
-                        string body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                        object parsed = null;
-                        try
-                        {
-                            parsed = McpJson.DeserializeObject(body);
-                        }
-                        catch
-                        {
-                            parsed = null;
-                        }
-                        List<string> models = ExtractModels(parsed, ep);
-                        if (models.Count > 0)
-                        {
-                            result["loaded"] = true;
-                            List<string> existing = result["models"] as List<string>;
-                            if (existing == null)
+                            if (!string.IsNullOrEmpty(apiKey))
                             {
-                                existing = new List<string>();
+                                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
                             }
-                            foreach (string m in models)
+                            using (HttpResponseMessage resp = client.SendAsync(req).GetAwaiter().GetResult())
                             {
-                                if (!existing.Contains(m))
+                                if (!resp.IsSuccessStatusCode)
                                 {
-                                    existing.Add(m);
+                                    continue;
+                                }
+                                result["reachable"] = true;
+                                string body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                                object parsed = null;
+                                try
+                                {
+                                    parsed = McpJson.DeserializeObject(body);
+                                }
+                                catch
+                                {
+                                    parsed = null;
+                                }
+                                List<string> models = ExtractModels(parsed, ep);
+                                if (models.Count > 0)
+                                {
+                                    result["loaded"] = true;
+                                    List<string> existing = result["models"] as List<string>;
+                                    if (existing == null)
+                                    {
+                                        existing = new List<string>();
+                                    }
+                                    foreach (string m in models)
+                                    {
+                                        if (!existing.Contains(m))
+                                        {
+                                            existing.Add(m);
+                                        }
+                                    }
+                                    result["models"] = existing;
+                                    if (string.IsNullOrEmpty(McpJson.GetString(result, "active_model", "")))
+                                    {
+                                        result["active_model"] = models[0];
+                                    }
+                                }
+                                else if (ep == "/v1/status" || ep == "/health")
+                                {
+                                    result["loaded"] = true;
                                 }
                             }
-                            result["models"] = existing;
-                            if (string.IsNullOrEmpty(McpJson.GetString(result, "active_model", "")))
-                            {
-                                result["active_model"] = models[0];
-                            }
-                        }
-                        else if (ep == "/v1/status" || ep == "/health")
-                        {
-                            result["loaded"] = true;
                         }
                     }
                     catch
@@ -1289,6 +1297,9 @@ namespace LoomC
             }
         }
 
+        private static readonly object _startLock = new object();
+        private static readonly Dictionary<string, int> _startGenByUrl = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
         public static bool EnsureBackendReady(McpBackendConfig cfg, int timeoutSec, out string reason)
         {
             reason = "";
@@ -1313,20 +1324,58 @@ namespace LoomC
                 return false;
             }
 
-            try
+            string urlKey = (cfg.BaseUrl ?? "").Trim().TrimEnd('/').ToLowerInvariant();
+            int seenGen = 0;
+            lock (_startLock)
             {
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = "cmd.exe";
-                psi.Arguments = "/c " + cfg.StartCmd;
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
-                Process.Start(psi);
+                _startGenByUrl.TryGetValue(urlKey, out seenGen);
             }
-            catch (Exception exc)
+
+            lock (_startLock)
             {
-                reason = reason + "; start_cmd failed: " + exc.Message;
-                return false;
+                // Double-check after acquiring lock in case another concurrent request already started it
+                health = ProbeHealth(cfg, 1500);
+                if (McpJson.GetBool(health, "reachable", false) && McpJson.GetBool(health, "loaded", false))
+                {
+                    return true;
+                }
+
+                int curGen = 0;
+                _startGenByUrl.TryGetValue(urlKey, out curGen);
+                if (curGen == seenGen)
+                {
+                    try
+                    {
+                        string startCmd = cfg.StartCmd.Trim();
+                        ProcessStartInfo psi = new ProcessStartInfo();
+                        psi.FileName = "cmd.exe";
+                        // Redirect inside cmd to NUL and also redirect ProcessStartInfo stdio so MCP JSON-RPC pipes are never inherited
+                        psi.Arguments = "/c " + startCmd + " <nul >nul 2>&1";
+                        psi.UseShellExecute = false;
+                        psi.CreateNoWindow = true;
+                        psi.WindowStyle = ProcessWindowStyle.Hidden;
+                        psi.RedirectStandardInput = true;
+                        psi.RedirectStandardOutput = true;
+                        psi.RedirectStandardError = true;
+                        using (Process p = Process.Start(psi))
+                        {
+                            if (p != null)
+                            {
+                                try { p.StandardInput.Close(); } catch { }
+                                p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { };
+                                p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { };
+                                try { p.BeginOutputReadLine(); } catch { }
+                                try { p.BeginErrorReadLine(); } catch { }
+                            }
+                        }
+                        _startGenByUrl[urlKey] = curGen + 1;
+                    }
+                    catch (Exception exc)
+                    {
+                        reason = reason + "; start_cmd failed: " + exc.Message;
+                        return false;
+                    }
+                }
             }
 
             int deadlineSec = timeoutSec <= 0 ? 60 : timeoutSec;
@@ -1683,7 +1732,8 @@ namespace LoomC
                     bool retryWithoutStreamOpts = false;
                     try
                     {
-                        HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, endpointUrl);
+                        using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, endpointUrl))
+                        {
                         req.Content = new StringContent(payloadJson, Utf8NoBom, "application/json");
                         req.Headers.Accept.ParseAdd("text/event-stream");
                         if (!string.IsNullOrEmpty(apiKey))
@@ -1884,6 +1934,7 @@ namespace LoomC
                         {
                             cancelReg.Dispose();
                             try { resp.Dispose(); } catch { }
+                        }
                         }
                     }
                     catch (OperationCanceledException)
@@ -2191,11 +2242,16 @@ namespace LoomC
             if (tps == null && usage != null)
             {
                 object ct = GetObj(usage, "completion_tokens");
-                if (ct is int && (int)ct > 0 && elapsed > 0)
+                long ctVal = 0;
+                if (ct != null)
+                {
+                    try { ctVal = Convert.ToInt64(ct, CultureInfo.InvariantCulture); } catch { ctVal = 0; }
+                }
+                if (ctVal > 0 && elapsed > 0)
                 {
                     double ttftSec = ttft ?? 0.0;
                     double denom = Math.Max(0.05, elapsed - ttftSec);
-                    tps = Math.Round((int)ct / denom, 1);
+                    tps = Math.Round(ctVal / denom, 1);
                 }
             }
             metrics["predicted_per_second"] = tps;
@@ -2228,6 +2284,18 @@ namespace LoomC
 
         private static readonly object _ledgerRevokeLock = new object();
 
+        private static string GetLedgerMutexName(string ledgerPath)
+        {
+            string norm = Path.GetFullPath(ledgerPath).ToLowerInvariant();
+            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(norm));
+                StringBuilder sb = new StringBuilder("Local\\LoomC_Ledger_");
+                for (int i = 0; i < 12; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
         private static void RevokeJobFromLedger(string liveDir, Dictionary<string, object> jobData)
         {
             if (string.IsNullOrEmpty(liveDir) || jobData == null)
@@ -2254,55 +2322,73 @@ namespace LoomC
                 }
                 lock (_ledgerRevokeLock)
                 {
-                    Dictionary<string, object> ledger = McpJson.DeserializeDict(File.ReadAllText(ledgerPath, Encoding.UTF8));
-                    if (ledger == null)
+                    using (Mutex mtx = new Mutex(false, GetLedgerMutexName(ledgerPath)))
                     {
-                        return;
-                    }
-                    IList recIds = GetObj(ledger, "recorded_job_ids") as IList;
-                    if (recIds == null)
-                    {
-                        return;
-                    }
-                    List<object> kept = new List<object>();
-                    bool found = false;
-                    foreach (object item in recIds)
-                    {
-                        string s = item != null ? item.ToString() : "";
-                        if (string.Equals(s, jid, StringComparison.OrdinalIgnoreCase))
+                        bool held = false;
+                        try
                         {
-                            found = true;
-                            continue;
+                            try { held = mtx.WaitOne(3000); }
+                            catch (AbandonedMutexException) { held = true; }
+                            if (!held) return;
+
+                            Dictionary<string, object> ledger = McpJson.DeserializeDict(File.ReadAllText(ledgerPath, Encoding.UTF8));
+                            if (ledger == null)
+                            {
+                                return;
+                            }
+                            IList recIds = GetObj(ledger, "recorded_job_ids") as IList;
+                            if (recIds == null)
+                            {
+                                return;
+                            }
+                            List<object> kept = new List<object>();
+                            bool found = false;
+                            foreach (object item in recIds)
+                            {
+                                string s = item != null ? item.ToString() : "";
+                                if (string.Equals(s, jid, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    found = true;
+                                    continue;
+                                }
+                                if (s.Length > 0)
+                                {
+                                    kept.Add(s);
+                                }
+                            }
+                            if (!found)
+                            {
+                                return;
+                            }
+                            ledger["recorded_job_ids"] = kept;
+                            Dictionary<string, object> days = GetObj(ledger, "days") as Dictionary<string, object>;
+                            string started = McpJson.GetString(jobData, "started_at", "");
+                            string dayKey = started.Length >= 10 ? started.Substring(0, 10) : DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                            if (days != null && days.ContainsKey(dayKey))
+                            {
+                                Dictionary<string, object> bucket = days[dayKey] as Dictionary<string, object>;
+                                if (bucket != null)
+                                {
+                                    Dictionary<string, object> metrics = GetObj(jobData, "metrics") as Dictionary<string, object>;
+                                    long inTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "prompt_tokens"))) : 0L;
+                                    long outTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "completion_tokens"))) : 0L;
+                                    long cacheTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "cached_tokens"))) : 0L;
+                                    bucket["jobs"] = Math.Max(0L, ToLong(GetObj(bucket, "jobs")) - 1L);
+                                    bucket["input_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "input_tokens")) - inTok);
+                                    bucket["output_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "output_tokens")) - outTok);
+                                    bucket["cached_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "cached_tokens")) - cacheTok);
+                                }
+                            }
+                            McpPaths.AtomicWriteJson(ledgerPath, ledger);
                         }
-                        if (s.Length > 0)
+                        finally
                         {
-                            kept.Add(s);
+                            if (held)
+                            {
+                                try { mtx.ReleaseMutex(); } catch { }
+                            }
                         }
                     }
-                    if (!found)
-                    {
-                        return;
-                    }
-                    ledger["recorded_job_ids"] = kept;
-                    Dictionary<string, object> days = GetObj(ledger, "days") as Dictionary<string, object>;
-                    string started = McpJson.GetString(jobData, "started_at", "");
-                    string dayKey = started.Length >= 10 ? started.Substring(0, 10) : DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                    if (days != null && days.ContainsKey(dayKey))
-                    {
-                        Dictionary<string, object> bucket = days[dayKey] as Dictionary<string, object>;
-                        if (bucket != null)
-                        {
-                            Dictionary<string, object> metrics = GetObj(jobData, "metrics") as Dictionary<string, object>;
-                            long inTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "prompt_tokens"))) : 0L;
-                            long outTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "completion_tokens"))) : 0L;
-                            long cacheTok = metrics != null ? Math.Max(0L, ToLong(GetObj(metrics, "cached_tokens"))) : 0L;
-                            bucket["jobs"] = Math.Max(0L, ToLong(GetObj(bucket, "jobs")) - 1L);
-                            bucket["input_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "input_tokens")) - inTok);
-                            bucket["output_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "output_tokens")) - outTok);
-                            bucket["cached_tokens"] = Math.Max(0L, ToLong(GetObj(bucket, "cached_tokens")) - cacheTok);
-                        }
-                    }
-                    McpPaths.AtomicWriteJson(ledgerPath, ledger);
                 }
             }
             catch
@@ -2371,6 +2457,7 @@ namespace LoomC
             }
             target["status"] = result == "pass" ? "done" : "failed";
             target["detail"] = detail;
+            data["updated_at"] = NowIso();
 
             McpPaths.AtomicWriteJson(jobPath, data);
             if (result == "fail")

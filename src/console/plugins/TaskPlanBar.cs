@@ -115,6 +115,10 @@ namespace LoomC
         {
             base.OnMouseClick(e);
 
+            if (e.Button != MouseButtons.Left || e.Y >= HeaderHeight)
+            {
+                return;
+            }
             if (Plan == null || Plan.Steps == null || Plan.Steps.Count == 0)
             {
                 return;

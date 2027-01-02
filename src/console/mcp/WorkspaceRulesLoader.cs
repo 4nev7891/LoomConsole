@@ -145,7 +145,7 @@ namespace LoomC
 
                 // 5) 预算合并
                 string sectionHeader = "--- " + fileName + " ---\n";
-                int remaining = maxTotalChars - combined.Length;
+                int remaining = maxTotalChars - combined.Length - sectionHeader.Length;
                 if (remaining <= 0)
                 {
                     truncated = true;
@@ -157,6 +157,7 @@ namespace LoomC
                     combined.Append(sectionHeader);
                     combined.Append(content.Substring(0, remaining));
                     totalSourceChars += content.Length;
+                    snapshot.LoadedFiles.Add(fileName);
                     truncated = true;
                     break;
                 }
@@ -314,7 +315,28 @@ namespace LoomC
     {
         private readonly object _lock = new object();
         private string _cachedRoot;
+        private string _cachedFingerprint;
         private WorkspaceRulesSnapshot _cachedSnapshot;
+
+        private static string ComputeRuleFingerprint(string normalizedRoot)
+        {
+            StringBuilder sb = new StringBuilder();
+            string[] names = new string[] { ".loomc.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                try
+                {
+                    string p = Path.Combine(normalizedRoot, names[i]);
+                    if (File.Exists(p))
+                    {
+                        FileInfo fi = new FileInfo(p);
+                        sb.Append(names[i]).Append(':').Append(fi.LastWriteTimeUtc.Ticks).Append(':').Append(fi.Length).Append(';');
+                    }
+                }
+                catch { }
+            }
+            return sb.ToString();
+        }
 
         public WorkspaceRulesSnapshot GetOrReload(string workspaceRoot)
         {
@@ -340,10 +362,12 @@ namespace LoomC
                     return new WorkspaceRulesSnapshot();
                 }
 
+                string curFp = ComputeRuleFingerprint(normalizedRoot);
                 bool sameRoot =
                     _cachedRoot != null &&
                     _cachedSnapshot != null &&
-                    string.Equals(_cachedRoot, normalizedRoot, StringComparison.OrdinalIgnoreCase);
+                    string.Equals(_cachedRoot, normalizedRoot, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_cachedFingerprint, curFp, StringComparison.Ordinal);
 
                 if (sameRoot)
                 {
@@ -358,6 +382,7 @@ namespace LoomC
                 catch
                 {
                     _cachedRoot = null;
+                    _cachedFingerprint = null;
                     _cachedSnapshot = null;
                     return new WorkspaceRulesSnapshot();
                 }
@@ -368,6 +393,7 @@ namespace LoomC
                 }
 
                 _cachedRoot = normalizedRoot;
+                _cachedFingerprint = curFp;
                 _cachedSnapshot = fresh;
                 return fresh;
             }

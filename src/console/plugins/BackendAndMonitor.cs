@@ -151,13 +151,11 @@ namespace LoomC
                 ProcessStartInfo psi = new ProcessStartInfo(exe, (prefix.Contains("-3") ? "-3 " : "") + "--version");
                 psi.CreateNoWindow = true; psi.UseShellExecute = false;
                 psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
-                using (Process p = Process.Start(psi))
+                ManagedProcessResult mpr = ManagedProcessRunner.Run(psi, 3000, System.Threading.CancellationToken.None, 4096, 4096);
+                if (!mpr.TimedOut && mpr.ExitCode == 0)
                 {
-                    if (p != null && p.WaitForExit(3000) && p.ExitCode == 0)
-                    {
-                        _pythonAvailable = true;
-                        return true;
-                    }
+                    _pythonAvailable = true;
+                    return true;
                 }
             }
             catch { }
@@ -346,7 +344,7 @@ namespace LoomC
                     {
                         ProcessStartInfo psi = new ProcessStartInfo(pyExe, pyPrefix + " \"" + script + "\" --backend-file \"" + RegistryPath + "\" bootstrap");
                         psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
-                        using (Process p = Process.Start(psi)) { if (p != null) p.WaitForExit(6000); }
+                        ManagedProcessRunner.Run(psi, 6000, System.Threading.CancellationToken.None, 8192, 8192);
                     }
                 }
                 catch { }
@@ -414,6 +412,8 @@ namespace LoomC
                             });
                         }
                         try { System.Threading.Tasks.Task.WaitAll(tasks, 1600); } catch { }
+                        try { cts.Cancel(); } catch { }
+                        try { System.Threading.Tasks.Task.WaitAll(tasks, 400); } catch { }
                     }
                 }
 

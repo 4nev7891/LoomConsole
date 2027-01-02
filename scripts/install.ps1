@@ -13,14 +13,18 @@ $pyFound = $false; $pyExe = $null; $pyArgs = @()
 if (Get-Command py -ErrorAction SilentlyContinue) {
     try {
         $ver = & py -3 --version 2>&1
-        if ($LASTEXITCODE -eq 0) { $pyFound = $true; $pyExe = "py"; $pyArgs = @("-3", "-X", "utf8"); Write-Host "[OK] Python: $ver" }
+        if ($LASTEXITCODE -eq 0 -and $ver -match 'Python\s+(\d+)\.(\d+)' -and ([int]$Matches[1] -gt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -ge 10))) {
+            $pyFound = $true; $pyExe = "py"; $pyArgs = @("-3", "-X", "utf8"); Write-Host "[OK] Python: $ver"
+        }
     } catch {}
 }
 if (-not $pyFound) {
     $cand = Get-Command python -ErrorAction SilentlyContinue
     if ($cand -and ($cand.Source -notmatch "WindowsApps")) {
         $ver = & $cand.Source --version 2>&1
-        if ($LASTEXITCODE -eq 0) { $pyFound = $true; $pyExe = $cand.Source; $pyArgs = @("-X", "utf8"); Write-Host "[OK] Python: $ver" }
+        if ($LASTEXITCODE -eq 0 -and $ver -match 'Python\s+(\d+)\.(\d+)' -and ([int]$Matches[1] -gt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -ge 10))) {
+            $pyFound = $true; $pyExe = $cand.Source; $pyArgs = @("-X", "utf8"); Write-Host "[OK] Python: $ver"
+        }
     }
 }
 if (-not $pyFound) {

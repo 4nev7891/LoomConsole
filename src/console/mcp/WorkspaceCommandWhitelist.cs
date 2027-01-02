@@ -58,7 +58,10 @@ namespace LoomC
             "${",
             "@(",
             "@{",
-            "$"
+            "$",
+            "^",
+            "%",
+            "!"
         };
 
         // ---- 档位 1：只读 git ----
@@ -278,7 +281,9 @@ namespace LoomC
             if (arg.StartsWith("--config", StringComparison.Ordinal)
                 || arg.StartsWith("--git-dir", StringComparison.Ordinal)
                 || arg.StartsWith("--work-tree", StringComparison.Ordinal)
-                || arg.StartsWith("--exec-path", StringComparison.Ordinal))
+                || arg.StartsWith("--exec-path", StringComparison.Ordinal)
+                || arg.StartsWith("--upload-pack=", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--exec=", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

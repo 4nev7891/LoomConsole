@@ -105,9 +105,9 @@ def _split_segments(raw_path: str) -> List[str]:
 
 
 def _realpath_deep(path: str, _depth: int = 0) -> str:
-    """realpath 解析；若 realpath 未展开悬空符号链接，则 readlink 目标后递归规范化。"""
+    """realpath 解析；若 realpath 未展开悬空符号链接或 Windows Junction，则 readlink 目标后递归规范化。"""
     resolved = os.path.realpath(path)
-    if _depth < 10 and os.path.islink(path) and resolved == path:
+    if _depth < 10 and resolved == os.path.abspath(path):
         try:
             target = os.readlink(path)
         except OSError:
@@ -289,7 +289,7 @@ _DISASTER_PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"\brm\s+(?:-\w+\s+)*-(?:\w*r\w*f|\w*f\w*r)\w*\s+(?:/|~)(?:\*|\s|$)", re.I), "rm -rf / or ~"),
     (re.compile(r"\brm\s+(-\w+\s+)*-\w+\s+/\*(?:\s|$)", re.I), "rm -rf /*"),
     (re.compile(r"\bchmod\s+(-\w+\s+)*\w*R\w*\s+777\s+/(?:\s|$)", re.I), "chmod -R 777 /"),
-    (re.compile(r"\bformat(?:\s+/q)?\s+([A-Z]:)?\\?(?:\s|$)", re.I), "format drive"),
+    (re.compile(r"(?:^|[;&|]\s*)format(?:\.com|\.exe)?(?:\s+/[\w:]+)*\s+[A-Z]:", re.I), "format drive"),
     (re.compile(r"\bdel\s+(?:/[\w/]+\s+)*([A-Z]:)?\\(?:\*|\s|$)", re.I), "del drive root"),
     (re.compile(r"\b(?:rd|rmdir)\s+(?:/[\w/]+\s+)*([A-Z]:)?\\(?:\*|\s|$)", re.I), "rd/rmdir drive root"),
     (re.compile(r"\bRemove-Item\b(?=[^|;&]*-Recurse\b)(?=[^|;&]*-Force\b)[^|;&]*([A-Z]:)?\\(?:\*|\s|$)", re.I), "Remove-Item -Recurse -Force drive root"),
@@ -306,7 +306,6 @@ _DISASTER_PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"\bgit\s+push\b[^|;&]*(?:--force|-f)\b[^|;&]*(?<![\w/])(?:main|master)\b", re.I), "force push to main/master"),
     (re.compile(r"\bcurl\b[^|;&]*\|\s*(?:ba)?sh\b", re.I), "curl | sh"),
     (re.compile(r"\bwget\b[^|;&]*\|\s*(?:ba)?sh\b", re.I), "wget | sh"),
-    (re.compile(r"\bchmod\s+-R\s+777\s+/(?:\s|$)", re.I), "chmod -R 777 /"),
 ]
 
 
@@ -326,8 +325,6 @@ def check_disaster_command(command: str) -> Tuple[bool, str]:
 
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9  # JobObjectExtendedLimitInformation
-
-_PROCESS_SET_QUOTA = 0x0001
 _PROCESS_TERMINATE = 0x0001  # 与 PROCESS_SET_QUOTA 同值位；组合权限 0x0101 见下
 _OPEN_PROCESS_ACCESS = 0x0101  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
 
@@ -456,6 +453,7 @@ def run_managed_command(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        start_new_session=(not _IS_WINDOWS),
     )
 
     job: Optional[ctypes.c_void_p] = None

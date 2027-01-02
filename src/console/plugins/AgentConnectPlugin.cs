@@ -167,8 +167,12 @@ namespace LoomC
             return p;
         }
 
+        private static readonly object _saveLock = new object();
+
         public static void Save(ConsolePrefs p)
         {
+            lock (_saveLock)
+            {
             try
             {
                 string prefsPath = AppPaths.PrefsPath;
@@ -178,6 +182,8 @@ namespace LoomC
                 if (File.Exists(prefsPath))
                 {
                     try { d = js.Deserialize<Dictionary<string, object>>(File.ReadAllText(prefsPath, Encoding.UTF8)); }
+                    catch (IOException) { return; }
+                    catch (UnauthorizedAccessException) { return; }
                     catch { }
                 }
                 if (d == null) d = new Dictionary<string, object>();
@@ -209,6 +215,7 @@ namespace LoomC
                 AppPaths.AtomicWriteText(prefsPath, js.Serialize(d));
             }
             catch { }
+            }
         }
     }
 
@@ -814,6 +821,7 @@ namespace LoomC
             _launchSpec = AgentConfigWriter.ResolveLaunchSpec(_prefs.McpMode, null, null, null);
             RefreshModeHint();
             int okCnt = 0;
+            List<string> failures = new List<string>();
             List<Tuple<DetectedAgent, bool>> states = _agentList.GetCheckedStates();
             foreach (Tuple<DetectedAgent, bool> st in states)
             {
@@ -829,6 +837,10 @@ namespace LoomC
                             AgentConfigWriter.InstallAgentRule(a.Id, null, _prefs.ParticipationLevel, AppPaths.PrefsPath);
                         okCnt++;
                     }
+                    else
+                    {
+                        failures.Add(a.Name + ": " + (string.IsNullOrEmpty(r.Error) ? "写入失败" : r.Error));
+                    }
                 }
                 else if (!isChecked && a.Connected)
                 {
@@ -838,13 +850,25 @@ namespace LoomC
                         if (!a.IsCustom) AgentConfigWriter.UninstallAgentRule(a.Id, null);
                         else AgentConfigWriter.RemoveCustomAgent(a.Id, AppPaths.PrefsPath);
                     }
+                    else
+                    {
+                        failures.Add(a.Name + ": " + (string.IsNullOrEmpty(r.Error) ? "卸载失败" : r.Error));
+                    }
                 }
             }
             ReloadAgents();
-            _lblStatus.ForeColor = Palette.Ink;
-            _lblStatus.Text = okCnt > 0
-                ? string.Format("已接入 {0} 个平台（{1}），重启对应 Agent 后直接说「调用 LoomC」即可", okCnt, _launchSpec.DisplayLabel)
-                : "状态已同步";
+            if (failures.Count > 0)
+            {
+                _lblStatus.ForeColor = Palette.RedText;
+                _lblStatus.Text = "部分失败：" + string.Join("；", failures.ToArray());
+            }
+            else
+            {
+                _lblStatus.ForeColor = Palette.Ink;
+                _lblStatus.Text = okCnt > 0
+                    ? string.Format("已接入 {0} 个平台（{1}），重启对应 Agent 后直接说「调用 LoomC」即可", okCnt, _launchSpec.DisplayLabel)
+                    : "状态已同步";
+            }
         }
 
         private void AddAndInstallCustom()

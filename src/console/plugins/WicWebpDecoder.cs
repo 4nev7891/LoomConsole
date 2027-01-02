@@ -95,9 +95,10 @@ namespace LoomC
             using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 long len = fs.Length;
-                if (len > int.MaxValue)
+                const long MaxWebpFileBytes = 50L * 1024 * 1024;
+                if (len <= 0 || len > MaxWebpFileBytes)
                 {
-                    throw new IOException("WebP 文件过大，无法解码。");
+                    throw new IOException("WebP 文件为空或超过 50 MiB 上限。");
                 }
                 data = new byte[(int)len];
                 int offset = 0;
@@ -166,7 +167,8 @@ namespace LoomC
                 hr = converter.GetSize(out width, out height);
                 Marshal.ThrowExceptionForHR(hr);
 
-                if (width == 0 || height == 0 || width > MaxBitmapSide || height > MaxBitmapSide)
+                const long MaxWebpPixels = 64L * 1024 * 1024;
+                if (width == 0 || height == 0 || width > MaxBitmapSide || height > MaxBitmapSide || (long)width * (long)height > MaxWebpPixels)
                 {
                     throw new InvalidOperationException("WebP 图片尺寸无效或超出限制。");
                 }
@@ -175,7 +177,12 @@ namespace LoomC
                 BitmapData bd = bmp.LockBits(new Rectangle(0, 0, (int)width, (int)height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
                 try
                 {
-                    hr = converter.CopyPixels(IntPtr.Zero, (uint)bd.Stride, (uint)(bd.Stride * bd.Height), bd.Scan0);
+                    ulong bufSize = (ulong)(uint)bd.Stride * (ulong)(uint)bd.Height;
+                    if (bufSize == 0 || bufSize > uint.MaxValue)
+                    {
+                        throw new InvalidOperationException("WebP 像素缓冲区大小溢出。");
+                    }
+                    hr = converter.CopyPixels(IntPtr.Zero, (uint)bd.Stride, (uint)bufSize, bd.Scan0);
                     Marshal.ThrowExceptionForHR(hr);
                 }
                 finally
@@ -230,6 +237,7 @@ namespace LoomC
         private static void CreateStreamOnHGlobal(byte[] data, out IStream comStream)
         {
             IntPtr hGlobal = Marshal.AllocHGlobal(data.Length);
+            bool ownedByStream = false;
             try
             {
                 Marshal.Copy(data, 0, hGlobal, data.Length);
@@ -238,16 +246,27 @@ namespace LoomC
                 int hr = CreateStreamOnHGlobal(hGlobal, true, out streamPtr);
                 if (hr != 0)
                 {
-                    Marshal.FreeHGlobal(hGlobal);
                     throw Marshal.GetExceptionForHR(hr);
                 }
-                comStream = (IStream)Marshal.GetObjectForIUnknown(streamPtr);
-                Marshal.Release(streamPtr);
+                ownedByStream = true;
+                try
+                {
+                    comStream = (IStream)Marshal.GetObjectForIUnknown(streamPtr);
+                }
+                finally
+                {
+                    if (streamPtr != IntPtr.Zero)
+                    {
+                        Marshal.Release(streamPtr);
+                    }
+                }
             }
             catch
             {
-                // 若 CreateStreamOnHGlobal 未成功接管，需自行释放 hGlobal
-                // （成功接管时 comStream 拥有该内存，此处不再重复释放）
+                if (!ownedByStream && hGlobal != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(hGlobal);
+                }
                 throw;
             }
         }

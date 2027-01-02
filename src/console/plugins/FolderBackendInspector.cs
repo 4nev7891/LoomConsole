@@ -147,12 +147,18 @@ namespace LoomC
                 {
                     int toRead = (int)Math.Min(fs.Length, 65536);
                     byte[] buf = new byte[toRead];
-                    int n = fs.Read(buf, 0, toRead);
-                    try { return new UTF8Encoding(false, true).GetString(buf, 0, n); }
+                    int offset = 0;
+                    while (offset < toRead)
+                    {
+                        int n = fs.Read(buf, offset, toRead - offset);
+                        if (n <= 0) break;
+                        offset += n;
+                    }
+                    try { return new UTF8Encoding(false, true).GetString(buf, 0, offset); }
                     catch
                     {
-                        try { return Encoding.GetEncoding(936).GetString(buf, 0, n); }
-                        catch { return Encoding.UTF8.GetString(buf, 0, n); }
+                        try { return Encoding.GetEncoding(936).GetString(buf, 0, offset); }
+                        catch { return Encoding.UTF8.GetString(buf, 0, offset); }
                     }
                 }
             }
@@ -272,6 +278,24 @@ namespace LoomC
             }
         }
 
+        private static bool HasUnsafeCmdChars(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            for (int i = 0; i < path.Length; i++)
+            {
+                char c = path[i];
+                if (c < 0x20 || c == '"' || c == '&' || c == '|' || c == '^' || c == '%' || c == '<' || c == '>')
+                    return true;
+            }
+            return false;
+        }
+
+        private static string QuoteSafeCmdPath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || HasUnsafeCmdChars(path)) return "";
+            return "\"" + path + "\"";
+        }
+
         private static string Slug(string s)
         {
             string low = (s ?? "").ToLowerInvariant();
@@ -290,6 +314,13 @@ namespace LoomC
                 return res;
             }
             norm = Path.GetFullPath(norm);
+            string pathRoot = Path.GetPathRoot(norm);
+            if (!string.IsNullOrEmpty(pathRoot) &&
+                string.Equals(norm.TrimEnd('\\', '/'), pathRoot.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+            {
+                res.Summary = "出于安全考虑，禁止扫描盘符根目录：" + norm;
+                return res;
+            }
             res.FolderPath = norm;
 
             List<FileEntry> files = new List<FileEntry>();
@@ -328,25 +359,44 @@ namespace LoomC
                 res.Engine = "basalt";
                 res.SupportsReasoning = true;
                 res.ConfigPath = basaltCfg;
-                res.StopCmd = stopBasalt.Length > 0 ? stopBasalt : genericStop;
+                string rawStop = stopBasalt.Length > 0 ? stopBasalt : genericStop;
+                res.StopCmd = QuoteSafeCmdPath(rawStop);
                 if (startBasalt.Length > 0)
                 {
-                    res.StartCmd = startBasalt;
+                    res.StartCmd = QuoteSafeCmdPath(startBasalt);
                     preferredScript = startBasalt;
                 }
                 else if (basaltExe.Length > 0 && basaltCfg.Length > 0)
                 {
+                    if (HasUnsafeCmdChars(basaltExe) || HasUnsafeCmdChars(basaltCfg) || HasUnsafeCmdChars(apiKeyTxt))
+                    {
+                        res.Found = false;
+                        res.Summary = "目录或文件名包含不安全命令字符（\" / 控制字符），请重命名后重试";
+                        return res;
+                    }
                     string keyPart = apiKeyTxt.Length > 0 ? (" --api-key-file \"" + apiKeyTxt + "\"") : "";
                     res.StartCmd = "\"" + basaltExe + "\" serve --config \"" + basaltCfg + "\"" + keyPart;
                 }
                 else if (basaltExe.Length > 0)
                 {
+                    if (HasUnsafeCmdChars(basaltExe))
+                    {
+                        res.Found = false;
+                        res.Summary = "目录或文件名包含不安全命令字符（\" / 控制字符），请重命名后重试";
+                        return res;
+                    }
                     res.StartCmd = "\"" + basaltExe + "\" serve";
                 }
             }
             else if (ollamaExe.Length > 0)
             {
                 res.Engine = "ollama";
+                if (HasUnsafeCmdChars(ollamaExe))
+                {
+                    res.Found = false;
+                    res.Summary = "目录或文件名包含不安全命令字符（\" / 控制字符），请重命名后重试";
+                    return res;
+                }
                 res.StartCmd = Path.GetFileName(ollamaExe).Equals("ollama.exe", StringComparison.OrdinalIgnoreCase)
                     ? ("\"" + ollamaExe + "\" serve")
                     : ("\"" + ollamaExe + "\"");
@@ -355,30 +405,43 @@ namespace LoomC
             else if (lmsExe.Length > 0 || lmStudioExe.Length > 0)
             {
                 res.Engine = "lmstudio";
+                string chosen = lmsExe.Length > 0 ? lmsExe : lmStudioExe;
+                if (HasUnsafeCmdChars(chosen))
+                {
+                    res.Found = false;
+                    res.Summary = "目录或文件名包含不安全命令字符（\" / 控制字符），请重命名后重试";
+                    return res;
+                }
                 res.StartCmd = lmsExe.Length > 0 ? ("\"" + lmsExe + "\" server start") : ("\"" + lmStudioExe + "\"");
                 preferredScript = genericStart;
             }
             else if (janExe.Length > 0)
             {
                 res.Engine = "jan";
+                if (HasUnsafeCmdChars(janExe))
+                {
+                    res.Found = false;
+                    res.Summary = "目录或文件名包含不安全命令字符（\" / 控制字符），请重命名后重试";
+                    return res;
+                }
                 res.StartCmd = "\"" + janExe + "\"";
                 preferredScript = genericStart;
             }
             else if (llamaSrv.Length > 0)
             {
                 res.Engine = "llama.cpp";
-                res.StopCmd = genericStop;
+                res.StopCmd = QuoteSafeCmdPath(genericStop);
                 if (genericStart.Length > 0)
                 {
-                    res.StartCmd = genericStart;
+                    res.StartCmd = QuoteSafeCmdPath(genericStart);
                     preferredScript = genericStart;
                 }
             }
             else if (genericStart.Length > 0)
             {
                 res.Engine = "openai";
-                res.StartCmd = genericStart;
-                res.StopCmd = genericStop;
+                res.StartCmd = QuoteSafeCmdPath(genericStart);
+                res.StopCmd = QuoteSafeCmdPath(genericStop);
                 preferredScript = genericStart;
             }
             else
@@ -469,7 +532,6 @@ namespace LoomC
             profile["stop_cmd"] = res.StopCmd ?? "";
             profile["config_path"] = res.ConfigPath ?? "";
             profile["supports_reasoning_effort"] = res.SupportsReasoning;
-            if (!profile.ContainsKey("default_max_tokens")) profile["default_max_tokens"] = 8192;
             if (!profile.ContainsKey("default_temperature")) profile["default_temperature"] = 0.3;
 
             backends[res.Id] = profile;

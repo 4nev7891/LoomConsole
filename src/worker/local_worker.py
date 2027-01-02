@@ -11,10 +11,12 @@ import argparse
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from urllib.parse import urlparse
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -76,7 +78,21 @@ def _validate_static_file_path(raw_path: str, is_write: bool = False) -> str:
             raise ValueError(f"reserved Windows device name: {seg!r}")
         if is_write and seg.upper() in protected_upper:
             raise ValueError(f"write to protected directory denied: {seg!r}")
-    return os.path.abspath(os.path.expanduser(s))
+    if is_write and seg_hit_check(protected_upper, segs):
+        raise ValueError(f"write to protected directory denied")
+    expanded = os.path.abspath(os.path.expanduser(s))
+    resolved = wg._resolve_with_ancestors(expanded)
+    res_segs = wg._split_segments(resolved)
+    if is_write and seg_hit_check(protected_upper, res_segs):
+        raise ValueError(f"write to protected directory denied via resolved path: {raw_path!r}")
+    return resolved
+
+
+def seg_hit_check(protected_upper: set, segs: list) -> bool:
+    for seg in segs:
+        if seg and seg.upper() in protected_upper:
+            return True
+    return False
 
 SYSTEM_PROMPT = (
     "You are a local worker (coding / QA contractor) executing ONE bounded work order assigned by a supervising AI orchestrator (or a human orchestrator). "
@@ -380,7 +396,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             method="POST",
         )
         try:
-            with opener.open(req, timeout=args.timeout) as resp:
+            rem_timeout = args.timeout
+            if args.timeout > 0:
+                rem_timeout = max(1.0, args.timeout - (time.monotonic() - t0))
+            with opener.open(req, timeout=rem_timeout) as resp:
                 if not use_stream:
                     raw_body = resp.read(_MAX_NONSTREAM_RESP_BYTES + 1)
                     if len(raw_body) > _MAX_NONSTREAM_RESP_BYTES:
@@ -458,7 +477,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         raise RuntimeError("SSE stream closed prematurely without content or [DONE]")
             break
         except urllib.error.HTTPError as exc:
-            body = exc.read(4096).decode("utf-8", "replace")[:2000]
+            try:
+                body = exc.read(4096).decode("utf-8", "replace")[:2000]
+            finally:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
             # Graceful fallback for servers rejecting stream_options
             if try_idx == 0 and include_stream_opts and exc.code in (400, 422) and "stream_options" in body.lower():
                 include_stream_opts = False
@@ -466,6 +491,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             err = f"HTTP {exc.code}: {body}"
             recorder.finish("failed", content="".join(content_parts), reasoning="".join(reasoning_parts), error=err)
             print("ERROR: " + err, file=sys.stderr)
+            return 1
+        except (TimeoutError, socket.timeout) as exc:
+            timed_out = True
+            break
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+                timed_out = True
+                break
+            err = f"{type(exc).__name__}: {exc}"
+            recorder.finish("failed", content="".join(content_parts), reasoning="".join(reasoning_parts), error=err)
+            print("ERROR: request failed: " + err, file=sys.stderr)
             return 1
         except Exception as exc:
             err = f"{type(exc).__name__}: {exc}"
@@ -531,10 +567,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             out_dir = os.path.dirname(safe_out)
             if out_dir:
                 os.makedirs(out_dir, exist_ok=True)
-            tmp_out = f"{safe_out}.tmp.{os.getpid()}.{int(time.monotonic() * 1000)}"
-            with open(tmp_out, "w", encoding="utf-8") as fh:
-                fh.write(content)
-            wb.atomic_replace_with_retry(tmp_out, safe_out)
+            tmp_out = f"{safe_out}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+            try:
+                with open(tmp_out, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                wb.atomic_replace_with_retry(tmp_out, safe_out)
+            except BaseException:
+                try:
+                    if os.path.exists(tmp_out):
+                        os.remove(tmp_out)
+                except OSError:
+                    pass
+                raise
         except Exception as exc:
             err = f"out_file write failed: {exc}"
             recorder.finish("failed", content=content, reasoning=reasoning, error=err)

@@ -419,6 +419,21 @@ namespace LoomC
             }
         }
 
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (_dragging && !Capture)
+            {
+                _dragging = false;
+                if (!_hover)
+                {
+                    _targetThumbWidth = BaseThumbWidth;
+                    StartAnim();
+                }
+                Invalidate();
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;

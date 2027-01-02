@@ -111,12 +111,16 @@ namespace LoomC
                 if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;    // 172.16.0.0/12
                 if (b[0] == 192 && b[1] == 168) return true;                 // 192.168.0.0/16
                 if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;   // 100.64.0.0/10 (CGNAT)
+                if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) return true;  // 198.18.0.0/15 (benchmark)
+                if (b[0] >= 224) return true;                                // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
                 return false;
             }
             if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && b.Length == 16)
             {
+                if (IPAddress.IPv6Any.Equals(ip)) return true;               // ::
                 if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast) return true;
                 if ((b[0] & 0xFE) == 0xFC) return true;                      // fc00::/7 (ULA)
+                if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B) return true; // 64:ff9b::/96 (NAT64)
                 return false;
             }
             return true;
@@ -520,7 +524,10 @@ namespace LoomC
 
         public static string PrecheckPolicy(string name, Dictionary<string, object> args, ToolExecutionPolicy policy)
         {
-            if (policy == null) return null;
+            if (policy == null)
+            {
+                return PathGuardResult.Deny("缺少执行权限策略上下文，已按安全策略拒绝").ToAccessDeniedJson();
+            }
             bool wsMode = policy.IsWorkspaceMode;
 
             if (name == "read_file" || name == "list_dir" || name == "search_files" || name == "grep_search" || name == "write_file" || name == "edit_file" || name == "open_target")
@@ -873,6 +880,10 @@ namespace LoomC
 
             try
             {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) == FileAttributes.ReparsePoint)
+                {
+                    return "错误: 出于安全策略，禁止读取符号链接或联接点 - " + path;
+                }
                 const int maxReadBytes = 4 * 1024 * 1024;
                 byte[] rawBytes;
                 int bytesRead;
@@ -882,7 +893,13 @@ namespace LoomC
                     fileTruncated = fs.Length > maxReadBytes;
                     int toRead = (int)Math.Min(fs.Length, maxReadBytes);
                     rawBytes = new byte[toRead];
-                    bytesRead = fs.Read(rawBytes, 0, toRead);
+                    bytesRead = 0;
+                    while (bytesRead < toRead)
+                    {
+                        int n = fs.Read(rawBytes, bytesRead, toRead - bytesRead);
+                        if (n <= 0) break;
+                        bytesRead += n;
+                    }
                 }
                 string textAll = DecodeBytesSmart(rawBytes, bytesRead, "");
                 string[] lines = textAll.Replace("\r\n", "\n").Split('\n');
@@ -1501,6 +1518,16 @@ namespace LoomC
             this.Close();
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _autoApproveCheck != null && _autoApproveCheck.Parent == null)
+            {
+                _autoApproveCheck.Dispose();
+                _autoApproveCheck = null;
+            }
+            base.Dispose(disposing);
+        }
+
         private void ToolConfirmDialog_KeyDown(object sender, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Escape)
@@ -1510,7 +1537,7 @@ namespace LoomC
                 this.TrustWorkspaceTierSession = false;
                 this.Close();
             }
-            else if (e.KeyCode == Keys.Enter)
+            else if (e.KeyCode == Keys.Enter && _btnAllow != null && _btnAllow.Focused)
             {
                 BtnAllow_Click(sender, EventArgs.Empty);
                 e.Handled = true;

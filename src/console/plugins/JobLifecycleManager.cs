@@ -24,8 +24,23 @@ namespace LoomC
             new Regex(@"Bearer\s+[A-Za-z0-9._~+/=-]{12,}", RegexOptions.Compiled),
             new Regex(@"sk-[A-Za-z0-9_-]{16,}", RegexOptions.Compiled),
             new Regex(@"ghp_[A-Za-z0-9]{20,}", RegexOptions.Compiled),
-            new Regex(@"github_pat_[A-Za-z0-9_]{20,}", RegexOptions.Compiled)
+            new Regex(@"github_pat_[A-Za-z0-9_]{20,}", RegexOptions.Compiled),
+            new Regex(@"AKIA[0-9A-Z]{16}", RegexOptions.Compiled),
+            new Regex(@"AIza[0-9A-Za-z_-]{30,}", RegexOptions.Compiled),
+            new Regex(@"xoxb-[A-Za-z0-9-]{20,}", RegexOptions.Compiled)
         };
+
+        private static string GetLedgerMutexName(string ledgerPath)
+        {
+            string norm = Path.GetFullPath(ledgerPath).ToLowerInvariant();
+            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(norm));
+                StringBuilder sb = new StringBuilder("Local\\LoomC_Ledger_");
+                for (int i = 0; i < 12; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
 
         private static JavaScriptSerializer MakeJson()
         {
@@ -93,18 +108,42 @@ namespace LoomC
             return root;
         }
 
-        private static Dictionary<string, object> LoadLedgerRoot(string ledgerPath)
+        private static bool TryLoadLedgerRoot(string ledgerPath, out Dictionary<string, object> root)
         {
+            root = null;
+            if (string.IsNullOrEmpty(ledgerPath)) return false;
+            if (!File.Exists(ledgerPath))
+            {
+                root = NewLedgerRoot();
+                return true;
+            }
             try
             {
-                if (string.IsNullOrEmpty(ledgerPath) || !File.Exists(ledgerPath)) return NewLedgerRoot();
-                Dictionary<string, object> d = MakeJson().Deserialize<Dictionary<string, object>>(File.ReadAllText(ledgerPath, Encoding.UTF8));
-                if (d == null) return NewLedgerRoot();
+                string raw = File.ReadAllText(ledgerPath, Encoding.UTF8);
+                Dictionary<string, object> d = MakeJson().Deserialize<Dictionary<string, object>>(raw);
+                if (d == null) return false;
                 if (!d.ContainsKey("recorded_job_ids") || !(d["recorded_job_ids"] is IList)) d["recorded_job_ids"] = new List<string>();
                 if (!d.ContainsKey("days") || !(d["days"] is Dictionary<string, object>)) d["days"] = new Dictionary<string, object>();
-                return d;
+                root = d;
+                return true;
             }
-            catch { return NewLedgerRoot(); }
+            catch (FileNotFoundException)
+            {
+                root = NewLedgerRoot();
+                return true;
+            }
+            catch
+            {
+                // Transient read lock / corrupt JSON: refuse to overwrite historical ledger!
+                return false;
+            }
+        }
+
+        private static Dictionary<string, object> LoadLedgerRoot(string ledgerPath)
+        {
+            Dictionary<string, object> d;
+            if (TryLoadLedgerRoot(ledgerPath, out d) && d != null) return d;
+            return NewLedgerRoot();
         }
 
         private static bool IsFailedJob(JobSummary j)
@@ -122,101 +161,118 @@ namespace LoomC
                 if (string.IsNullOrEmpty(ledgerPath) || jobs == null || jobs.Count == 0) return false;
                 lock (_ledgerLock)
                 {
-                    Dictionary<string, object> root = LoadLedgerRoot(ledgerPath);
-                    List<string> orderedIds = new List<string>();
-                    HashSet<string> recorded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    IList recList = root["recorded_job_ids"] as IList;
-                    if (recList != null)
+                    using (System.Threading.Mutex mtx = new System.Threading.Mutex(false, GetLedgerMutexName(ledgerPath)))
                     {
-                        foreach (object o in recList)
+                        bool held = false;
+                        try
                         {
-                            if (o == null) continue;
-                            string id = o.ToString();
-                            if (id.Length == 0 || recorded.Contains(id)) continue;
-                            recorded.Add(id);
-                            orderedIds.Add(id);
-                        }
-                    }
-                    Dictionary<string, object> days = root["days"] as Dictionary<string, object>;
+                            try { held = mtx.WaitOne(3000); }
+                            catch (System.Threading.AbandonedMutexException) { held = true; }
+                            if (!held) return false;
 
-                    int changed = 0;
-                    HashSet<string> liveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (JobSummary j in jobs)
-                    {
-                        if (j == null || string.IsNullOrEmpty(j.JobId)) continue;
-                        liveIds.Add(j.JobId);
-                        if (j.IsActive()) continue;
-                        if (IsFailedJob(j))
-                        {
-                            // Self-heal: if a job was previously recorded before verify=fail arrived, deduct it.
-                            if (recorded.Contains(j.JobId))
+                            Dictionary<string, object> root;
+                            if (!TryLoadLedgerRoot(ledgerPath, out root) || root == null) return false;
+                            List<string> orderedIds = new List<string>();
+                            HashSet<string> recorded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            IList recList = root["recorded_job_ids"] as IList;
+                            if (recList != null)
                             {
-                                recorded.Remove(j.JobId);
-                                for (int oi = orderedIds.Count - 1; oi >= 0; oi--)
+                                foreach (object o in recList)
                                 {
-                                    if (string.Equals(orderedIds[oi], j.JobId, StringComparison.OrdinalIgnoreCase))
-                                        orderedIds.RemoveAt(oi);
+                                    if (o == null) continue;
+                                    string id = o.ToString();
+                                    if (id.Length == 0 || recorded.Contains(id)) continue;
+                                    recorded.Add(id);
+                                    orderedIds.Add(id);
                                 }
-                                string fKey = DayKey(JobDate(j));
-                                Dictionary<string, object> fBucket = days.ContainsKey(fKey) ? days[fKey] as Dictionary<string, object> : null;
-                                if (fBucket != null)
+                            }
+                            Dictionary<string, object> days = root["days"] as Dictionary<string, object>;
+
+                            int changed = 0;
+                            HashSet<string> liveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (JobSummary j in jobs)
+                            {
+                                if (j == null || string.IsNullOrEmpty(j.JobId)) continue;
+                                liveIds.Add(j.JobId);
+                                if (j.IsActive()) continue;
+                                if (IsFailedJob(j))
                                 {
-                                    fBucket["jobs"] = Math.Max(0, ToInt(fBucket["jobs"]) - 1);
-                                    fBucket["input_tokens"] = Math.Max(0L, ToLong(fBucket["input_tokens"]) - Math.Max(0, (long)j.PromptTokens));
-                                    fBucket["output_tokens"] = Math.Max(0L, ToLong(fBucket["output_tokens"]) - Math.Max(0, (long)j.CompletionTokens));
-                                    fBucket["cached_tokens"] = Math.Max(0L, ToLong(fBucket["cached_tokens"]) - Math.Max(0, (long)j.CachedTokens));
+                                    if (recorded.Contains(j.JobId))
+                                    {
+                                        recorded.Remove(j.JobId);
+                                        for (int oi = orderedIds.Count - 1; oi >= 0; oi--)
+                                        {
+                                            if (string.Equals(orderedIds[oi], j.JobId, StringComparison.OrdinalIgnoreCase))
+                                                orderedIds.RemoveAt(oi);
+                                        }
+                                        string fKey = DayKey(JobDate(j));
+                                        Dictionary<string, object> fBucket = days.ContainsKey(fKey) ? days[fKey] as Dictionary<string, object> : null;
+                                        if (fBucket != null)
+                                        {
+                                            fBucket["jobs"] = Math.Max(0, ToInt(fBucket["jobs"]) - 1);
+                                            fBucket["input_tokens"] = Math.Max(0L, ToLong(fBucket["input_tokens"]) - Math.Max(0, (long)j.PromptTokens));
+                                            fBucket["output_tokens"] = Math.Max(0L, ToLong(fBucket["output_tokens"]) - Math.Max(0, (long)j.CompletionTokens));
+                                            fBucket["cached_tokens"] = Math.Max(0L, ToLong(fBucket["cached_tokens"]) - Math.Max(0, (long)j.CachedTokens));
+                                        }
+                                        changed++;
+                                    }
+                                    continue;
                                 }
+                                if (recorded.Contains(j.JobId)) continue;
+                                recorded.Add(j.JobId);
+                                orderedIds.Add(j.JobId);
+
+                                string key = DayKey(JobDate(j));
+                                Dictionary<string, object> bucket = days.ContainsKey(key) ? days[key] as Dictionary<string, object> : null;
+                                if (bucket == null)
+                                {
+                                    bucket = new Dictionary<string, object>();
+                                    bucket["jobs"] = 0;
+                                    bucket["input_tokens"] = 0L;
+                                    bucket["output_tokens"] = 0L;
+                                    bucket["cached_tokens"] = 0L;
+                                    days[key] = bucket;
+                                }
+                                bucket["jobs"] = ToInt(bucket["jobs"]) + 1;
+                                bucket["input_tokens"] = ToLong(bucket["input_tokens"]) + Math.Max(0, (long)j.PromptTokens);
+                                bucket["output_tokens"] = ToLong(bucket["output_tokens"]) + Math.Max(0, (long)j.CompletionTokens);
+                                bucket["cached_tokens"] = ToLong(bucket["cached_tokens"]) + Math.Max(0, (long)j.CachedTokens);
                                 changed++;
                             }
-                            continue;
-                        }
-                        if (recorded.Contains(j.JobId)) continue;
-                        recorded.Add(j.JobId);
-                        orderedIds.Add(j.JobId);
+                            if (changed == 0) return false;
 
-                        string key = DayKey(JobDate(j));
-                        Dictionary<string, object> bucket = days.ContainsKey(key) ? days[key] as Dictionary<string, object> : null;
-                        if (bucket == null)
-                        {
-                            bucket = new Dictionary<string, object>();
-                            bucket["jobs"] = 0;
-                            bucket["input_tokens"] = 0L;
-                            bucket["output_tokens"] = 0L;
-                            bucket["cached_tokens"] = 0L;
-                            days[key] = bucket;
-                        }
-                        bucket["jobs"] = ToInt(bucket["jobs"]) + 1;
-                        bucket["input_tokens"] = ToLong(bucket["input_tokens"]) + Math.Max(0, (long)j.PromptTokens);
-                        bucket["output_tokens"] = ToLong(bucket["output_tokens"]) + Math.Max(0, (long)j.CompletionTokens);
-                        bucket["cached_tokens"] = ToLong(bucket["cached_tokens"]) + Math.Max(0, (long)j.CachedTokens);
-                        changed++;
-                    }
-                    if (changed == 0) return false;
-
-                    if (orderedIds.Count > MaxRecordedIds)
-                    {
-                        // Evict oldest IDs no longer present on disk first so live files are never double-counted.
-                        int excess = orderedIds.Count - MaxRecordedIds;
-                        List<string> pruned = new List<string>(orderedIds.Count);
-                        for (int oi = 0; oi < orderedIds.Count; oi++)
-                        {
-                            string id = orderedIds[oi];
-                            if (excess > 0 && !liveIds.Contains(id))
+                            if (orderedIds.Count > MaxRecordedIds)
                             {
-                                excess--;
-                                continue;
+                                int excess = orderedIds.Count - MaxRecordedIds;
+                                List<string> pruned = new List<string>(orderedIds.Count);
+                                for (int oi = 0; oi < orderedIds.Count; oi++)
+                                {
+                                    string id = orderedIds[oi];
+                                    if (excess > 0 && !liveIds.Contains(id))
+                                    {
+                                        excess--;
+                                        continue;
+                                    }
+                                    pruned.Add(id);
+                                }
+                                orderedIds = pruned;
                             }
-                            pruned.Add(id);
-                        }
-                        orderedIds = pruned;
-                    }
 
-                    Dictionary<string, object> outRoot = new Dictionary<string, object>();
-                    outRoot["version"] = 1;
-                    outRoot["recorded_job_ids"] = orderedIds;
-                    outRoot["days"] = days;
-                    AppPaths.AtomicWriteText(ledgerPath, MakeJson().Serialize(outRoot));
-                    return true;
+                            Dictionary<string, object> outRoot = new Dictionary<string, object>();
+                            outRoot["version"] = 1;
+                            outRoot["recorded_job_ids"] = orderedIds;
+                            outRoot["days"] = days;
+                            AppPaths.AtomicWriteText(ledgerPath, MakeJson().Serialize(outRoot));
+                            return true;
+                        }
+                        finally
+                        {
+                            if (held)
+                            {
+                                try { mtx.ReleaseMutex(); } catch { }
+                            }
+                        }
+                    }
                 }
             }
             catch { return false; }
@@ -386,9 +442,9 @@ namespace LoomC
                 {
                     string safeId = ValidateSafeJobId(j.JobId);
                     if (safeId == null) continue;
-                    TryDeleteFile(Path.Combine(liveDir, safeId + ".json"));
+                    bool rm = TryDeleteFile(Path.Combine(liveDir, safeId + ".json"));
                     TryDeleteFile(Path.Combine(liveDir, safeId + ".cancel"));
-                    deleted++;
+                    if (rm) deleted++;
                 }
                 return deleted;
             }

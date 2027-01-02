@@ -401,10 +401,14 @@ def _is_console_running_windows() -> bool:
         return False
     SYNCHRONIZE = 0x00100000
     try:
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenMutexW(SYNCHRONIZE, False, MUTEX_NAME)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_wchar_p]
+        k32.OpenMutexW.restype = ctypes.c_void_p
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_bool
+        handle = k32.OpenMutexW(SYNCHRONIZE, False, MUTEX_NAME)
         if handle:
-            kernel32.CloseHandle(handle)
+            k32.CloseHandle(handle)
             return True
     except Exception:
         pass
@@ -626,7 +630,7 @@ class JobRecorder:
         if not os.path.exists(self.job_path):
             return
         try:
-            with open(self.job_path, "r", encoding="utf-8") as fh:
+            with open(self.job_path, "r", encoding="utf-8-sig") as fh:
                 disk = json.load(fh)
         except (OSError, ValueError):
             return
@@ -656,12 +660,9 @@ class JobRecorder:
 
     def flush(self, do_fsync: bool = True) -> None:
         self.data["updated_at"] = _now_iso()
-        if do_fsync:
-            with _job_file_lock(self.job_path):
-                self._merge_disk_verify_into_self()
-                atomic_write_json(self.job_path, self.data, do_fsync=True)
-        else:
-            atomic_write_json(self.job_path, self.data, do_fsync=False)
+        with _job_file_lock(self.job_path):
+            self._merge_disk_verify_into_self()
+            atomic_write_json(self.job_path, self.data, do_fsync=do_fsync)
 
 
 # ---------------------------------------------------------------------------
@@ -694,15 +695,18 @@ class _job_file_lock:
                 try:
                     age = time.time() - os.path.getmtime(self._lock_path)
                     if age > self._stale_sec:
-                        os.remove(self._lock_path)
+                        try:
+                            os.remove(self._lock_path)
+                        except OSError:
+                            pass
                         continue
                 except OSError:
                     pass
                 if time.monotonic() >= deadline:
-                    return self
+                    raise TimeoutError(f"timed out acquiring job file lock: {self._lock_path}")
                 time.sleep(0.02)
-            except OSError:
-                return self
+            except OSError as exc:
+                raise TimeoutError(f"failed acquiring job file lock: {exc}")
 
     def __exit__(self, exc_type, exc, tb):
         if self._acquired:
@@ -771,7 +775,7 @@ def record_verify(live_dir: str, job_id: str, result: str, note: str = "") -> di
         raise FileNotFoundError(job_path)
 
     with _job_file_lock(job_path):
-        with open(job_path, "r", encoding="utf-8") as fh:
+        with open(job_path, "r", encoding="utf-8-sig") as fh:
             data = json.load(fh)
         if not isinstance(data, dict):
             data = {}
@@ -828,7 +832,7 @@ def list_jobs(live_dir: Optional[str] = None, limit: int = 50) -> list:
         if not os.path.isfile(path):
             continue
         try:
-            with open(path, "r", encoding="utf-8") as fh:
+            with open(path, "r", encoding="utf-8-sig") as fh:
                 data = json.load(fh)
         except (OSError, ValueError):
             continue

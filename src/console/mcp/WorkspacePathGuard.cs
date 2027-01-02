@@ -65,8 +65,14 @@ namespace LoomC
         private const uint FILE_SHARE_ALL = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE; // 7
         private const uint OPEN_EXISTING = 3;
         private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
         private const uint FILE_NAME_NORMALIZED = 0;
+        private const uint INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
+        private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
         private const int PathBufferChars = 4096;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFileAttributesW(string lpFileName);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr CreateFileW(
@@ -328,11 +334,17 @@ namespace LoomC
                 return true;
             }
 
-            // 新建文件 / 多级不存在子目录：回溯至最近已存在祖先
+            // 新建文件 / 多级不存在子目录：回溯至最近已存在祖先（同时拦截悬空 symlink/junction）
             string existing = candidate;
             List<string> tail = new List<string>();
             while (!File.Exists(existing) && !Directory.Exists(existing))
             {
+                uint attrs = GetFileAttributesW(existing);
+                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                {
+                    error = "dangling reparse point (symlink/junction) is not allowed: " + existing;
+                    return false;
+                }
                 string parent = Path.GetDirectoryName(existing);
                 if (string.IsNullOrEmpty(parent))
                 {

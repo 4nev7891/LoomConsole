@@ -737,8 +737,12 @@ namespace LoomC
             List<string> outLines = new List<string>();
             bool skipping = false;
             string mlQuote = null;
-            foreach (string rawLine in text.Split('\n'))
+            string[] splitLines = text.Split('\n');
+            int lineCount = splitLines.Length;
+            if (lineCount > 0 && splitLines[lineCount - 1].Length == 0) lineCount--;
+            for (int li = 0; li < lineCount; li++)
             {
+                string rawLine = splitLines[li];
                 string line = rawLine + "\n";
                 string lineNoEol = rawLine.TrimEnd('\r');
                 if (mlQuote == null)
@@ -1190,16 +1194,17 @@ namespace LoomC
             {
                 Dictionary<string, object> d = o as Dictionary<string, object>;
                 if (d == null) continue;
-                string id = Convert.ToString(d["id"]);
+                object tmpVal;
+                string id = d.TryGetValue("id", out tmpVal) && tmpVal != null ? Convert.ToString(tmpVal) : "";
                 if (string.IsNullOrEmpty(id)) continue;
                 AgentConfigInfo a = new AgentConfigInfo();
                 a.Id = id;
-                a.Name = Convert.ToString(d["name"]);
+                a.Name = d.TryGetValue("name", out tmpVal) && tmpVal != null ? Convert.ToString(tmpVal) : "";
                 if (string.IsNullOrEmpty(a.Name)) a.Name = id;
-                a.Format = Convert.ToString(d["format"]);
+                a.Format = d.TryGetValue("format", out tmpVal) && tmpVal != null ? Convert.ToString(tmpVal) : "";
                 if (string.IsNullOrEmpty(a.Format)) a.Format = "json";
-                a.ConfigPath = Convert.ToString(d["config_path"]);
-                a.DetectDir = Convert.ToString(d["detect_dir"]);
+                a.ConfigPath = d.TryGetValue("config_path", out tmpVal) && tmpVal != null ? Convert.ToString(tmpVal) : "";
+                a.DetectDir = d.TryGetValue("detect_dir", out tmpVal) && tmpVal != null ? Convert.ToString(tmpVal) : "";
                 a.IsCustom = true;
                 agents.Add(a);
             }
@@ -1445,9 +1450,13 @@ namespace LoomC
             return RuleMarkerStart + "\n" + body.TrimEnd('\n') + "\n" + RuleMarkerEnd + "\n";
         }
 
+        private static readonly Regex CachedRuleBlockRegex = new Regex(
+            Regex.Escape(RuleMarkerStart) + ".*?" + Regex.Escape(RuleMarkerEnd) + @"\r?\n?",
+            RegexOptions.Singleline | RegexOptions.Compiled);
+
         private static Regex RuleBlockRegex()
         {
-            return new Regex(Regex.Escape(RuleMarkerStart) + ".*?" + Regex.Escape(RuleMarkerEnd) + @"\r?\n?", RegexOptions.Singleline | RegexOptions.Compiled);
+            return CachedRuleBlockRegex;
         }
 
         private static bool IsAgentConnectedById(string agentId, string userHome, string prefsPath)
