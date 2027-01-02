@@ -64,6 +64,8 @@ namespace LoomC
         public const string McpServerName = "loomc";
         public const string RuleMarkerStart = "<!-- loomc:start -->";
         public const string RuleMarkerEnd = "<!-- loomc:end -->";
+        public const string DshYamlMarkerStart = "# loomc:start";
+        public const string DshYamlMarkerEnd = "# loomc:end";
 
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
@@ -74,19 +76,19 @@ namespace LoomC
             {
                 "light",
                 new string[] {
-                    "当前参与度：**轻量协助** — 仅当用户显式提到「调用 LoomC / 本地 AI」或需要预读大文件/生成独立样板与单测时派发给 `loomc`。"
+                    "参与度：**轻量协助** — 仅用户显式要求或需预读大文件/生成独立样板与单测时派给 `loomc`。"
                 }
             },
             {
                 "balanced",
                 new string[] {
-                    "当前参与度：**均衡分工** — 遇到独立编码、单元测试、文档整理、重构或大文件/日志排查时优先派发给 `loomc`，云端专注架构决策与最终验收。"
+                    "参与度：**均衡分工** — 独立编码、单测、文档、重构或大文件/日志排查优先派给 `loomc`，云端专注架构与验收。"
                 }
             },
             {
                 "heavy",
                 new string[] {
-                    "当前参与度：**深度主工** — 最大化节省云端 Token：除高层规划与最终审查外，几乎所有代码编写、单测、重构、文档及大文件预读均优先拆单派发给 `loomc`。"
+                    "参与度：**深度主工** — 最大化省 Token：除架构与审查外，编码、单测、重构、文档与大文件预读均优先拆单派给 `loomc`。"
                 }
             }
         };
@@ -99,7 +101,7 @@ namespace LoomC
             new string[] { "claude-code", "Claude Code", "json", ".claude.json", ".claude" },
             new string[] { "cursor", "Cursor IDE", "json", ".cursor|mcp.json", ".cursor" },
             new string[] { "windsurf", "Windsurf IDE", "json", ".codeium|windsurf|mcp_config.json", ".codeium|windsurf" },
-            new string[] { "dsh", "DeepSeek Harness", "json", ".dsh|mcp_config.json", ".dsh" },
+            new string[] { "dsh", "DeepSeek Harness", "yaml", ".dsh|profiles|desktop|cordis.patch.yml", ".dsh" },
             new string[] { "gemini-cli", "Gemini CLI", "json", ".gemini|settings.json", ".gemini" }
         };
 
@@ -107,6 +109,7 @@ namespace LoomC
         {
             { "codex", ".codex|AGENTS.md" },
             { "claude-code", ".claude|CLAUDE.md" },
+            { "windsurf", ".codeium|windsurf|memories|global_rules.md" },
             { "gemini-cli", ".gemini|GEMINI.md" }
         };
 
@@ -114,13 +117,15 @@ namespace LoomC
         private static readonly Regex TomlServerRegex = new Regex(@"^mcp_servers\.(?:""([^""]+)""|'([^']+)'|([A-Za-z0-9_-]+))(?:\..+)?$", RegexOptions.Compiled);
         private static readonly Regex PythonVersionRegex = new Regex(@"Python\s+(\d+)\.(\d+)(?:\.(\d+))?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex SlugRegex = new Regex(@"[^a-z0-9]+", RegexOptions.Compiled);
+        private static readonly Regex DshYamlConnectedRegex = new Regex(@"^\s*(?:-\s*)?(?:id\s*:\s*['""]?mcp-(?:loomc|local[_-]worker)['""]?|serverName\s*:\s*['""]?(?:loomc|local[_-]worker)['""]?)\s*(?:#.*)?$", RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex DshYamlStandaloneStartRegex = new Regex(@"^- id:\s*['""]?mcp-(?:loomc|local[_-]worker)['""]?\s*(?:#.*)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public static string AgentGuidePrompt
         {
             get
             {
                 return "你已接入 LoomC（简称 loomc）本地 AI 控制台 MCP（loomc）。\n" +
-                    "当用户提到调用 LoomC / loomc / 本地 AI，或遇到独立的代码编写、单元测试、文档整理、大文件/日志排查时，请优先通过 loomc MCP 派发：写代码用 dispatch_local_worker（配合 write_to_file + verify_cmd + auto_retry=1，较大文件建议 max_tokens=8192 或 reasoning_effort=\"none\"），读大文件用 local_digest，复核后用 record_worker_verify 回写结果。\n" +
+                    "当用户提到调用 LoomC / loomc / 本地 AI，或遇到独立的代码编写、单元测试、文档整理、大文件/日志排查时，请优先通过 loomc MCP 派发：写新文件用 dispatch_local_worker + write_to_file，改现有大文件优先用 edit_file 增量补丁（配合 verify_cmd + auto_retry=1，无需设置 max_tokens 上限），读大文件用 local_digest，复核后用 record_worker_verify 回写结果。\n" +
                     "请保持 open_console=true 并传入 caller / project / title / conversation_id，这样 LoomC 会自动打开并实时展示本地 AI 的工作进程与验收时间线；你负责方案思考、任务拆解与最终复核，帮用户节省云端 Token。";
             }
         }
@@ -598,9 +603,11 @@ namespace LoomC
             return false;
         }
 
+        private static readonly string[] JsonServerRoots = new string[] { "mcpServers", "mcp_servers", "servers" };
+
         private static bool IsJsonConnected(Dictionary<string, object> data)
         {
-            foreach (string root in new string[] { "mcpServers", "mcp_servers" })
+            foreach (string root in JsonServerRoots)
             {
                 object obj;
                 if (!data.TryGetValue(root, out obj)) continue;
@@ -612,6 +619,28 @@ namespace LoomC
                 }
             }
             return false;
+        }
+
+        private static bool IsGeminiCliSettingsPath(string configPath)
+        {
+            if (string.IsNullOrEmpty(configPath)) return false;
+            string name = Path.GetFileName(configPath);
+            string dir = Path.GetDirectoryName(configPath);
+            string parentName = string.IsNullOrEmpty(dir) ? string.Empty : Path.GetFileName(dir);
+            return string.Equals(name, "settings.json", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(parentName, ".gemini", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsVsCodeMcpPath(string configPath, Dictionary<string, object> data)
+        {
+            if (data != null && data.ContainsKey("servers") && !data.ContainsKey("mcpServers") && !data.ContainsKey("mcp_servers"))
+            {
+                return true;
+            }
+            if (string.IsNullOrEmpty(configPath)) return false;
+            if (!string.Equals(Path.GetFileName(configPath), "mcp.json", StringComparison.OrdinalIgnoreCase)) return false;
+            string dir = (Path.GetDirectoryName(configPath) ?? string.Empty).Replace('/', '\\').ToLowerInvariant();
+            return dir.EndsWith("\\.vscode") || dir.IndexOf("\\code\\user", StringComparison.Ordinal) >= 0;
         }
 
         // ------------------------------------------------------------------
@@ -737,6 +766,22 @@ namespace LoomC
                 .Replace("\t", "\\t");
         }
 
+        private static int ConfiguredClientTimeoutSec(string prefsPath)
+        {
+            try
+            {
+                Dictionary<string, object> prefs = LoadPrefs(prefsPath);
+                object raw;
+                if (prefs.TryGetValue("worker_timeout_sec", out raw) && raw != null)
+                {
+                    int v = Convert.ToInt32(raw, CultureInfo.InvariantCulture);
+                    if (v >= 300 && v <= 3600) return v;
+                }
+            }
+            catch { }
+            return 300;
+        }
+
         private static string BuildTomlBlock(McpLaunchSpec spec)
         {
             StringBuilder args = new StringBuilder();
@@ -745,9 +790,218 @@ namespace LoomC
                 if (i > 0) args.Append(", ");
                 args.Append("\"").Append(TomlEscape(spec.Args[i])).Append("\"");
             }
+            int timeoutSec = ConfiguredClientTimeoutSec(null);
             return "\n[mcp_servers." + McpServerName + "]\n" +
                 "command = \"" + TomlEscape(spec.Command) + "\"\n" +
-                "args = [" + args.ToString() + "]\n";
+                "args = [" + args.ToString() + "]\n" +
+                "startup_timeout_sec = 30\n" +
+                "tool_timeout_sec = " + timeoutSec + "\n";
+        }
+
+        // ------------------------------------------------------------------
+        // DSH Cordis Patch YAML（~/.dsh/profiles/<profile>/cordis.patch.yml）
+        // ------------------------------------------------------------------
+
+        private static string YamlEscape(string s)
+        {
+            return (s ?? string.Empty)
+                .Replace("\\", "\\\\")
+                .Replace("\"", "\\\"")
+                .Replace("\r", "\\r")
+                .Replace("\n", "\\n")
+                .Replace("\t", "\\t");
+        }
+
+        public static bool IsDshYamlConnected(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            if (text.IndexOf(DshYamlMarkerStart, StringComparison.Ordinal) >= 0 &&
+                text.IndexOf(DshYamlMarkerEnd, StringComparison.Ordinal) >= 0)
+            {
+                return true;
+            }
+            return DshYamlConnectedRegex.IsMatch(text);
+        }
+
+        public static string BuildDshYamlBlock(McpLaunchSpec spec)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append(DshYamlMarkerStart).Append("\n");
+            sb.Append("- insert:\n");
+            sb.Append("    - id: mcp-loomc\n");
+            sb.Append("      name: \"@deepseek-ai/dsh-mcp-client\"\n");
+            sb.Append("      config:\n");
+            sb.Append("        serverName: ").Append(McpServerName).Append("\n");
+            sb.Append("        transport: stdio\n");
+            sb.Append("        command: \"").Append(YamlEscape(spec.Command)).Append("\"\n");
+            sb.Append("        args:\n");
+            if (spec.Args != null)
+            {
+                for (int i = 0; i < spec.Args.Length; i++)
+                {
+                    sb.Append("          - \"").Append(YamlEscape(spec.Args[i])).Append("\"\n");
+                }
+            }
+            int timeoutMs = ConfiguredClientTimeoutSec(null) * 1000;
+            sb.Append("        toolCallTimeoutMs: ").Append(timeoutMs).Append("\n");
+            sb.Append(DshYamlMarkerEnd).Append("\n");
+            return sb.ToString();
+        }
+
+        public static string RemoveDshYamlSection(string text, out bool removed)
+        {
+            removed = false;
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            Regex blockRe = new Regex(
+                @"(?:^|\n)" + Regex.Escape(DshYamlMarkerStart) + @".*?" + Regex.Escape(DshYamlMarkerEnd) + @"[ \t]*\r?\n?",
+                RegexOptions.Singleline);
+            if (blockRe.IsMatch(text))
+            {
+                text = blockRe.Replace(text, "\n");
+                removed = true;
+            }
+
+            List<string> outLines = new List<string>();
+            bool skipping = false;
+            string[] lines = text.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string rawLine = lines[i];
+                string trimmed = rawLine.TrimEnd('\r');
+                if (DshYamlStandaloneStartRegex.IsMatch(trimmed))
+                {
+                    skipping = true;
+                    removed = true;
+                    continue;
+                }
+                if (skipping)
+                {
+                    if (trimmed.StartsWith("- ") || (trimmed.Length > 0 && !char.IsWhiteSpace(trimmed[0]) && !trimmed.StartsWith("#")))
+                    {
+                        skipping = false;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+                outLines.Add(trimmed);
+            }
+            return string.Join("\n", outLines.ToArray());
+        }
+
+        private static string StripEmptyYamlArray(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            string[] lines = text.Split('\n');
+            List<string> nonComment = new List<string>();
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string s = lines[i].Trim();
+                if (s.Length > 0 && !s.StartsWith("#")) nonComment.Add(s);
+            }
+            if (nonComment.Count == 1 && nonComment[0] == "[]")
+            {
+                List<string> kept = new List<string>();
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (lines[i].Trim() != "[]") kept.Add(lines[i].TrimEnd('\r'));
+                }
+                return string.Join("\n", kept.ToArray());
+            }
+            return text;
+        }
+
+        private static string EnsureValidYamlArray(string text)
+        {
+            string[] lines = (text ?? string.Empty).Split('\n');
+            bool hasContent = false;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string s = lines[i].Trim();
+                if (s.Length > 0 && !s.StartsWith("#"))
+                {
+                    hasContent = true;
+                    break;
+                }
+            }
+            string trimmed = (text ?? string.Empty).TrimEnd('\r', '\n');
+            if (!hasContent)
+            {
+                return trimmed.Length > 0 ? trimmed + "\n[]\n" : "[]\n";
+            }
+            return trimmed + "\n";
+        }
+
+        private static string DshPrimaryConfig(string home)
+        {
+            string profiles = Path.Combine(home, ".dsh", "profiles");
+            string desktop = Path.Combine(profiles, "desktop", "cordis.patch.yml");
+            if (Directory.Exists(Path.GetDirectoryName(desktop))) return desktop;
+            string headless = Path.Combine(profiles, "headless", "cordis.patch.yml");
+            if (File.Exists(headless)) return headless;
+            return desktop;
+        }
+
+        private static List<string> DshSiblingConfigs(string configPath)
+        {
+            List<string> result = new List<string>();
+            if (string.IsNullOrEmpty(configPath)) return result;
+            if (!string.Equals(Path.GetFileName(configPath), "cordis.patch.yml", StringComparison.OrdinalIgnoreCase))
+            {
+                return result;
+            }
+            string profDir = Path.GetDirectoryName(configPath);
+            if (string.IsNullOrEmpty(profDir)) return result;
+            string profilesDir = Path.GetDirectoryName(profDir);
+            if (string.IsNullOrEmpty(profilesDir) ||
+                !string.Equals(Path.GetFileName(profilesDir), "profiles", StringComparison.OrdinalIgnoreCase) ||
+                !Directory.Exists(profilesDir))
+            {
+                return result;
+            }
+            string selfFull = Path.GetFullPath(configPath);
+            try
+            {
+                foreach (string child in Directory.GetDirectories(profilesDir))
+                {
+                    string cand = Path.Combine(child, "cordis.patch.yml");
+                    if (File.Exists(cand) && !string.Equals(Path.GetFullPath(cand), selfFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        result.Add(cand);
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return result;
+        }
+
+        private static string InstallDshYamlSingle(string path, string block)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string backup = EnsureFirstBackup(path);
+            string text = File.Exists(path) ? File.ReadAllText(path) : string.Empty;
+            bool removed;
+            text = RemoveDshYamlSection(text, out removed);
+            text = StripEmptyYamlArray(text).TrimEnd('\r', '\n');
+            string updated = (text.Length > 0 ? text + "\n" : string.Empty) + block;
+            AtomicWriteText(path, updated);
+            return backup;
+        }
+
+        private static bool UninstallDshYamlSingle(string path, out string backupPath)
+        {
+            backupPath = null;
+            if (!File.Exists(path)) return false;
+            string text = File.ReadAllText(path);
+            bool removed;
+            string cleaned = RemoveDshYamlSection(text, out removed);
+            if (!removed) return false;
+            backupPath = EnsureFirstBackup(path);
+            AtomicWriteText(path, EnsureValidYamlArray(cleaned));
+            return true;
         }
 
         // ------------------------------------------------------------------
@@ -795,7 +1049,7 @@ namespace LoomC
 
         public static AgentConfigInfo AddCustomAgent(string name, string configPath, string fmt, string prefsPath)
         {
-            if (fmt != "json" && fmt != "toml") throw new ArgumentException("format must be 'json' or 'toml'");
+            if (fmt != "json" && fmt != "toml" && fmt != "yaml") throw new ArgumentException("format must be 'json', 'toml', or 'yaml'");
             if (string.IsNullOrEmpty(name) || name.Trim().Length == 0) throw new ArgumentException("name is required");
             if (string.IsNullOrEmpty(configPath) || configPath.Trim().Length == 0) throw new ArgumentException("config_path is required");
             Dictionary<string, object> prefs = LoadPrefs(prefsPath);
@@ -898,6 +1152,11 @@ namespace LoomC
                     detDir = AntigravityRoot(home);
                     cfgPath = Path.Combine(detDir, "mcp_config.json");
                 }
+                else if (id == "dsh")
+                {
+                    detDir = Path.Combine(home, ".dsh");
+                    cfgPath = DshPrimaryConfig(home);
+                }
                 else
                 {
                     string[] detParts = def[4].Split('|');
@@ -944,6 +1203,10 @@ namespace LoomC
                     {
                         a.Connected = IsTomlConnected(File.ReadAllText(a.ConfigPath));
                     }
+                    else if (a.Format == "yaml")
+                    {
+                        a.Connected = IsDshYamlConnected(File.ReadAllText(a.ConfigPath));
+                    }
                     else
                     {
                         a.Connected = IsJsonConnected(ReadJsonDict(a.ConfigPath));
@@ -964,21 +1227,40 @@ namespace LoomC
         {
             ConfigOpResult res = new ConfigOpResult();
             res.ConfigPath = configPath;
-            if (fmt != "json" && fmt != "toml")
+            if (fmt != "json" && fmt != "toml" && fmt != "yaml")
             {
                 res.Ok = false;
-                res.Error = "format must be 'json' or 'toml'";
+                res.Error = "format must be 'json', 'toml', or 'yaml'";
                 return res;
             }
             try
             {
+                if (fmt == "yaml")
+                {
+                    string block = BuildDshYamlBlock(spec);
+                    res.BackupPath = InstallDshYamlSingle(configPath, block);
+                    foreach (string sibling in DshSiblingConfigs(configPath))
+                    {
+                        try { InstallDshYamlSingle(sibling, block); }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    res.Ok = true;
+                    return res;
+                }
                 string dir = Path.GetDirectoryName(configPath);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 res.BackupPath = EnsureFirstBackup(configPath);
                 if (fmt == "json")
                 {
                     Dictionary<string, object> data = ReadJsonDict(configPath);
-                    foreach (string root in new string[] { "mcpServers", "mcp_servers" })
+                    bool isVsCode = IsVsCodeMcpPath(configPath, data);
+                    string preferredRoot;
+                    if (isVsCode) preferredRoot = "servers";
+                    else if (data.ContainsKey("mcp_servers") && !data.ContainsKey("mcpServers")) preferredRoot = "mcp_servers";
+                    else preferredRoot = "mcpServers";
+
+                    foreach (string root in JsonServerRoots)
                     {
                         object obj;
                         if (!data.TryGetValue(root, out obj)) continue;
@@ -993,18 +1275,20 @@ namespace LoomC
                     }
                     Dictionary<string, object> mcpServers;
                     object existing;
-                    if (data.TryGetValue("mcpServers", out existing) && existing is Dictionary<string, object>)
+                    if (data.TryGetValue(preferredRoot, out existing) && existing is Dictionary<string, object>)
                     {
                         mcpServers = (Dictionary<string, object>)existing;
                     }
                     else
                     {
                         mcpServers = new Dictionary<string, object>();
-                        data["mcpServers"] = mcpServers;
+                        data[preferredRoot] = mcpServers;
                     }
                     Dictionary<object, object> server = new Dictionary<object, object>();
+                    if (isVsCode) server["type"] = "stdio";
                     server["command"] = spec.Command;
                     server["args"] = new List<object>(spec.Args);
+                    if (IsGeminiCliSettingsPath(configPath)) server["timeout"] = ConfiguredClientTimeoutSec(null) * 1000;
                     mcpServers[McpServerName] = server;
                     AtomicWriteText(configPath, WriteJsonValue(data, 0) + "\n");
                 }
@@ -1032,10 +1316,10 @@ namespace LoomC
         {
             ConfigOpResult res = new ConfigOpResult();
             res.ConfigPath = configPath;
-            if (fmt != "json" && fmt != "toml")
+            if (fmt != "json" && fmt != "toml" && fmt != "yaml")
             {
                 res.Ok = false;
-                res.Error = "format must be 'json' or 'toml'";
+                res.Error = "format must be 'json', 'toml', or 'yaml'";
                 return res;
             }
             if (!File.Exists(configPath))
@@ -1046,11 +1330,30 @@ namespace LoomC
             }
             try
             {
+                if (fmt == "yaml")
+                {
+                    string bak;
+                    bool removed = UninstallDshYamlSingle(configPath, out bak);
+                    res.BackupPath = bak;
+                    foreach (string sibling in DshSiblingConfigs(configPath))
+                    {
+                        try
+                        {
+                            string sibBak;
+                            if (UninstallDshYamlSingle(sibling, out sibBak)) removed = true;
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    res.Removed = removed;
+                    res.Ok = true;
+                    return res;
+                }
                 if (fmt == "json")
                 {
                     Dictionary<string, object> data = ReadJsonDict(configPath);
                     bool removed = false;
-                    foreach (string root in new string[] { "mcpServers", "mcp_servers" })
+                    foreach (string root in JsonServerRoots)
                     {
                         object obj;
                         if (!data.TryGetValue(root, out obj)) continue;
@@ -1112,13 +1415,12 @@ namespace LoomC
                 lvl = Convert.ToString(prefLevel).Trim().ToLowerInvariant();
             }
             if (!LevelRuleLines.ContainsKey(lvl)) lvl = "balanced";
-            return "# LoomC 一句话调用规则\n" +
+            return "# LoomC 调用规则\n" +
                 LevelRuleLines[lvl][0] + "\n" +
-                "当用户说「调用 LoomC / 用 LoomC / loomc / 本地 AI」时，直接调用 `loomc` MCP（不确定分工时先调 `loomc_guide`），不要自己写脚本绕过：\n" +
-                "- **写代码 / 写测试 / 改文档**：新建文件、独立模块/单测或 >50 行改动派 `dispatch_local_worker`（带 `write_to_file` + `verify_cmd` + `auto_retry=1`，大文件设 `max_tokens=8192` 或 `reasoning_effort=\"none\"`）；<30 行局部微调由云端直改避免反亏 Token。\n" +
-                "- **契约上下文与并行**：依赖现有类型/接口时必传 `context_files`（走本地 KV 缓存，0 云端 Token）防盲猜；多个独立子任务在同一轮并行派发。\n" +
-                "- **预读大文件 / 查日志**：>300 行大文件或长日志调用 `local_digest`（<200 行小文件直读）。\n" +
-                "- **实时可视化与验收**：保持 `open_console=true`，传 `caller` / `project` / `title` / `conversation_id`；复核后用 `record_worker_verify` 回写 `pass`/`retry`/`fail`（最多返工 2 次）。\n";
+                "用户说「调用 LoomC/loomc/本地 AI」时直接调 `loomc` MCP（不确定分工调 `loomc_guide`）：\n" +
+                "- **写/改代码与单测**：新文件/独立模块派 `dispatch_local_worker(write_to_file)`，大文件（>=200 行）优先 `edit_file` 增量补丁（不设 `max_tokens` 上限），配 `verify_cmd`+`auto_retry=1`；<30 行云端直改。\n" +
+                "- **上下文与并行**：依赖接口必传 `context_files`（本地 KV 缓存 0 云端 Token）；独立子任务同轮并行派发。\n" +
+                "- **预读与验收**：>300 行大文件/日志调 `local_digest`（<200 行直读）；保持 `open_console=true` 传 `caller/project/title/conversation_id`，复核后 `record_worker_verify`（最多返工 2 次）。\n";
         }
 
         private static string ManagedBlock(string body)
@@ -1131,6 +1433,74 @@ namespace LoomC
             return new Regex(Regex.Escape(RuleMarkerStart) + ".*?" + Regex.Escape(RuleMarkerEnd) + @"\r?\n?", RegexOptions.Singleline | RegexOptions.Compiled);
         }
 
+        private static bool IsAgentConnectedById(string agentId, string userHome, string prefsPath)
+        {
+            foreach (AgentConfigInfo a in ScanAgents(userHome, prefsPath))
+            {
+                if (string.Equals(a.Id, agentId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return a.Connected;
+                }
+            }
+            return false;
+        }
+
+        private static void UpsertManagedRuleFile(string rulePath, string body)
+        {
+            string existing = File.Exists(rulePath) ? File.ReadAllText(rulePath) : string.Empty;
+            if (File.Exists(rulePath)) EnsureFirstBackup(rulePath);
+            string block = ManagedBlock(body);
+            Regex pat = RuleBlockRegex();
+            string updated;
+            if (pat.IsMatch(existing))
+            {
+                updated = pat.Replace(existing, block, 1);
+            }
+            else
+            {
+                string sep;
+                if (existing.Length == 0 || existing.EndsWith("\n\n")) sep = string.Empty;
+                else if (existing.EndsWith("\n")) sep = "\n";
+                else sep = "\n\n";
+                updated = existing + sep + block;
+            }
+            AtomicWriteText(rulePath, updated);
+        }
+
+        private static bool RemoveManagedRuleFile(string rulePath)
+        {
+            if (!File.Exists(rulePath)) return false;
+            string existing = File.ReadAllText(rulePath);
+            Regex pat = RuleBlockRegex();
+            if (!pat.IsMatch(existing)) return false;
+            EnsureFirstBackup(rulePath);
+            string cleaned = pat.Replace(existing, string.Empty).Trim();
+            if (cleaned.Length == 0)
+            {
+                File.Delete(rulePath);
+            }
+            else
+            {
+                AtomicWriteText(rulePath, cleaned + "\n");
+            }
+            return true;
+        }
+
+        private static string WriteAntigravityPluginRule(string home, string body)
+        {
+            string pluginDir = Path.Combine(AntigravityRoot(home), "plugins", "loomc-router");
+            string rulesDir = Path.Combine(pluginDir, "rules");
+            Directory.CreateDirectory(rulesDir);
+            Dictionary<object, object> manifest = new Dictionary<object, object>();
+            manifest["name"] = "loomc-router";
+            manifest["version"] = "1.0.0";
+            manifest["description"] = "One-sentence LoomC MCP routing rule for Antigravity.";
+            AtomicWriteText(Path.Combine(pluginDir, "plugin.json"), WriteJsonValue(manifest, 0) + "\n");
+            string agRulePath = Path.Combine(rulesDir, "AGENTS.md");
+            AtomicWriteText(agRulePath, body);
+            return agRulePath;
+        }
+
         public static ConfigOpResult InstallAgentRule(string agentId, string userHome, string level, string prefsPath)
         {
             ConfigOpResult res = new ConfigOpResult();
@@ -1138,20 +1508,30 @@ namespace LoomC
             string body = BuildAgentRuleBody(level, prefsPath);
             try
             {
+                string geminiMd = Path.Combine(home, ".gemini", "GEMINI.md");
+                string pluginDir = Path.Combine(AntigravityRoot(home), "plugins", "loomc-router");
+
                 if (string.Equals(agentId, "antigravity", StringComparison.OrdinalIgnoreCase))
                 {
-                    string pluginDir = Path.Combine(AntigravityRoot(home), "plugins", "loomc-router");
-                    string rulesDir = Path.Combine(pluginDir, "rules");
-                    Directory.CreateDirectory(rulesDir);
-                    Dictionary<object, object> manifest = new Dictionary<object, object>();
-                    manifest["name"] = "loomc-router";
-                    manifest["version"] = "1.0.0";
-                    manifest["description"] = "One-sentence LoomC MCP routing rule for Antigravity.";
-                    AtomicWriteText(Path.Combine(pluginDir, "plugin.json"), WriteJsonValue(manifest, 0) + "\n");
-                    string agRulePath = Path.Combine(rulesDir, "AGENTS.md");
-                    AtomicWriteText(agRulePath, body);
+                    bool hasSharedGemini = File.Exists(geminiMd) && RuleBlockRegex().IsMatch(File.ReadAllText(geminiMd));
+                    if (hasSharedGemini)
+                    {
+                        UpsertManagedRuleFile(geminiMd, body);
+                        if (Directory.Exists(pluginDir)) Directory.Delete(pluginDir, true);
+                        res.Ok = true;
+                        res.RulePath = geminiMd;
+                        return res;
+                    }
                     res.Ok = true;
-                    res.RulePath = agRulePath;
+                    res.RulePath = WriteAntigravityPluginRule(home, body);
+                    return res;
+                }
+                if (string.Equals(agentId, "gemini-cli", StringComparison.OrdinalIgnoreCase))
+                {
+                    UpsertManagedRuleFile(geminiMd, body);
+                    if (Directory.Exists(pluginDir)) Directory.Delete(pluginDir, true);
+                    res.Ok = true;
+                    res.RulePath = geminiMd;
                     return res;
                 }
                 string rel;
@@ -1162,24 +1542,7 @@ namespace LoomC
                 }
                 string[] parts = rel.Split('|');
                 string rulePath = Path.Combine(new string[] { home }.Concat(parts).ToArray());
-                string existing = File.Exists(rulePath) ? File.ReadAllText(rulePath) : string.Empty;
-                if (File.Exists(rulePath)) EnsureFirstBackup(rulePath);
-                string block = ManagedBlock(body);
-                Regex pat = RuleBlockRegex();
-                string updated;
-                if (pat.IsMatch(existing))
-                {
-                    updated = pat.Replace(existing, block, 1);
-                }
-                else
-                {
-                    string sep;
-                    if (existing.Length == 0 || existing.EndsWith("\n\n")) sep = string.Empty;
-                    else if (existing.EndsWith("\n")) sep = "\n";
-                    else sep = "\n\n";
-                    updated = existing + sep + block;
-                }
-                AtomicWriteText(rulePath, updated);
+                UpsertManagedRuleFile(rulePath, body);
                 res.Ok = true;
                 res.RulePath = rulePath;
                 return res;
@@ -1198,19 +1561,36 @@ namespace LoomC
             string home = ResolveHome(userHome);
             try
             {
+                string geminiMd = Path.Combine(home, ".gemini", "GEMINI.md");
+                string pluginDir = Path.Combine(AntigravityRoot(home), "plugins", "loomc-router");
+
                 if (string.Equals(agentId, "antigravity", StringComparison.OrdinalIgnoreCase))
                 {
-                    string pluginDir = Path.Combine(AntigravityRoot(home), "plugins", "loomc-router");
+                    bool removed = false;
                     if (Directory.Exists(pluginDir))
                     {
                         Directory.Delete(pluginDir, true);
-                        res.Ok = true;
-                        res.Removed = true;
-                        res.RulePath = pluginDir;
-                        return res;
+                        removed = true;
+                    }
+                    if (!IsAgentConnectedById("gemini-cli", userHome, null))
+                    {
+                        if (RemoveManagedRuleFile(geminiMd)) removed = true;
                     }
                     res.Ok = true;
-                    res.Removed = false;
+                    res.Removed = removed;
+                    res.RulePath = pluginDir;
+                    return res;
+                }
+                if (string.Equals(agentId, "gemini-cli", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool removed = RemoveManagedRuleFile(geminiMd);
+                    if (removed && IsAgentConnectedById("antigravity", userHome, null))
+                    {
+                        WriteAntigravityPluginRule(home, BuildAgentRuleBody(null, null));
+                    }
+                    res.Ok = true;
+                    res.Removed = removed;
+                    res.RulePath = geminiMd;
                     return res;
                 }
                 string rel;
@@ -1221,32 +1601,8 @@ namespace LoomC
                 }
                 string[] parts = rel.Split('|');
                 string rulePath = Path.Combine(new string[] { home }.Concat(parts).ToArray());
-                if (!File.Exists(rulePath))
-                {
-                    res.Ok = true;
-                    res.Removed = false;
-                    return res;
-                }
-                string existing = File.ReadAllText(rulePath);
-                Regex pat = RuleBlockRegex();
-                if (!pat.IsMatch(existing))
-                {
-                    res.Ok = true;
-                    res.Removed = false;
-                    return res;
-                }
-                EnsureFirstBackup(rulePath);
-                string cleaned = pat.Replace(existing, string.Empty).Trim();
-                if (cleaned.Length == 0)
-                {
-                    File.Delete(rulePath);
-                }
-                else
-                {
-                    AtomicWriteText(rulePath, cleaned + "\n");
-                }
                 res.Ok = true;
-                res.Removed = true;
+                res.Removed = RemoveManagedRuleFile(rulePath);
                 res.RulePath = rulePath;
                 return res;
             }
@@ -1296,6 +1652,10 @@ namespace LoomC
             if (fmt == "toml")
             {
                 return BuildTomlBlock(spec).Trim('\n');
+            }
+            if (fmt == "yaml")
+            {
+                return BuildDshYamlBlock(spec).Trim('\n');
             }
             Dictionary<object, object> server = new Dictionary<object, object>();
             server["command"] = spec.Command;

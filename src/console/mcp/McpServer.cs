@@ -452,47 +452,47 @@ namespace LoomC
             if (level == "light")
             {
                 pol["label"] = "轻量协助（仅显式指令）";
-                pol["summary"] = "Only delegate to LoomC when the user explicitly mentions LoomC / local AI, or for simple boilerplate / log digestion.";
+                pol["summary"] = "Delegate only on explicit LoomC request, large-file digests, or isolated boilerplate/tests.";
                 pol["delegate"] = new List<string>(new string[]
                 {
-                    "User explicitly asks to use LoomC / local AI",
-                    "Large log or source file pre-reading via local_digest",
-                    "Isolated boilerplate, docstrings, or standalone unit tests",
+                    "Explicit user request for LoomC / local AI",
+                    "Large log/source pre-reading via local_digest",
+                    "Isolated boilerplate, docstrings, or unit tests",
                 });
                 pol["keep"] = new List<string>(new string[]
                 {
-                    "Architecture, complex debugging, multi-file refactors, and final code review",
+                    "Architecture, complex debugging, final review",
                 });
             }
             else if (level == "heavy")
             {
                 pol["label"] = "深度主工（最大化省 Token）";
-                pol["summary"] = "Maximize cloud token savings: delegate almost ALL coding, testing, refactoring, doc writing, and file/log reading to LoomC in parallel or staged work orders. The cloud agent acts strictly as architect and verifier.";
+                pol["summary"] = "Maximize cloud savings: delegate almost all coding, tests, docs, and large-file reading in parallel.";
                 pol["delegate"] = new List<string>(new string[]
                 {
-                    "ALL bounded coding, feature implementation, bug fixes, test suites, scripts, and docs via dispatch_local_worker",
-                    "ALL large-file / codebase / log reading via local_digest before opening files directly",
-                    "Iterative self-fix loops using verify_cmd + auto_retry=1 (or 2)",
+                    "All bounded coding, tests, refactors, scripts, docs via dispatch_local_worker",
+                    "All large-file/log reading via local_digest first",
+                    "Self-fix loops with verify_cmd + auto_retry=1",
                 });
                 pol["keep"] = new List<string>(new string[]
                 {
-                    "High-level planning, writing clear work orders, reviewing diffs/test outputs, and recording final pass/fail via record_worker_verify",
+                    "High-level planning, work orders, diff review, record_worker_verify",
                 });
             }
             else
             {
                 level = "balanced";
                 pol["label"] = "均衡分工（推荐）";
-                pol["summary"] = "Proactively delegate bounded implementation, unit tests, documentation, refactoring, and large-file digestion to LoomC while the cloud agent focuses on planning, architecture, and verification.";
+                pol["summary"] = "Delegate bounded coding, tests, docs, refactoring, and large-file digests; cloud handles design & review.";
                 pol["delegate"] = new List<string>(new string[]
                 {
-                    "Bounded module/function implementation and refactoring (dispatch_local_worker + write_to_file + verify_cmd + auto_retry=1)",
-                    "Unit tests, mock fixtures, CLI wrappers, and documentation updates",
-                    "Large file / log pre-reading (local_digest) before reading raw files into cloud context",
+                    "Bounded coding/refactoring (edit_file for >=200-line files or write_to_file for new files + verify_cmd + auto_retry=1)",
+                    "Unit tests, fixtures, CLI wrappers, and docs",
+                    "Large file/log pre-reading via local_digest",
                 });
                 pol["keep"] = new List<string>(new string[]
                 {
-                    "Task decomposition, architectural design, security review, and final acceptance verification (record_worker_verify)",
+                    "Planning, architecture, security review, final verify",
                 });
             }
             pol["level"] = level;
@@ -504,16 +504,14 @@ namespace LoomC
             string lvl = McpPaths.LoadParticipationLevel(null);
             Dictionary<string, object> pol = ParticipationPolicy(lvl);
             StringBuilder sb = new StringBuilder();
-            sb.Append("You have a local AI worker connected to LoomC (also called `loomc`, zero cloud token cost, live visual timeline).\n");
-            sb.Append("Current user-configured participation level: `").Append(McpJson.GetString(pol, "level", lvl))
+            sb.Append("Local AI worker via LoomC (`loomc`, 0 cloud token cost). Level: `").Append(McpJson.GetString(pol, "level", lvl))
               .Append("` (").Append(McpJson.GetString(pol, "label", "")).Append("). ")
               .Append(McpJson.GetString(pol, "summary", "")).Append("\n");
-            sb.Append("When the user says '调用 LoomC' / 'use LoomC' / 'loomc' / 'local AI', ALWAYS use these `loomc` MCP tools instead of writing custom scripts (call `loomc_guide` anytime for the full division-of-labor wizard).\n");
-            sb.Append("1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` (prefer `edit_file` for targeted search/replace edits on existing large files >=200 lines, or `write_to_file` for new files/full rewrites; pair with `verify_cmd` + `auto_retry: 1` so only a compact receipt returns).\n");
-            sb.Append("2. Contract rule: ALWAYS pass dependent project files via `context_files` (cached locally at 0 cloud tokens) or paste exact signatures — never let the local model guess project APIs.\n");
-            sb.Append("3. Anti-overhead thresholds: apply tiny edits (<30 lines) directly on cloud; use `dispatch_local_worker` for new files, standalone modules/tests, or >50-line blocks. Use `local_digest` for large files (>300 lines) or long logs; read tiny files (<200 lines) directly.\n");
-            sb.Append("4. Parallel fan-out: dispatch independent files/tests/digests in parallel in the same turn to saturate local concurrency.\n");
-            sb.Append("5. Keep `open_console: true` (default), pass `caller` / `project` / `title` / `conversation_id`, and record review via `record_worker_verify` (pass/retry/fail, max 2 retries).");
+            sb.Append("On '调用 LoomC'/'use LoomC'/'loomc'/'local AI', call `loomc` MCP directly (or `loomc_guide`):\n");
+            sb.Append("1. Code/tests/docs: `dispatch_local_worker` — `edit_file` (existing >=200-line files) or `write_to_file` (new files) + `verify_cmd` + `auto_retry:1`.\n");
+            sb.Append("2. Contract: pass dependent files via `context_files` (local KV cache, 0 cloud tokens) or exact signatures.\n");
+            sb.Append("3. Thresholds: edit <30 lines on cloud; delegate new/standalone/>50-line blocks. `local_digest` for >300-line files/logs; read <200-line files directly.\n");
+            sb.Append("4. Fan out independent tasks in parallel. Keep `open_console:true`, pass `caller`/`project`/`title`/`conversation_id`, finish with `record_worker_verify` (max 2 retries).");
             return sb.ToString();
         }
 
@@ -560,36 +558,35 @@ namespace LoomC
             Dictionary<string, object> guideProps = new Dictionary<string, object>();
             guideProps["backend"] = Prop("string", null);
             tools.Add(MakeTool("loomc_guide",
-                "Get LoomC (loomc) live collaboration wizard: user's current participation level (light/balanced/heavy), exact division-of-labor rules, recommended tool call recipes, and local backend status. Call this first whenever unsure how to split work with LoomC.",
+                "Get LoomC participation level, division rules, recipes, and backend status.",
                 guideProps, new string[0]));
 
             // dispatch_local_worker
             Dictionary<string, object> dispProps = new Dictionary<string, object>();
-            dispProps["task"] = Prop("string", "Bounded work order (goal, constraints, acceptance criteria)");
+            dispProps["task"] = Prop("string", "Bounded work order (goal, constraints, acceptance)");
             dispProps["caller"] = PropWith("string", null, "mcp", null);
             dispProps["project"] = PropWith("string", null, "", null);
             dispProps["conversation_id"] = PropWith("string", null, "", null);
             dispProps["conversation_title"] = PropWith("string", null, "", null);
             dispProps["title"] = PropWith("string", null, "", null);
             dispProps["context_files"] = StringArrayProp();
-            dispProps["out_file"] = Prop("string", null);
             dispProps["session_id"] = Prop("string", null);
             dispProps["reasoning_effort"] = PropWith("string", null, "low", ReasoningEfforts);
             dispProps["temperature"] = PropWith("number", null, 0.3, null);
-            dispProps["max_tokens"] = Prop("integer", "Optional explicit cap; omitted/0 means no artificial output cap (bounded by timeout_sec and model context)");
-            dispProps["timeout_sec"] = Prop("integer", "Optional; defaults to user's LoomC per-job timeout setting (default 300s)");
+            dispProps["max_tokens"] = Prop("integer", "Optional cap; 0/omitted=unlimited");
+            dispProps["timeout_sec"] = Prop("integer", "Optional timeout (default 300s)");
             dispProps["stage"] = PropWith("string", null, "execute", new string[] { "execute", "plan" });
             dispProps["backend"] = Prop("string", null);
             dispProps["auto_start"] = PropWith("boolean", null, true, null);
             dispProps["open_console"] = PropWith("boolean", null, true, null);
-            dispProps["write_to_file"] = Prop("string", "Target path for full-file write (new file or full rewrite; mutually exclusive with edit_file)");
-            dispProps["edit_file"] = Prop("string", "Target existing file path for incremental SEARCH/REPLACE patch mode (preferred for large files >=200 lines; mutually exclusive with write_to_file)");
+            dispProps["write_to_file"] = Prop("string", "Full-file write path (excl. edit_file)");
+            dispProps["edit_file"] = Prop("string", "Incremental SEARCH/REPLACE path (excl. write_to_file)");
             dispProps["verify_cmd"] = Prop("string", null);
             dispProps["verify_cwd"] = Prop("string", null);
             dispProps["auto_retry"] = PropWith("integer", null, 0, null);
             dispProps["return_content"] = Prop("boolean", null);
             tools.Add(MakeTool("dispatch_local_worker",
-                "Dispatch bounded code/test/doc work to LoomC (loomc) local AI (saves cloud output tokens) and automatically open the live LoomC console timeline. Prefer edit_file for targeted patches on existing large files or write_to_file for new files, paired with verify_cmd+auto_retry:1 to return only a compact receipt.",
+                "Delegate bounded code/test/doc work to LoomC local AI (saves cloud output tokens). Prefer edit_file (>=200-line files) or write_to_file (new files) + verify_cmd + auto_retry:1.",
                 dispProps, new string[] { "task" }));
 
             // local_digest
@@ -601,13 +598,13 @@ namespace LoomC
             digProps["conversation_id"] = PropWith("string", null, "", null);
             digProps["conversation_title"] = PropWith("string", null, "", null);
             digProps["title"] = PropWith("string", null, "", null);
-            digProps["max_tokens"] = PropWith("integer", null, 1024, null);
+            digProps["max_tokens"] = PropWith("integer", "Default 2048; 0=unlimited", 2048, null);
             digProps["reasoning_effort"] = PropWith("string", null, "none", ReasoningEfforts);
             digProps["auto_start"] = PropWith("boolean", null, true, null);
             digProps["open_console"] = PropWith("boolean", null, true, null);
             digProps["backend"] = Prop("string", null);
             tools.Add(MakeTool("local_digest",
-                "Use LoomC (loomc) local AI to pre-read large files/logs and return a compact summary with line numbers (saves cloud input tokens) while showing progress in the LoomC console.",
+                "Use LoomC local AI to pre-read large files/logs and return dense summary with line numbers (saves cloud input tokens).",
                 digProps, new string[] { "files", "question" }));
 
             // record_worker_verify
@@ -617,16 +614,16 @@ namespace LoomC
             verProps["note"] = PropWith("string", null, "", null);
             verProps["backend"] = Prop("string", null);
             tools.Add(MakeTool("record_worker_verify",
-                "Record pass/retry/fail verification onto the live LoomC (loomc) console job timeline (max 2 retries).",
+                "Record pass/retry/fail review on LoomC job timeline (max 2 retries).",
                 verProps, new string[] { "job_id", "result" }));
 
             // local_worker_status
             Dictionary<string, object> stProps = new Dictionary<string, object>();
-            stProps["limit"] = PropWith("integer", null, 10, null);
+            stProps["limit"] = PropWith("integer", null, 5, null);
             stProps["scan_backends"] = PropWith("boolean", null, false, null);
             stProps["backend"] = Prop("string", null);
             tools.Add(MakeTool("local_worker_status",
-                "Check LoomC (loomc) local AI backend health, available models, recent jobs, and cumulative token savings.",
+                "Check LoomC local AI backend health, recent jobs, and token savings.",
                 stProps, new string[0]));
 
             // manage_worktree
@@ -640,7 +637,7 @@ namespace LoomC
             wtProps["force"] = PropWith("boolean", null, false, null);
             wtProps["delete_branch"] = PropWith("boolean", null, false, null);
             tools.Add(MakeTool("manage_worktree",
-                "Isolate parallel agent edits in Git worktrees for LoomC (loomc) workflows (create/list/diff/remove; only deletes agent/* branches).",
+                "Manage Git worktrees for LoomC workflows (create/list/diff/remove; only deletes agent/* branches).",
                 wtProps, new string[] { "action" }));
 
             return tools;
@@ -699,7 +696,7 @@ namespace LoomC
                 text.Append("- 目标：").Append(goal).Append("\n");
                 text.Append("- 输出文件：").Append(target.Length > 0 ? target : "直接返回").Append("\n");
                 text.Append("- 自检命令：").Append(verify.Length > 0 ? verify : "按验收标准自检").Append("\n");
-                text.Append("- 要求：传 caller/project/title，优先 write_to_file + verify_cmd + auto_retry=1，完成后用 record_worker_verify 登记结果。");
+                text.Append("- 要求：传 caller/project/title，新建文件用 write_to_file、修改大文件优先用 edit_file，配合 verify_cmd + auto_retry=1，完成后用 record_worker_verify 登记结果。");
                 return MakePromptMessage("派发本地 AI 工单", text.ToString());
             }
             if (name == "digest_large_files")
@@ -832,19 +829,19 @@ namespace LoomC
 
             Dictionary<string, object> workerLimits = new Dictionary<string, object>();
             workerLimits["timeout_sec"] = McpPaths.LoadWorkerTimeoutSec(null);
-            workerLimits["max_tokens"] = "unlimited (context-bounded)";
+            workerLimits["max_tokens"] = "unlimited";
             workerLimits["default_reasoning_effort"] = McpPaths.LoadWorkerReasoningEffort(null);
 
             Dictionary<string, object> thresholds = new Dictionary<string, object>();
-            thresholds["direct_cloud_edit"] = "< 30 lines localized edit (avoid rewriting whole file via worker)";
-            thresholds["dispatch_worker_min"] = "New file, standalone module/test, or > 50 lines block";
-            thresholds["local_digest_min"] = "Files > 300 lines (> 12 KB) or long logs (read tiny files < 200 lines directly)";
+            thresholds["direct_cloud_edit"] = "<30 lines";
+            thresholds["dispatch_worker_min"] = "new/standalone/>50 lines";
+            thresholds["local_digest_min"] = ">300 lines/logs (<200 direct)";
 
             Dictionary<string, object> recipes = new Dictionary<string, object>();
-            recipes["write_code_or_tests"] = "dispatch_local_worker(task=..., write_to_file=..., verify_cmd=..., auto_retry=1, open_console=True, caller=..., project=..., title=...)";
-            recipes["patch_large_file"] = "dispatch_local_worker(task=..., edit_file=..., verify_cmd=..., auto_retry=1, open_console=True, caller=..., project=..., title=...)";
-            recipes["digest_large_file"] = "local_digest(files=[...], question=..., open_console=True, caller=..., project=..., title=...)";
-            recipes["record_review"] = "record_worker_verify(job_id=..., result='pass'|'retry'|'fail', note=...)";
+            recipes["write_code_or_tests"] = "dispatch_local_worker(task,write_to_file,verify_cmd,auto_retry=1,caller,project,title)";
+            recipes["patch_large_file"] = "dispatch_local_worker(task,edit_file,verify_cmd,auto_retry=1,caller,project,title)";
+            recipes["digest_large_file"] = "local_digest(files,question,caller,project,title)";
+            recipes["record_review"] = "record_worker_verify(job_id,result='pass'|'retry'|'fail',note)";
 
             Dictionary<string, object> backend = new Dictionary<string, object>();
             backend["id"] = cfg.Id;
@@ -862,9 +859,9 @@ namespace LoomC
             outDict["anti_overhead_thresholds"] = thresholds;
             outDict["best_practices"] = new List<string>(new string[]
             {
-                "ALWAYS pass dependent project files via context_files (local KV cached, 0 cloud tokens) or exact API signatures to prevent hallucinated symbols.",
-                "Fan out independent files, tests, or file digests in parallel in the same turn.",
-                "Pair edit_file (for large existing files) or write_to_file (for new files) + verify_cmd + auto_retry=1 for zero-roundtrip self-fixing.",
+                "Pass dependent files via context_files (local KV cache, 0 cloud tok).",
+                "Fan out independent tasks/digests in parallel.",
+                "Pair edit_file (>=200 lines) or write_to_file (new) + verify_cmd + auto_retry=1.",
             });
             outDict["quick_recipes"] = recipes;
             outDict["backend"] = backend;
@@ -879,21 +876,6 @@ namespace LoomC
             if (task.Length == 0)
             {
                 throw new ArgumentException("task is required");
-            }
-
-            McpBackendConfig cfg = McpBackendClient.LoadBackendConfig(null, McpJson.GetString(args, "backend", ""));
-            string liveDir = cfg.LiveJobsDir;
-
-            if (McpJson.GetBool(args, "auto_start", true))
-            {
-                string reason;
-                if (!McpBackendClient.EnsureBackendReady(cfg, 45, out reason))
-                {
-                    Dictionary<string, object> err = new Dictionary<string, object>();
-                    err["ok"] = false;
-                    err["error"] = "backend not ready: " + reason;
-                    return McpJson.Serialize(err);
-                }
             }
 
             string writeToFile = McpJson.GetString(args, "write_to_file", "").Trim();
@@ -913,9 +895,10 @@ namespace LoomC
             string permMode, cfgWs;
             bool strictNoShell;
             LoadWorkspaceSecurityPrefs(out permMode, out cfgWs, out strictNoShell);
-            string enforcedRoot = (permMode != "full" && cfgWs.Length > 0 && Directory.Exists(cfgWs)) ? cfgWs : null;
+            // MCP 工单按单次工单自身的 verify_cwd / 目标文件自动锁定工作区，不受桌面端单目录 workspace_root 跨盘误伤
+            string enforcedRoot = null;
 
-            // Fail-fast 安全边界预检
+            // Fail-fast 安全边界预检（在冷启动后端之前执行，避免非法请求空等 45s）
             if (targetFileArg.Length > 0)
             {
                 string preWs;
@@ -970,12 +953,34 @@ namespace LoomC
                     contextFiles.Insert(0, editFile);
                 }
             }
-            if (enforcedRoot != null)
+            for (int ci = 0; ci < contextFiles.Count; ci++)
             {
-                for (int ci = 0; ci < contextFiles.Count; ci++)
+                string cp = (contextFiles[ci] ?? "").Trim();
+                if (cp.Length == 0) { continue; }
+                string slashNorm = cp.Replace('/', '\\');
+                if (cp.IndexOf('\0') >= 0 || slashNorm.StartsWith(@"\\?\") || slashNorm.StartsWith(@"\\.\") || slashNorm.StartsWith(@"\\"))
                 {
-                    PathGuardResult cCheck = WorkspacePathGuard.ValidatePath(enforcedRoot, contextFiles[ci], false);
+                    return PathGuardResult.Deny("forbidden UNC/device/NUL path in context_files").ToAccessDeniedJson();
+                }
+                if (enforcedRoot != null)
+                {
+                    PathGuardResult cCheck = WorkspacePathGuard.ValidatePath(enforcedRoot, cp, false);
                     if (!cCheck.Allowed) { return cCheck.ToAccessDeniedJson(); }
+                }
+            }
+
+            McpBackendConfig cfg = McpBackendClient.LoadBackendConfig(null, McpJson.GetString(args, "backend", ""));
+            string liveDir = cfg.LiveJobsDir;
+
+            if (McpJson.GetBool(args, "auto_start", true))
+            {
+                string reason;
+                if (!McpBackendClient.EnsureBackendReady(cfg, 45, out reason))
+                {
+                    Dictionary<string, object> err = new Dictionary<string, object>();
+                    err["ok"] = false;
+                    err["error"] = "backend not ready: " + reason;
+                    return McpJson.Serialize(err);
                 }
             }
             int autoRetry = McpJson.GetInt(args, "auto_retry", 0);
@@ -1286,7 +1291,10 @@ namespace LoomC
                     {
                         retriesUsed++;
                         RecordVerifySafe(liveDir, jobId, "retry", "auto_retry " + retriesUsed);
-                        currentTask = baseTask + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verifyTail;
+                        string patchNote = isPatchMode
+                            ? "\nNote: the target file on disk already reflects your previous patch; emit SEARCH/REPLACE hunks against the CURRENT file in REFERENCE CONTEXT."
+                            : "";
+                        currentTask = baseTask + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verifyTail + patchNote;
                         continue;
                     }
                     break;
@@ -1299,10 +1307,10 @@ namespace LoomC
                 RecordVerifySafe(liveDir, jobId, passed == true ? "pass" : "fail", Tail(verifyTail, 200));
             }
 
-            long savedOut = 0;
+            long localComp = 0;
             if (wr != null && wr.Metrics != null)
             {
-                savedOut = McpJson.GetInt(wr.Metrics, "completion_tokens", 0);
+                localComp = McpJson.GetInt(wr.Metrics, "completion_tokens", 0);
             }
             string curLevel = McpPaths.LoadParticipationLevel(null);
             string receiptSummary = "";
@@ -1314,8 +1322,16 @@ namespace LoomC
             bool okFlag = wr != null && wr.ReturnCode == 0 &&
                 (targetFileArg.Length == 0 || (writtenFile.Length > 0 && writeError.Length == 0)) &&
                 !(passed == false);
+            long savedOut = okFlag ? localComp : 0;
             string statusBadge = wr != null && !string.IsNullOrEmpty(wr.Status) ? wr.Status : (wr != null && wr.ReturnCode == 0 ? "DONE" : "ERROR");
             string editModeName = isPatchMode ? "patch" : (writeToFile.Length > 0 ? "write" : "none");
+            string compactVerifyTail = (writeError.Length > 0 && verifyTail == writeError) ? "" : verifyTail;
+            if (compactVerifyTail.Length > 0)
+            {
+                compactVerifyTail = Tail(Regex.Replace(compactVerifyTail.Replace("\r\n", "\n"), @"\n{3,}", "\n\n"), 900);
+            }
+            string shortSummary = receiptSummary.Length > 0 ? receiptSummary : Tail(content, 180);
+            if (shortSummary.Length > 180) { shortSummary = shortSummary.Substring(0, 180); }
 
             Dictionary<string, object> outDict = new Dictionary<string, object>();
             outDict["ok"] = okFlag;
@@ -1333,17 +1349,18 @@ namespace LoomC
                     outDict["lines_removed"] = linesRemoved;
                     if (checkpointId.Length > 0) { outDict["checkpoint_id"] = checkpointId; }
                 }
-                outDict["verify_passed"] = passed;
-                outDict["verify_tail"] = verifyTail;
+                if (passed.HasValue) { outDict["verify_passed"] = passed.Value; }
+                if (compactVerifyTail.Length > 0) { outDict["verify_tail"] = compactVerifyTail; }
                 string finalError = writeError;
                 if (finalError.Length == 0 && passed == false)
                 {
-                    finalError = verifyTail;
+                    finalError = "verify_cmd failed";
                 }
-                outDict["error"] = finalError;
-                outDict["retries_used"] = retriesUsed;
-                outDict["summary"] = receiptSummary.Length > 0 ? receiptSummary : Tail(content, 300);
+                if (finalError.Length > 0) { outDict["error"] = finalError; }
+                if (retriesUsed > 0) { outDict["retries_used"] = retriesUsed; }
+                outDict["summary"] = shortSummary;
                 outDict["saved_output_tokens"] = savedOut;
+                if (!okFlag && localComp > 0) { outDict["local_completion_tokens"] = localComp; }
                 outDict["participation_level"] = curLevel;
                 outDict["effective_timeout_sec"] = effTimeout;
             }
@@ -1367,6 +1384,7 @@ namespace LoomC
                 }
                 outDict["error"] = finalError;
                 outDict["saved_output_tokens"] = savedOut;
+                outDict["local_completion_tokens"] = localComp;
                 outDict["participation_level"] = curLevel;
                 outDict["effective_timeout_sec"] = effTimeout;
             }
@@ -1388,15 +1406,15 @@ namespace LoomC
                 throw new ArgumentException("question is required");
             }
 
-            string permMode, cfgWs;
-            bool strictNoShell;
-            LoadWorkspaceSecurityPrefs(out permMode, out cfgWs, out strictNoShell);
-            if (permMode != "full" && cfgWs.Length > 0 && Directory.Exists(cfgWs))
+            // MCP local_digest 支持跨盘多项目只读预读，不受桌面端单目录 workspace_root 限制，仍拦截 NUL / UNC / 设备路径
+            for (int fi = 0; fi < files.Count; fi++)
             {
-                for (int fi = 0; fi < files.Count; fi++)
+                string fp = (files[fi] ?? "").Trim();
+                if (fp.Length == 0) { continue; }
+                string slashNorm = fp.Replace('/', '\\');
+                if (fp.IndexOf('\0') >= 0 || slashNorm.StartsWith(@"\\?\") || slashNorm.StartsWith(@"\\.\") || slashNorm.StartsWith(@"\\"))
                 {
-                    PathGuardResult check = WorkspacePathGuard.ValidatePath(cfgWs, files[fi], false);
-                    if (!check.Allowed) { return check.ToAccessDeniedJson(); }
+                    return PathGuardResult.Deny("forbidden UNC/device/NUL path in files").ToAccessDeniedJson();
                 }
             }
 
@@ -1420,7 +1438,7 @@ namespace LoomC
             string title = McpJson.GetString(args, "title", "");
             string convId = McpJson.GetString(args, "conversation_id", "").Trim();
             string convTitle = McpJson.GetString(args, "conversation_title", "").Trim();
-            int maxTokens = McpJson.GetInt(args, "max_tokens", 1024);
+            int maxTokens = McpJson.GetInt(args, "max_tokens", 2048);
             string reasoning = McpJson.GetString(args, "reasoning_effort", "none");
             bool openConsole = McpJson.GetBool(args, "open_console", true);
 
@@ -1429,8 +1447,11 @@ namespace LoomC
                 project = McpPaths.InferProjectName("", files);
             }
 
+            string digestPrompt =
+                "[DIGEST MODE: Answer concisely with exact file paths, symbol names, and 1-based line ranges; " +
+                "omit filler and do not paste long raw code blocks unless required.]\n" + question;
             Stopwatch sw = Stopwatch.StartNew();
-            McpWorkerResult wr = McpBackendClient.RunCompletion(cfg, question, files, caller, project, title,
+            McpWorkerResult wr = McpBackendClient.RunCompletion(cfg, digestPrompt, files, caller, project, title,
                 convId, convTitle, "execute", reasoning, 0.1, maxTokens,
                 McpPaths.LoadWorkerTimeoutSec(null), openConsole, liveDir);
             double elapsed = Math.Round(sw.Elapsed.TotalSeconds, 2);
@@ -1448,14 +1469,21 @@ namespace LoomC
             }
 
             long savedIn = 0;
+            bool truncatedDigest = false;
             if (wr.Metrics != null)
             {
                 savedIn = McpJson.GetInt(wr.Metrics, "prompt_tokens", 0);
+                string fr = McpJson.GetString(wr.Metrics, "finish_reason", "");
+                if (string.Equals(fr, "length", StringComparison.OrdinalIgnoreCase))
+                {
+                    truncatedDigest = true;
+                }
             }
             outDict["ok"] = true;
             outDict["job_id"] = wr.JobId ?? "";
             outDict["digest"] = wr.Content ?? "";
             outDict["saved_input_tokens"] = savedIn;
+            if (truncatedDigest) { outDict["truncated"] = true; }
             outDict["elapsed_sec"] = elapsed;
             outDict["participation_level"] = McpPaths.LoadParticipationLevel(null);
             return McpJson.Serialize(outDict);
@@ -1490,12 +1518,12 @@ namespace LoomC
         {
             McpBackendConfig cfg = McpBackendClient.LoadBackendConfig(null, McpJson.GetString(args, "backend", ""));
             string liveDir = cfg.LiveJobsDir;
-            int limit = McpJson.GetInt(args, "limit", 10);
+            int limit = McpJson.GetInt(args, "limit", 5);
 
             Dictionary<string, object> health = McpBackendClient.ProbeHealth(cfg, 1500);
             bool healthy = McpJson.GetBool(health, "reachable", false);
 
-            string[] summaryKeys = new string[] { "job_id", "caller", "project", "title", "state", "status_badge", "verify", "updated_at" };
+            string[] summaryKeys = new string[] { "job_id", "caller", "project", "title", "state", "status_badge", "updated_at" };
             List<Dictionary<string, object>> jobs = McpBackendClient.ListJobs(liveDir, limit);
             List<Dictionary<string, object>> recent = new List<Dictionary<string, object>>();
             foreach (Dictionary<string, object> job in jobs)
@@ -1503,7 +1531,17 @@ namespace LoomC
                 Dictionary<string, object> row = new Dictionary<string, object>();
                 foreach (string key in summaryKeys)
                 {
-                    row[key] = GetVal(job, key);
+                    object val = GetVal(job, key);
+                    if (val != null && !(val is string && ((string)val).Length == 0))
+                    {
+                        row[key] = val;
+                    }
+                }
+                Dictionary<string, object> ver = GetVal(job, "verify") as Dictionary<string, object>;
+                if (ver != null)
+                {
+                    string vr = McpJson.GetString(ver, "result", "");
+                    if (vr.Length > 0) { row["verify"] = vr; }
                 }
                 recent.Add(row);
             }
@@ -1522,6 +1560,10 @@ namespace LoomC
             outDict["recent_jobs"] = recent;
             outDict["savings"] = McpBackendClient.SummarizeTokenSavings(liveDir);
             outDict["participation_level"] = McpPaths.LoadParticipationLevel(null);
+            if (McpJson.GetBool(args, "scan_backends", false))
+            {
+                outDict["discovered_backends"] = McpBackendClient.DiscoverLocalBackends(700);
+            }
             return McpJson.Serialize(outDict);
         }
 

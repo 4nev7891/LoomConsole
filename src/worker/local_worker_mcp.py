@@ -49,39 +49,33 @@ DEFAULT_WORKER_TIMEOUT_SEC = 300
 PARTICIPATION_POLICIES: Dict[str, Dict[str, Any]] = {
     "light": {
         "label": "轻量协助（仅显式指令）",
-        "summary": "Only delegate to LoomC when the user explicitly mentions LoomC / local AI, or for simple boilerplate / log digestion.",
+        "summary": "Delegate only on explicit LoomC request, large-file digests, or isolated boilerplate/tests.",
         "delegate_to_loomc": [
-            "User explicitly asks to use LoomC / local AI",
-            "Large log or source file pre-reading via local_digest",
-            "Isolated boilerplate, docstrings, or standalone unit tests",
+            "Explicit user request for LoomC / local AI",
+            "Large log/source pre-reading via local_digest",
+            "Isolated boilerplate, docstrings, or unit tests",
         ],
-        "keep_on_cloud": [
-            "Architecture, complex debugging, multi-file refactors, and final code review",
-        ],
+        "keep_on_cloud": ["Architecture, complex debugging, final review"],
     },
     "balanced": {
         "label": "均衡分工（推荐）",
-        "summary": "Proactively delegate bounded implementation, unit tests, documentation, refactoring, and large-file digestion to LoomC while the cloud agent focuses on planning, architecture, and verification.",
+        "summary": "Delegate bounded coding, tests, docs, refactoring, and large-file digests; cloud handles design & review.",
         "delegate_to_loomc": [
-            "Bounded module/function implementation and refactoring (dispatch_local_worker + write_to_file + verify_cmd + auto_retry=1)",
-            "Unit tests, mock fixtures, CLI wrappers, and documentation updates",
-            "Large file / log pre-reading (local_digest) before reading raw files into cloud context",
+            "Bounded coding/refactoring (edit_file for >=200-line files or write_to_file for new files + verify_cmd + auto_retry=1)",
+            "Unit tests, fixtures, CLI wrappers, and docs",
+            "Large file/log pre-reading via local_digest",
         ],
-        "keep_on_cloud": [
-            "Task decomposition, architectural design, security review, and final acceptance verification (record_worker_verify)",
-        ],
+        "keep_on_cloud": ["Planning, architecture, security review, final verify"],
     },
     "heavy": {
         "label": "深度主工（最大化省 Token）",
-        "summary": "Maximize cloud token savings: delegate almost ALL coding, testing, refactoring, doc writing, and file/log reading to LoomC in parallel or staged work orders. The cloud agent acts strictly as architect and verifier.",
+        "summary": "Maximize cloud savings: delegate almost all coding, tests, docs, and large-file reading in parallel.",
         "delegate_to_loomc": [
-            "ALL bounded coding, feature implementation, bug fixes, test suites, scripts, and docs via dispatch_local_worker",
-            "ALL large-file / codebase / log reading via local_digest before opening files directly",
-            "Iterative self-fix loops using verify_cmd + auto_retry=1 (or 2)",
+            "All bounded coding, tests, refactors, scripts, docs via dispatch_local_worker",
+            "All large-file/log reading via local_digest first",
+            "Self-fix loops with verify_cmd + auto_retry=1",
         ],
-        "keep_on_cloud": [
-            "High-level planning, writing clear work orders, reviewing diffs/test outputs, and recording final pass/fail via record_worker_verify",
-        ],
+        "keep_on_cloud": ["High-level planning, work orders, diff review, record_worker_verify"],
     },
 }
 
@@ -140,15 +134,12 @@ def build_mcp_instructions(level: Optional[str] = None) -> str:
     lvl = level if level in PARTICIPATION_POLICIES else load_participation_level()
     pol = PARTICIPATION_POLICIES[lvl]
     return (
-        f"You have a local AI worker connected to LoomC (also called `loomc`, zero cloud token cost, live visual timeline).\n"
-        f"Current user-configured participation level: `{lvl}` ({pol['label']}). {pol['summary']}\n"
-        "When the user says '调用 LoomC' / 'use LoomC' / 'loomc' / 'local AI', ALWAYS use these `loomc` MCP tools instead of writing custom scripts (call `loomc_guide` anytime for the full division-of-labor wizard).\n"
-        "1. Delegate bounded coding, unit tests, refactoring, and docs via `dispatch_local_worker` "
-        "(prefer `edit_file` for targeted search/replace edits on existing large files >=200 lines, or `write_to_file` for new files/full rewrites; pair with `verify_cmd` + `auto_retry: 1` so only a compact receipt returns).\n"
-        "2. Contract rule: ALWAYS pass dependent project files via `context_files` (cached locally at 0 cloud tokens) or paste exact signatures — never let the local model guess project APIs.\n"
-        "3. Anti-overhead thresholds: apply tiny edits (<30 lines) directly on cloud; use `dispatch_local_worker` for new files, standalone modules/tests, or >50-line blocks. Use `local_digest` for large files (>300 lines) or long logs; read tiny files (<200 lines) directly.\n"
-        "4. Parallel fan-out: dispatch independent files/tests/digests in parallel in the same turn to saturate local concurrency.\n"
-        "5. Keep `open_console: true` (default), pass `caller` / `project` / `title` / `conversation_id`, and record review via `record_worker_verify` (pass/retry/fail, max 2 retries)."
+        f"Local AI worker via LoomC (`loomc`, 0 cloud token cost). Level: `{lvl}` ({pol['label']}). {pol['summary']}\n"
+        "On '调用 LoomC'/'use LoomC'/'loomc'/'local AI', call `loomc` MCP directly (or `loomc_guide`):\n"
+        "1. Code/tests/docs: `dispatch_local_worker` — `edit_file` (existing >=200-line files) or `write_to_file` (new files) + `verify_cmd` + `auto_retry:1`.\n"
+        "2. Contract: pass dependent files via `context_files` (local KV cache, 0 cloud tokens) or exact signatures.\n"
+        "3. Thresholds: edit <30 lines on cloud; delegate new/standalone/>50-line blocks. `local_digest` for >300-line files/logs; read <200-line files directly.\n"
+        "4. Fan out independent tasks in parallel. Keep `open_console:true`, pass `caller`/`project`/`title`/`conversation_id`, finish with `record_worker_verify` (max 2 retries)."
     )
 
 
@@ -355,6 +346,11 @@ def summarize_token_savings(live_dir: str) -> dict:
         jid = str(job.get("job_id") or "")
         if jid and jid in recorded_ids:
             continue
+        state = str(job.get("state") or "").strip().lower()
+        ver = job.get("verify") if isinstance(job.get("verify"), dict) else {}
+        ver_res = str(ver.get("result") or "").strip().lower()
+        if state in ("failed", "cancelled", "error") or ver_res == "fail":
+            continue
         total_jobs += 1
         started = str(job.get("started_at") or "")
         if started[:10] == today_str:
@@ -378,10 +374,14 @@ def summarize_token_savings(live_dir: str) -> dict:
     }
 
 
+def _compact_json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
 TOOLS: List[Dict[str, Any]] = [
     {
         "name": "loomc_guide",
-        "description": "Get LoomC (loomc) live collaboration wizard: user's current participation level (light/balanced/heavy), exact division-of-labor rules, recommended tool call recipes, and local backend status. Call this first whenever unsure how to split work with LoomC.",
+        "description": "Get LoomC participation level, division rules, recipes, and backend status.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -391,11 +391,11 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "dispatch_local_worker",
-        "description": "Dispatch bounded code/test/doc work to LoomC (loomc) local AI (saves cloud output tokens) and automatically open the live LoomC console timeline. Prefer edit_file for targeted patches on existing large files or write_to_file for new files, paired with verify_cmd+auto_retry:1 to return only a compact receipt.",
+        "description": "Delegate bounded code/test/doc work to LoomC local AI (saves cloud output tokens). Prefer edit_file (>=200-line files) or write_to_file (new files) + verify_cmd + auto_retry:1.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task": {"type": "string", "description": "Bounded work order (goal, constraints, acceptance criteria)"},
+                "task": {"type": "string", "description": "Bounded work order (goal, constraints, acceptance)"},
                 "caller": {"type": "string", "default": "mcp"},
                 "project": {"type": "string", "default": ""},
                 "conversation_id": {"type": "string", "default": ""},
@@ -405,14 +405,14 @@ TOOLS: List[Dict[str, Any]] = [
                 "session_id": {"type": "string"},
                 "reasoning_effort": {"type": "string", "enum": _REASONING_EFFORT, "default": "low"},
                 "temperature": {"type": "number", "default": 0.3},
-                "max_tokens": {"type": "integer", "description": "Optional explicit cap; omitted/0 means no artificial output cap (bounded by timeout_sec and model context)"},
-                "timeout_sec": {"type": "integer", "description": "Optional; defaults to user's LoomC per-job timeout setting (default 300s)"},
+                "max_tokens": {"type": "integer", "description": "Optional cap; 0/omitted=unlimited"},
+                "timeout_sec": {"type": "integer", "description": "Optional timeout (default 300s)"},
                 "stage": {"type": "string", "enum": ["execute", "plan"], "default": "execute"},
                 "backend": {"type": "string"},
                 "auto_start": {"type": "boolean", "default": True},
                 "open_console": {"type": "boolean", "default": True},
-                "write_to_file": {"type": "string", "description": "Target path for full-file write (new file or full rewrite; mutually exclusive with edit_file)"},
-                "edit_file": {"type": "string", "description": "Target existing file path for incremental SEARCH/REPLACE patch mode (preferred for large files >=200 lines; mutually exclusive with write_to_file)"},
+                "write_to_file": {"type": "string", "description": "Full-file write path (excl. edit_file)"},
+                "edit_file": {"type": "string", "description": "Incremental SEARCH/REPLACE path (excl. write_to_file)"},
                 "verify_cmd": {"type": "string"},
                 "verify_cwd": {"type": "string"},
                 "auto_retry": {"type": "integer", "default": 0},
@@ -423,7 +423,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "local_digest",
-        "description": "Use LoomC (loomc) local AI to pre-read large files/logs and return a compact summary with line numbers (saves cloud input tokens) while showing progress in the LoomC console.",
+        "description": "Use LoomC local AI to pre-read large files/logs and return dense summary with line numbers (saves cloud input tokens).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -434,7 +434,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "conversation_id": {"type": "string", "default": ""},
                 "conversation_title": {"type": "string", "default": ""},
                 "title": {"type": "string", "default": ""},
-                "max_tokens": {"type": "integer", "default": 1024},
+                "max_tokens": {"type": "integer", "default": 2048, "description": "Default 2048; 0=unlimited"},
                 "reasoning_effort": {"type": "string", "enum": _REASONING_EFFORT, "default": "none"},
                 "auto_start": {"type": "boolean", "default": True},
                 "open_console": {"type": "boolean", "default": True},
@@ -445,7 +445,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "record_worker_verify",
-        "description": "Record pass/retry/fail verification onto the live LoomC (loomc) console job timeline (max 2 retries).",
+        "description": "Record pass/retry/fail review on LoomC job timeline (max 2 retries).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -459,11 +459,11 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "local_worker_status",
-        "description": "Check LoomC (loomc) local AI backend health, available models, recent jobs, and cumulative token savings.",
+        "description": "Check LoomC local AI backend health, recent jobs, and token savings.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "limit": {"type": "integer", "default": 10},
+                "limit": {"type": "integer", "default": 5},
                 "scan_backends": {"type": "boolean", "default": False},
                 "backend": {"type": "string"},
             },
@@ -471,7 +471,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "manage_worktree",
-        "description": "Isolate parallel agent edits in Git worktrees for LoomC (loomc) workflows (create/list/diff/remove; only deletes agent/* branches).",
+        "description": "Manage Git worktrees for LoomC workflows (create/list/diff/remove; only deletes agent/* branches).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -653,8 +653,10 @@ def _tool_dispatch_local_worker(args: Dict[str, Any]) -> str:
     if not task:
         raise ValueError("task is required")
 
-    perm_mode, cfg_ws, strict_no_shell = _load_workspace_security_prefs()
-    enforced_root = cfg_ws if (perm_mode != "full" and cfg_ws and os.path.isdir(cfg_ws)) else ""
+    _, _, strict_no_shell = _load_workspace_security_prefs()
+    # MCP work orders are scoped to each job's own workspace (inferred from verify_cwd / target file),
+    # independent of the desktop GUI's single workspace_root so cross-drive multi-repo agents always work.
+    enforced_root = ""
 
     write_to_file = str(args.get("write_to_file") or "").strip()
     edit_file = str(args.get("edit_file") or "").strip()
@@ -951,7 +953,12 @@ def _tool_dispatch_local_worker_inner(
                         wb.record_verify(live_dir, job_id, "retry", f"auto_retry {retries_used}")
                     except Exception:
                         pass
-                current_task = base_task + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verify_tail
+                patch_note = (
+                    "\nNote: the target file on disk already reflects your previous patch; emit SEARCH/REPLACE hunks against the CURRENT file in REFERENCE CONTEXT."
+                    if is_patch_mode
+                    else ""
+                )
+                current_task = base_task + "\n\n--- VERIFICATION FAILED (tail) ---\n" + verify_tail + patch_note
                 continue
             break
         break
@@ -962,7 +969,7 @@ def _tool_dispatch_local_worker_inner(
         except Exception:
             pass
 
-    saved_out = int(metrics.get("completion_tokens") or 0)
+    local_comp = int(metrics.get("completion_tokens") or 0)
     cur_level = load_participation_level()
     receipt_summary = ((metrics.get("receipt") or {}).get("summary") or "").strip()
     ok_flag = (
@@ -970,7 +977,12 @@ def _tool_dispatch_local_worker_inner(
         and (not target_file_arg or (bool(written_file) and not write_error))
         and (passed is not False)
     )
+    saved_out = local_comp if ok_flag else 0
     edit_mode_name = "patch" if is_patch_mode else ("write" if write_to_file else "none")
+    compact_verify_tail = "" if (write_error and verify_tail == write_error) else verify_tail
+    if compact_verify_tail:
+        compact_verify_tail = re.sub(r"\n{3,}", "\n\n", compact_verify_tail.replace("\r\n", "\n"))[-900:]
+    short_summary = (receipt_summary or content[:180])[:180]
 
     if not return_content and target_file_arg:
         resp: Dict[str, Any] = {
@@ -980,20 +992,27 @@ def _tool_dispatch_local_worker_inner(
             "edit_mode": edit_mode_name,
             "written_file": written_file,
             "lines_written": lines_written,
-            "verify_passed": passed,
-            "verify_tail": verify_tail,
-            "error": write_error or (verify_tail if passed is False else ""),
-            "retries_used": retries_used,
-            "summary": receipt_summary or content[:300],
+            "summary": short_summary,
             "saved_output_tokens": saved_out,
             "participation_level": cur_level,
             "effective_timeout_sec": eff_timeout,
         }
+        if passed is not None:
+            resp["verify_passed"] = passed
+        if compact_verify_tail:
+            resp["verify_tail"] = compact_verify_tail
+        err_msg = write_error or ("verify_cmd failed" if passed is False else "")
+        if err_msg:
+            resp["error"] = err_msg
+        if retries_used > 0:
+            resp["retries_used"] = retries_used
+        if not ok_flag and local_comp:
+            resp["local_completion_tokens"] = local_comp
         if is_patch_mode:
             resp["hunks_applied"] = hunks_applied
             resp["lines_added"] = lines_added
             resp["lines_removed"] = lines_removed
-        return json.dumps(resp, ensure_ascii=False)
+        return _compact_json(resp)
 
     resp_full: Dict[str, Any] = {
         "ok": ok_flag,
@@ -1006,6 +1025,7 @@ def _tool_dispatch_local_worker_inner(
         "verify_passed": passed,
         "error": write_error or (verify_tail if passed is False else ""),
         "saved_output_tokens": saved_out,
+        "local_completion_tokens": local_comp,
         "participation_level": cur_level,
         "effective_timeout_sec": eff_timeout,
     }
@@ -1013,7 +1033,7 @@ def _tool_dispatch_local_worker_inner(
         resp_full["hunks_applied"] = hunks_applied
         resp_full["lines_added"] = lines_added
         resp_full["lines_removed"] = lines_removed
-    return json.dumps(resp_full, ensure_ascii=False)
+    return _compact_json(resp_full)
 
 
 def _tool_local_digest(args: Dict[str, Any]) -> str:
@@ -1024,9 +1044,8 @@ def _tool_local_digest(args: Dict[str, Any]) -> str:
     if not question:
         raise ValueError("question is required")
 
-    perm_mode, cfg_ws, _ = _load_workspace_security_prefs()
-    enforced_root = cfg_ws if (perm_mode != "full" and cfg_ws and os.path.isdir(cfg_ws)) else ""
-    manifest_path, manifest_err = _create_context_manifest(files, configured_root=enforced_root)
+    # MCP local_digest is read-only and supports cross-drive / multi-repo agents independently of desktop workspace_root.
+    manifest_path, manifest_err = _create_context_manifest(files, configured_root="")
     if manifest_err:
         return json.dumps({"ok": False, "code": "ACCESS_DENIED", "error": manifest_err}, ensure_ascii=False)
 
@@ -1044,7 +1063,7 @@ def _tool_local_digest(args: Dict[str, Any]) -> str:
             f"--title={args.get('title') or ''}",
             f"--reasoning-effort={args.get('reasoning_effort') or 'none'}",
             "--temperature=0.1",
-            f"--max-tokens={_opt_int(args.get('max_tokens'), 1024)}",
+            f"--max-tokens={_opt_int(args.get('max_tokens'), 2048)}",
             f"--timeout={eff_timeout}",
             "--stage=execute",
             f"--context-manifest={manifest_path}",
@@ -1062,26 +1081,33 @@ def _tool_local_digest(args: Dict[str, Any]) -> str:
         if args.get("conversation_title"):
             cmd_base.append(f"--conversation-title={args['conversation_title']}")
 
+        digest_prompt = (
+            "[DIGEST MODE: Answer concisely with exact file paths, symbol names, and 1-based line ranges; "
+            "omit filler and do not paste long raw code blocks unless required.]\n" + question
+        )
         t0 = time.monotonic()
-        rc, content, stderr_text, metrics = _run_local_worker(cmd_base, question, [], timeout_sec=eff_timeout)
+        rc, content, stderr_text, metrics = _run_local_worker(cmd_base, digest_prompt, [], timeout_sec=eff_timeout)
         elapsed = round(time.monotonic() - t0, 2)
 
         if rc != 0:
-            return json.dumps({
+            return _compact_json({
                 "ok": False,
                 "job_id": metrics.get("job_id", ""),
                 "error": stderr_text[-1000:],
                 "elapsed_sec": elapsed,
-            }, ensure_ascii=False)
+            })
 
-        return json.dumps({
+        digest_resp: Dict[str, Any] = {
             "ok": True,
             "job_id": metrics.get("job_id", ""),
             "digest": content,
             "saved_input_tokens": int(metrics.get("prompt_tokens") or 0),
             "elapsed_sec": elapsed,
             "participation_level": load_participation_level(),
-        }, ensure_ascii=False)
+        }
+        if str(metrics.get("finish_reason") or "").lower() == "length":
+            digest_resp["truncated"] = True
+        return _compact_json(digest_resp)
     finally:
         if manifest_path:
             try:
@@ -1106,14 +1132,24 @@ def _tool_record_worker_verify(args: Dict[str, Any]) -> str:
 def _tool_local_worker_status(args: Dict[str, Any]) -> str:
     cfg = wb.load_backend_config(wb.default_backend_file(), args.get("backend"))
     live_dir = cfg.get("live_jobs_dir") or wb.default_live_dir()
-    limit = _opt_int(args.get("limit"), 10)
+    limit = _opt_int(args.get("limit"), 5)
     base_url = str(cfg.get("base_url") or "").rstrip("/")
     api_key = wb.load_api_key(cfg)
     engine = str(cfg.get("engine") or "")
     health = _probe_health(base_url, api_key=api_key, engine=engine) if base_url else None
 
-    summary_keys = ("job_id", "caller", "project", "title", "state", "status_badge", "verify", "updated_at")
-    recent = [] if limit <= 0 else [{k: job.get(k) for k in summary_keys} for job in wb.list_jobs(live_dir, limit)]
+    recent: List[Dict[str, Any]] = []
+    if limit > 0:
+        for job in wb.list_jobs(live_dir, limit):
+            row: Dict[str, Any] = {}
+            for k in ("job_id", "caller", "project", "title", "state", "status_badge", "updated_at"):
+                v = job.get(k)
+                if v not in (None, ""):
+                    row[k] = v
+            ver = job.get("verify")
+            if isinstance(ver, dict) and ver.get("result"):
+                row["verify"] = ver["result"]
+            recent.append(row)
     out: Dict[str, Any] = {
         "backend": {k: cfg.get(k) for k in ("id", "display_name", "engine", "base_url", "model_alias")},
         "healthy": health is not None,
@@ -1124,7 +1160,7 @@ def _tool_local_worker_status(args: Dict[str, Any]) -> str:
     }
     if args.get("scan_backends"):
         out["discovered_backends"] = bd.discover_local_backends(timeout=0.7)
-    return json.dumps(out, ensure_ascii=False)
+    return _compact_json(out)
 
 
 def _tool_manage_worktree(args: Dict[str, Any]) -> str:
@@ -1171,7 +1207,7 @@ def _get_prompt(name: str, arguments: Dict[str, Any]) -> dict:
             f"- 目标：{goal}\n"
             f"- 输出文件：{target or '直接返回'}\n"
             f"- 自检命令：{verify or '按验收标准自检'}\n"
-            f"- 要求：传 caller/project/title，优先 write_to_file + verify_cmd + auto_retry=1，完成后用 record_worker_verify 登记结果。"
+            f"- 要求：传 caller/project/title，新建文件用 write_to_file、修改大文件优先用 edit_file，配合 verify_cmd + auto_retry=1，完成后用 record_worker_verify 登记结果。"
         )
         return {"description": "派发本地 AI 工单", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
     if name == "digest_large_files":
@@ -1195,32 +1231,32 @@ def _tool_loomc_guide(args: Dict[str, Any]) -> str:
     engine = str(cfg.get("engine") or "")
     health = _probe_health(base_url, api_key=api_key, engine=engine) if base_url else None
     timeout_sec = load_worker_timeout_sec()
-    return json.dumps({
+    return _compact_json({
         "participation_level": lvl,
         "participation_label": pol["label"],
         "policy_summary": pol["summary"],
         "worker_limits": {
             "timeout_sec": timeout_sec,
-            "max_tokens": "unlimited (context-bounded)",
+            "max_tokens": "unlimited",
             "default_reasoning_effort": load_worker_reasoning_effort(),
         },
         "delegate_to_loomc": pol["delegate_to_loomc"],
         "keep_on_cloud": pol["keep_on_cloud"],
         "anti_overhead_thresholds": {
-            "direct_cloud_edit": "< 30 lines localized edit (avoid rewriting whole file via worker)",
-            "dispatch_worker_min": "New file, standalone module/test, or > 50 lines block",
-            "local_digest_min": "Files > 300 lines (> 12 KB) or long logs (read tiny files < 200 lines directly)",
+            "direct_cloud_edit": "<30 lines",
+            "dispatch_worker_min": "new/standalone/>50 lines",
+            "local_digest_min": ">300 lines/logs (<200 direct)",
         },
         "best_practices": [
-            "ALWAYS pass dependent project files via context_files (local KV cached, 0 cloud tokens) or exact API signatures to prevent hallucinated symbols.",
-            "Fan out independent files, tests, or file digests in parallel in the same turn.",
-            "Pair edit_file (for large existing files) or write_to_file (for new files) + verify_cmd + auto_retry=1 for zero-roundtrip self-fixing.",
+            "Pass dependent files via context_files (local KV cache, 0 cloud tok).",
+            "Fan out independent tasks/digests in parallel.",
+            "Pair edit_file (>=200 lines) or write_to_file (new) + verify_cmd + auto_retry=1.",
         ],
         "quick_recipes": {
-            "write_code_or_tests": "dispatch_local_worker(task=..., write_to_file=..., verify_cmd=..., auto_retry=1, open_console=True, caller=..., project=..., title=...)",
-            "patch_large_file": "dispatch_local_worker(task=..., edit_file=..., verify_cmd=..., auto_retry=1, open_console=True, caller=..., project=..., title=...)",
-            "digest_large_file": "local_digest(files=[...], question=..., open_console=True, caller=..., project=..., title=...)",
-            "record_review": "record_worker_verify(job_id=..., result='pass'|'retry'|'fail', note=...)",
+            "write_code_or_tests": "dispatch_local_worker(task,write_to_file,verify_cmd,auto_retry=1,caller,project,title)",
+            "patch_large_file": "dispatch_local_worker(task,edit_file,verify_cmd,auto_retry=1,caller,project,title)",
+            "digest_large_file": "local_digest(files,question,caller,project,title)",
+            "record_review": "record_worker_verify(job_id,result='pass'|'retry'|'fail',note)",
         },
         "backend": {
             "id": cfg.get("id"),
@@ -1228,7 +1264,7 @@ def _tool_loomc_guide(args: Dict[str, Any]) -> str:
             "engine": engine,
             "healthy": health is not None,
         },
-    }, ensure_ascii=False)
+    })
 
 
 TOOL_EXECUTORS: Dict[str, Callable[[Dict[str, Any]], str]] = {

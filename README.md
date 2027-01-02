@@ -124,8 +124,8 @@
 
 ## 🚀 30 秒快速开始
 
-1. **方式 A（推荐 · 单文件图形安装包）**：从 [Releases](../../releases) 下载 **`LoomCSetup-v1.1.0-win64.exe`**，双击直接图形化安装（无需管理员权限、自动创建快捷方式、支持 `--silent` 静默更新与 Windows「应用和功能」标准卸载）。
-2. **方式 B（便携绿色版）**：下载 **`LoomC-v1.1.0-win64.zip`** 解压到任意目录，双击 **`install.cmd`** 初始化。
+1. **方式 A（推荐 · 单文件图形安装包）**：从 [Releases](../../releases) 下载 **`LoomCSetup-v1.1.1-win64.exe`**，双击直接图形化安装（无需管理员权限、自动创建快捷方式、支持 `--silent` 静默更新与 Windows「应用和功能」标准卸载）。
+2. **方式 B（便携绿色版）**：下载 **`LoomC-v1.1.1-win64.zip`** 解压到任意目录，双击 **`install.cmd`** 初始化。
 3. 首次打开自动探测本机 AI 引擎并弹出 **Agent 接入向导**，勾选你正在使用的 Agent 平台并点击「应用」（自动注册 `loomc` MCP 并为支持的平台写入轻量路由规则，无 Python 环境自动配置原生 `LoomC.exe --mcp`，重启对应 Agent 后生效）。
 4. 之后在任意 Agent 里，只需在任务末尾加一句 **「调用 LoomC」** 即可自动分工并静默浮现可视化窗口。
    - 更多用法见 [docs/AGENT_PROMPT.md](docs/AGENT_PROMPT.md)。
@@ -153,14 +153,14 @@
 
 | Agent 平台 | 配置格式 | 一键接入 MCP + 路由规则 |
 | :--- | :--- | :--- |
-| Google Antigravity | JSON (`mcpServers.loomc`) | ✅（自动安装 `loomc-router` 规则插件） |
-| OpenAI Codex CLI | TOML (`mcp_servers.loomc`) | ✅（自动写入 `~/.codex/AGENTS.md` 托管块） |
+| Google Antigravity | JSON (`mcpServers.loomc`) | ✅（自动安装 `loomc-router` 规则插件；与 Gemini CLI 共存时自动去重） |
+| OpenAI Codex CLI | TOML (`mcp_servers.loomc`，含 30s/300s 超时) | ✅（自动写入 `~/.codex/AGENTS.md` 托管块） |
 | Claude Code | JSON (`mcpServers.loomc`) | ✅（自动写入 `~/.claude/CLAUDE.md` 托管块） |
-| Gemini CLI | JSON (`mcpServers.loomc`) | ✅（自动写入 `~/.gemini/GEMINI.md` 托管块） |
-| DeepSeek Harness | JSON (`mcpServers.loomc`) | ✅（直读 MCP `instructions` 与 `loomc_guide`） |
+| Gemini CLI | JSON (`mcpServers.loomc`，含 300s 超时) | ✅（自动写入 `~/.gemini/GEMINI.md` 托管块） |
+| DeepSeek Harness | YAML (`cordis.patch.yml` `@deepseek-ai/dsh-mcp-client`) | ✅（自动同步多 profile，直读 MCP `instructions` 与 `loomc_guide`） |
 | Cursor IDE | JSON (`mcpServers.loomc`) | ✅ |
-| Windsurf IDE | JSON (`mcpServers.loomc`) | ✅ |
-| 其他自定义平台 | JSON / TOML | ✅ |
+| Windsurf IDE | JSON (`mcpServers.loomc`) | ✅（自动写入 `~/.codeium/windsurf/memories/global_rules.md` 托管块） |
+| 其他自定义平台（含 VS Code） | JSON (`mcpServers`/`servers`) / TOML / YAML | ✅ |
 
 ---
 
@@ -179,15 +179,15 @@
 ## 🛠️ 从源码构建与测试
 
 ```powershell
-# 1. 运行全部 Python 单元与端到端测试（零第三方依赖，143 项）
+# 1. 运行全部 Python 单元与端到端测试（零第三方依赖，149 项）
 py -3 -m unittest discover -s tests -p "test_*.py" -v
 
-# 2. 编译原生 WinForms 控制台（自动执行 24 项 C# 单元测试）
+# 2. 编译原生 WinForms 控制台（自动执行 26 项 C# 单元测试）
 .\scripts\build.ps1
 
-# 3. 打包便携版 ZIP + 单文件图形安装器 (LoomCSetup-v1.1.0-win64.exe)
-.\scripts\package_release.ps1 -Version 1.1.0
-.\scripts\build_installer.ps1 -Version 1.1.0
+# 3. 打包便携版 ZIP + 单文件图形安装器 (LoomCSetup-v1.1.1-win64.exe)
+.\scripts\package_release.ps1 -Version 1.1.1
+.\scripts\build_installer.ps1 -Version 1.1.1
 ```
 
 ---

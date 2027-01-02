@@ -486,6 +486,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     if cached_tokens is None:
         cached_tokens = timings.get("cache_n")
+    reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     tps = timings.get("predicted_per_second")
     pps = timings.get("prompt_per_second")
     if not tps and usage.get("completion_tokens") and elapsed > 0:
@@ -501,6 +502,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "prompt_tokens": usage.get("prompt_tokens"),
         "cached_tokens": cached_tokens,
         "completion_tokens": usage.get("completion_tokens"),
+        "reasoning_tokens": reasoning_tokens,
         "reasoning_chars": len(reasoning),
         "predicted_per_second": round(tps, 1) if isinstance(tps, (int, float)) else tps,
         "prompt_per_second": round(pps, 1) if isinstance(pps, (int, float)) else pps,

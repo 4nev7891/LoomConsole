@@ -254,7 +254,7 @@ namespace LoomCSetup
 
     public static class InstallEngine
     {
-        public const string AppVersion = "1.1.0";
+        public const string AppVersion = "1.1.1";
 
         private static readonly char[] UnsafeDirChars = new char[] { '&', '|', '<', '>', '^', '%', '"', '\r', '\n', '\0' };
 
@@ -627,9 +627,9 @@ namespace LoomCSetup
             bool hasPy = InstallEngine.HasPython();
             _lblPyHint.Text = hasPy
                 ? "✓ 已检测到 Python 环境，安装后可一键接入所有 Agent MCP 协同。"
-                : "提示：未检测到 Python（直接对话/识图/工具均可用；装 Python 3.10+ 可开启 MCP 协同）。";
+                : "✓ 已内置原生 --mcp 模式，无 Python 也可直接使用对话、工具与 Agent MCP 协同。";
             _lblPyHint.Font = new Font("Microsoft YaHei UI", 8.5f);
-            _lblPyHint.ForeColor = hasPy ? Palette.Green : Palette.Amber;
+            _lblPyHint.ForeColor = Palette.Green;
             _lblPyHint.Location = new Point(26, 290);
             _lblPyHint.Size = new Size(468, 20);
             Controls.Add(_lblPyHint);

@@ -92,6 +92,27 @@ class TestSavingsLedger(unittest.TestCase):
         self.assertEqual(result["saved_output_tokens"], 300)
         self.assertEqual(result["cached_kv_tokens"], 120)
 
+    def test_failed_and_cancelled_jobs_excluded_from_savings(self):
+        self._write_job("J-ok", 800, 400, 100)
+        for jid, extra in [
+            ("J-failed", {"state": "failed"}),
+            ("J-cancelled", {"state": "cancelled"}),
+            ("J-verfail", {"state": "done", "verify": {"result": "fail", "note": "bad"}}),
+        ]:
+            job = {
+                "job_id": jid,
+                "started_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                "metrics": {"prompt_tokens": 9000, "completion_tokens": 5000, "cached_tokens": 1000},
+            }
+            job.update(extra)
+            with open(os.path.join(self.live_dir, f"{jid}.json"), "w", encoding="utf-8") as fh:
+                json.dump(job, fh, ensure_ascii=False)
+        result = local_worker_mcp.summarize_token_savings(self.live_dir)
+        self.assertEqual(result["total_jobs"], 1)
+        self.assertEqual(result["saved_input_tokens"], 800)
+        self.assertEqual(result["saved_output_tokens"], 400)
+        self.assertEqual(result["cached_kv_tokens"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -141,6 +141,10 @@ namespace LoomC.Tests
             actions.Add(new Action(TestIncrementalPatchEngineAndGuards));
             names.Add("TestUpdatePlanJsonValidationAndSummary");
             actions.Add(new Action(TestUpdatePlanJsonValidationAndSummary));
+            names.Add("TestDshCordisYamlConnectAndUninstall");
+            actions.Add(new Action(TestDshCordisYamlConnectAndUninstall));
+            names.Add("TestMcpAuditHardeningAndDualTrackParity");
+            actions.Add(new Action(TestMcpAuditHardeningAndDualTrackParity));
 
             int failed = 0;
             for (int i = 0; i < actions.Count; i++)
@@ -1828,6 +1832,251 @@ namespace LoomC.Tests
             Dictionary<string, object> schema = TaskPlanTracker.BuildToolSchema();
             Dictionary<string, object> fn = schema["function"] as Dictionary<string, object>;
             AssertTrue(fn != null && (string)fn["name"] == "update_plan", "Schema 工具名应为 update_plan");
+        }
+
+        // 25. DSH Cordis Patch YAML 接入 / 兄弟 profile 同步 / 卸载与规则核对
+        private static void TestDshCordisYamlConnectAndUninstall()
+        {
+            string temp = Path.Combine(Path.GetTempPath(), "loomc_dsh_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(temp);
+            UTF8Encoding utf8 = new UTF8Encoding(false);
+            try
+            {
+                string desktop = Path.Combine(temp, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+                string headless = Path.Combine(temp, ".dsh", "profiles", "headless", "cordis.patch.yml");
+                Directory.CreateDirectory(Path.GetDirectoryName(desktop));
+                Directory.CreateDirectory(Path.GetDirectoryName(headless));
+                File.WriteAllText(desktop, "# user comment\n- id: mcp-matlab\n  name: \"@deepseek-ai/dsh-mcp-client\"\n  config:\n    serverName: matlab\n", utf8);
+                File.WriteAllText(headless, "# empty\n[]\n", utf8);
+
+                List<AgentConfigInfo> scanned = AgentConfigWriter.ScanAgents(temp, Path.Combine(temp, "prefs.json"));
+                AgentConfigInfo dsh = null;
+                foreach (AgentConfigInfo a in scanned)
+                {
+                    if (a.Id == "dsh") { dsh = a; break; }
+                }
+                AssertTrue(dsh != null && dsh.Format == "yaml" && dsh.Installed && !dsh.Connected,
+                    "DSH 应被识别为 yaml 格式且初始未接入");
+
+                McpLaunchSpec spec = new McpLaunchSpec();
+                spec.Mode = "native";
+                spec.Command = @"C:\LoomC\LoomC.exe";
+                spec.Args = new string[] { "--mcp" };
+
+                ConfigOpResult r1 = AgentConfigWriter.InstallAgent(desktop, "yaml", spec);
+                ConfigOpResult r2 = AgentConfigWriter.InstallAgent(desktop, "yaml", spec);
+                AssertTrue(r1.Ok && r2.Ok, "DSH YAML 安装与幂等重装应成功");
+                AssertTrue(File.Exists(desktop + ".bak"), "首次修改应创建 .bak");
+
+                string dTxt = File.ReadAllText(desktop, utf8);
+                string hTxt = File.ReadAllText(headless, utf8);
+                AssertTrue(dTxt.IndexOf("mcp-matlab", StringComparison.Ordinal) >= 0, "应保留已有 mcp-matlab");
+                AssertTrue(AgentConfigWriter.IsDshYamlConnected(dTxt), "desktop 应检测到已接入");
+                AssertTrue(AgentConfigWriter.IsDshYamlConnected(hTxt), "headless 兄弟 profile 应同步接入");
+                AssertTrue(hTxt.IndexOf("\n[]\n", StringComparison.Ordinal) < 0, "写入后不应残留孤立 []");
+
+                ConfigOpResult u = AgentConfigWriter.UninstallAgent(desktop, "yaml");
+                AssertTrue(u.Ok && u.Removed, "卸载应成功");
+                string dAfter = File.ReadAllText(desktop, utf8);
+                string hAfter = File.ReadAllText(headless, utf8);
+                AssertTrue(dAfter.IndexOf("mcp-matlab", StringComparison.Ordinal) >= 0, "卸载后仍保留 mcp-matlab");
+                AssertTrue(!AgentConfigWriter.IsDshYamlConnected(dAfter), "desktop 应已清除 loomc");
+                AssertTrue(!AgentConfigWriter.IsDshYamlConnected(hAfter) && hAfter.IndexOf("[]", StringComparison.Ordinal) >= 0,
+                    "headless 卸载清空后应还原有效空数组 []");
+
+                string ruleBody = AgentConfigWriter.BuildAgentRuleBody("balanced", Path.Combine(temp, "prefs.json"));
+                AssertTrue(ruleBody.IndexOf("8192", StringComparison.Ordinal) < 0 && ruleBody.IndexOf("edit_file", StringComparison.Ordinal) >= 0,
+                    "规则文本应移除 max_tokens=8192 并包含 edit_file");
+            }
+            finally
+            {
+                try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { }
+            }
+        }
+
+        // 26. 原生 MCP 深度审计加固：去死参 out_file / local_digest 2048 / 账本契约与失败排除 / context_files UNC Fail-Fast / Antigravity+Gemini 去重
+        private static void TestMcpAuditHardeningAndDualTrackParity()
+        {
+            string temp = Path.Combine(Path.GetTempPath(), "loomc_audit_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(temp);
+            UTF8Encoding utf8 = new UTF8Encoding(false);
+            try
+            {
+                // 1) tools/list 无死参 out_file 且 local_digest 默认 max_tokens == 2048
+                McpJsonRpcRouter router = new McpJsonRpcRouter();
+                Dictionary<string, object> listReq = new Dictionary<string, object>();
+                listReq["jsonrpc"] = "2.0";
+                listReq["id"] = 1;
+                listReq["method"] = "tools/list";
+                Dictionary<string, object> listResp = router.HandleMessage(listReq);
+                string listJson = McpJson.Serialize(listResp);
+                AssertTrue(listJson.IndexOf("\"out_file\"", StringComparison.Ordinal) < 0,
+                    "原生 MCP tools/list 不应残留已废弃的 out_file 参数");
+                AssertTrue(listJson.IndexOf("2048", StringComparison.Ordinal) >= 0,
+                    "原生 MCP local_digest 默认 max_tokens 应为 2048");
+
+                // 2) Fail-Fast 拦截 context_files UNC（即使 backend 不可用也会立即 ACCESS_DENIED）
+                Dictionary<string, object> callArgs = new Dictionary<string, object>();
+                callArgs["task"] = "audit";
+                callArgs["context_files"] = new List<object>(new object[] { @"\\evil-host\share\secret.txt" });
+                Dictionary<string, object> callParams = new Dictionary<string, object>();
+                callParams["name"] = "dispatch_local_worker";
+                callParams["arguments"] = callArgs;
+                Dictionary<string, object> callReq = new Dictionary<string, object>();
+                callReq["jsonrpc"] = "2.0";
+                callReq["id"] = 2;
+                callReq["method"] = "tools/call";
+                callReq["params"] = callParams;
+                Dictionary<string, object> callResp = router.HandleMessage(callReq);
+                string callJson = McpJson.Serialize(callResp);
+                AssertTrue(callJson.IndexOf("ACCESS_DENIED", StringComparison.Ordinal) >= 0,
+                    "原生 MCP 应 Fail-Fast 拒绝 context_files 中的 UNC 路径");
+
+                // 3) SummarizeTokenSavings 与 Python 轨字段一致且排除 failed / verify=fail 工单
+                string liveDir = Path.Combine(temp, "live", "jobs");
+                Directory.CreateDirectory(liveDir);
+                string today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                File.WriteAllText(Path.Combine(liveDir, "J-ok.json"),
+                    "{\"job_id\":\"J-ok\",\"state\":\"done\",\"started_at\":\"" + today + "T10:00:00\",\"metrics\":{\"prompt_tokens\":1000,\"completion_tokens\":500,\"cached_tokens\":200}}", utf8);
+                File.WriteAllText(Path.Combine(liveDir, "J-fail.json"),
+                    "{\"job_id\":\"J-fail\",\"state\":\"failed\",\"started_at\":\"" + today + "T10:01:00\",\"metrics\":{\"prompt_tokens\":9000,\"completion_tokens\":4000,\"cached_tokens\":500}}", utf8);
+                File.WriteAllText(Path.Combine(liveDir, "J-vfail.json"),
+                    "{\"job_id\":\"J-vfail\",\"state\":\"done\",\"verify\":{\"result\":\"fail\"},\"started_at\":\"" + today + "T10:02:00\",\"metrics\":{\"prompt_tokens\":8000,\"completion_tokens\":3000,\"cached_tokens\":400}}", utf8);
+                Dictionary<string, object> sum = McpBackendClient.SummarizeTokenSavings(liveDir);
+                AssertEqual(1, McpJson.GetInt(sum, "total_jobs", -1), "应仅统计 1 个有效工单");
+                AssertEqual(1, McpJson.GetInt(sum, "today_jobs", -1), "today_jobs 应为 1");
+                AssertEqual(1000, McpJson.GetInt(sum, "saved_input_tokens", -1), "saved_input_tokens 应为 1000");
+                AssertEqual(500, McpJson.GetInt(sum, "saved_output_tokens", -1), "saved_output_tokens 应为 500");
+                AssertEqual(200, McpJson.GetInt(sum, "cached_kv_tokens", -1), "cached_kv_tokens 应为 200");
+
+                // 4) Antigravity + Gemini CLI 规则去重与卸载互保
+                string agCfg = Path.Combine(temp, ".gemini", "config", "mcp_config.json");
+                string gemCfg = Path.Combine(temp, ".gemini", "settings.json");
+                McpLaunchSpec spec = new McpLaunchSpec();
+                spec.Mode = "native";
+                spec.Command = @"C:\LoomC\LoomC.exe";
+                spec.Args = new string[] { "--mcp" };
+                AgentConfigWriter.InstallAgent(agCfg, "json", spec);
+                AgentConfigWriter.InstallAgent(gemCfg, "json", spec);
+                string pluginRule = Path.Combine(temp, ".gemini", "config", "plugins", "loomc-router", "rules", "AGENTS.md");
+                string geminiMd = Path.Combine(temp, ".gemini", "GEMINI.md");
+
+                AgentConfigWriter.InstallAgentRule("antigravity", temp, "balanced", Path.Combine(temp, "prefs.json"));
+                AssertTrue(File.Exists(pluginRule), "单独接入 Antigravity 应生成插件规则");
+                AgentConfigWriter.InstallAgentRule("gemini-cli", temp, "balanced", Path.Combine(temp, "prefs.json"));
+                AssertTrue(File.Exists(geminiMd) && !File.Exists(pluginRule), "同时接入 Gemini CLI 时应去重移除重复插件规则");
+                AgentConfigWriter.UninstallAgent(gemCfg, "json");
+                AgentConfigWriter.UninstallAgentRule("gemini-cli", temp);
+                AssertTrue(!File.Exists(geminiMd) && File.Exists(pluginRule), "卸载 Gemini CLI 后应为仍接入的 Antigravity 自动恢复插件规则");
+
+                // 5) DefaultMaxTokens == 0 + delegate_work_order 含 edit_file + plan/temperature=0/extra_body 真实回环校验
+                AssertEqual(0, new McpBackendConfig().DefaultMaxTokens, "McpBackendConfig.DefaultMaxTokens 默认必须为 0（无人工上限）");
+                Dictionary<string, object> pGetReq = new Dictionary<string, object>();
+                pGetReq["jsonrpc"] = "2.0";
+                pGetReq["id"] = 3;
+                pGetReq["method"] = "prompts/get";
+                Dictionary<string, object> pGetParams = new Dictionary<string, object>();
+                pGetParams["name"] = "delegate_work_order";
+                pGetParams["arguments"] = new Dictionary<string, object>();
+                pGetReq["params"] = pGetParams;
+                string pGetJson = McpJson.Serialize(router.HandleMessage(pGetReq));
+                AssertTrue(pGetJson.IndexOf("edit_file", StringComparison.Ordinal) >= 0, "delegate_work_order prompt 应包含 edit_file");
+
+                string capturedBody = "";
+                System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                listener.Start();
+                int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+                System.Threading.Tasks.Task srvTask = System.Threading.Tasks.Task.Run(delegate
+                {
+                    try
+                    {
+                        using (System.Net.Sockets.TcpClient cli = listener.AcceptTcpClient())
+                        using (System.Net.Sockets.NetworkStream ns = cli.GetStream())
+                        {
+                            byte[] buf = new byte[65536];
+                            int total = 0;
+                            string raw = "";
+                            int hdrEnd = -1;
+                            int contentLen = -1;
+                            while (total < buf.Length)
+                            {
+                                int n = ns.Read(buf, total, buf.Length - total);
+                                if (n <= 0) break;
+                                total += n;
+                                raw = Encoding.UTF8.GetString(buf, 0, total);
+                                if (hdrEnd < 0)
+                                {
+                                    hdrEnd = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                                    if (hdrEnd >= 0)
+                                    {
+                                        System.Text.RegularExpressions.Match cm = System.Text.RegularExpressions.Regex.Match(raw.Substring(0, hdrEnd), @"Content-Length:\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                                        if (cm.Success) int.TryParse(cm.Groups[1].Value, out contentLen);
+                                    }
+                                }
+                                if (hdrEnd >= 0 && contentLen >= 0 && (total - (hdrEnd + 4)) >= contentLen) break;
+                            }
+                            if (hdrEnd >= 0) capturedBody = raw.Substring(hdrEnd + 4);
+                            string sse = "data: {\"choices\":[{\"delta\":{\"content\":\"PLAN OK\\nSTATUS: NEED_INPUT\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n";
+                            byte[] sseBytes = Encoding.UTF8.GetBytes(sse);
+                            string hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " + sseBytes.Length + "\r\nConnection: close\r\n\r\n";
+                            byte[] hdrBytes = Encoding.ASCII.GetBytes(hdr);
+                            ns.Write(hdrBytes, 0, hdrBytes.Length);
+                            ns.Write(sseBytes, 0, sseBytes.Length);
+                            ns.Flush();
+                        }
+                    }
+                    catch { }
+                    finally { try { listener.Stop(); } catch { } }
+                });
+                McpBackendConfig loopCfg = new McpBackendConfig();
+                loopCfg.Id = "loop";
+                loopCfg.BaseUrl = "http://127.0.0.1:" + port;
+                loopCfg.ModelAlias = "m1";
+                loopCfg.DefaultTemperature = 0.7;
+                loopCfg.ExtraBody = new Dictionary<string, object>();
+                loopCfg.ExtraBody["top_p"] = 0.9;
+                McpWorkerResult loopRes = McpBackendClient.RunCompletion(
+                    loopCfg, "plan task", null, "test", "proj", "t", "", "", "plan", "none", 0.0, 0, 15, false, liveDir);
+                srvTask.Wait(3000);
+                AssertEqual(0, loopRes.ReturnCode, "回环 plan 请求应返回 0");
+                AssertTrue(capturedBody.IndexOf("PLAN STAGE", StringComparison.Ordinal) >= 0, "stage=plan 应拼接 PLAN STAGE 提示");
+                AssertTrue(capturedBody.IndexOf("\"temperature\":0", StringComparison.Ordinal) >= 0, "temperature=0.0 不应被覆盖为 DefaultTemperature");
+                AssertTrue(capturedBody.IndexOf("\"top_p\":0.9", StringComparison.Ordinal) >= 0, "extra_body 应透传至请求体");
+                AssertTrue(capturedBody.IndexOf("\"max_tokens\"", StringComparison.Ordinal) < 0, "maxTokens=0 时请求体绝不应出现 max_tokens");
+
+                // 6) Codex/Gemini 超时、Windsurf 全局规则与 VS Code servers 根键兼容
+                string codexToml = Path.Combine(temp, ".codex", "config.toml");
+                AgentConfigWriter.InstallAgent(codexToml, "toml", spec);
+                string codexTxt = File.ReadAllText(codexToml, utf8);
+                AssertTrue(codexTxt.IndexOf("startup_timeout_sec = 30", StringComparison.Ordinal) >= 0 &&
+                    codexTxt.IndexOf("tool_timeout_sec = 300", StringComparison.Ordinal) >= 0,
+                    "Codex TOML 应写入 startup_timeout_sec=30 与 tool_timeout_sec=300");
+
+                string gemSettings = Path.Combine(temp, ".gemini", "settings.json");
+                AgentConfigWriter.InstallAgent(gemSettings, "json", spec);
+                string gemTxt = File.ReadAllText(gemSettings, utf8);
+                AssertTrue(gemTxt.IndexOf("\"timeout\": 300000", StringComparison.Ordinal) >= 0,
+                    "Gemini CLI settings.json 应写入 timeout=300000");
+
+                string wsRule = Path.Combine(temp, ".codeium", "windsurf", "memories", "global_rules.md");
+                ConfigOpResult wrRule = AgentConfigWriter.InstallAgentRule("windsurf", temp, "balanced", Path.Combine(temp, "prefs.json"));
+                AssertTrue(wrRule.Ok && File.Exists(wsRule), "Windsurf 应写入 memories/global_rules.md");
+                ConfigOpResult wuRule = AgentConfigWriter.UninstallAgentRule("windsurf", temp);
+                AssertTrue(wuRule.Ok && wuRule.Removed && !File.Exists(wsRule), "Windsurf 卸载应清理 global_rules.md");
+
+                string vscMcp = Path.Combine(temp, ".vscode", "mcp.json");
+                AgentConfigWriter.InstallAgent(vscMcp, "json", spec);
+                string vscTxt = File.ReadAllText(vscMcp, utf8);
+                AssertTrue(vscTxt.IndexOf("\"servers\"", StringComparison.Ordinal) >= 0 &&
+                    vscTxt.IndexOf("\"type\": \"stdio\"", StringComparison.Ordinal) >= 0,
+                    "VS Code mcp.json 应写入 servers 根键并带 type=stdio");
+                ConfigOpResult vscUn = AgentConfigWriter.UninstallAgent(vscMcp, "json");
+                AssertTrue(vscUn.Ok && vscUn.Removed, "VS Code mcp.json 卸载应成功移除 loomc");
+            }
+            finally
+            {
+                try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { }
+            }
         }
     }
 }

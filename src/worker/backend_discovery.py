@@ -398,7 +398,7 @@ def upsert_backend(
 
     profile.setdefault("api_key", "")
     profile.setdefault("api_key_file", "")
-    profile.setdefault("default_max_tokens", 8192)
+    profile.setdefault("default_max_tokens", 0)
     profile.setdefault("default_temperature", 0.3)
     profile.update({
         "display_name": display_name or profile.get("display_name") or bid,

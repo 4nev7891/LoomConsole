@@ -166,7 +166,7 @@ _DEFAULT_BACKEND: Dict[str, Any] = {
     "stop_cmd": "",
     "config_path": "",
     "supports_reasoning_effort": False,
-    "default_max_tokens": 8192,
+    "default_max_tokens": 0,
     "default_temperature": 0.3,
 }
 

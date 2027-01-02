@@ -654,7 +654,7 @@ namespace LoomC
 
             _ddFmt = new ModernDropdown();
             _ddFmt.Location = new Point(242, 35); _ddFmt.Size = new Size(174, 30);
-            _ddFmt.SetItems(new string[] { "JSON (mcpServers)", "TOML (mcp_servers)" }, 0);
+            _ddFmt.SetItems(new string[] { "JSON (mcpServers)", "TOML (mcp_servers)", "YAML (DSH Cordis)" }, 0);
             custCard.Controls.Add(_ddFmt);
 
             PillButton btnAddCust = new PillButton();
@@ -682,11 +682,13 @@ namespace LoomC
                 using (OpenFileDialog dlg = new OpenFileDialog())
                 {
                     dlg.CheckFileExists = false;
-                    dlg.Filter = "MCP 配置文件 (*.json;*.toml)|*.json;*.toml|所有文件 (*.*)|*.*";
+                    dlg.Filter = "MCP 配置文件 (*.json;*.toml;*.yml;*.yaml)|*.json;*.toml;*.yml;*.yaml|所有文件 (*.*)|*.*";
                     if (dlg.ShowDialog() == DialogResult.OK)
                     {
                         _txtPath.Text = dlg.FileName;
-                        _ddFmt.SelectedIndex = dlg.FileName.EndsWith(".toml", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                        if (dlg.FileName.EndsWith(".toml", StringComparison.OrdinalIgnoreCase)) _ddFmt.SelectedIndex = 1;
+                        else if (dlg.FileName.EndsWith(".yml", StringComparison.OrdinalIgnoreCase) || dlg.FileName.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase)) _ddFmt.SelectedIndex = 2;
+                        else _ddFmt.SelectedIndex = 0;
                     }
                 }
             };
@@ -849,7 +851,7 @@ namespace LoomC
         {
             string name = _txtName.Text.Trim();
             string path = _txtPath.Text.Trim();
-            string fmt = _ddFmt.SelectedIndex == 1 ? "toml" : "json";
+            string fmt = _ddFmt.SelectedIndex == 1 ? "toml" : (_ddFmt.SelectedIndex == 2 ? "yaml" : "json");
             if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(path))
             {
                 _lblStatus.ForeColor = Palette.AmberText;

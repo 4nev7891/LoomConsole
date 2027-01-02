@@ -107,6 +107,14 @@ namespace LoomC
             catch { return NewLedgerRoot(); }
         }
 
+        private static bool IsFailedJob(JobSummary j)
+        {
+            if (j == null) return true;
+            string st = (j.State ?? "").Trim().ToLowerInvariant();
+            string vr = (j.VerifyResult ?? "").Trim().ToLowerInvariant();
+            return st == "failed" || st == "cancelled" || st == "error" || vr == "fail";
+        }
+
         public static bool SyncJobsToLedger(string ledgerPath, List<JobSummary> jobs)
         {
             try
@@ -135,6 +143,7 @@ namespace LoomC
                     foreach (JobSummary j in jobs)
                     {
                         if (j == null || j.IsActive() || string.IsNullOrEmpty(j.JobId)) continue;
+                        if (IsFailedJob(j)) continue;
                         if (recorded.Contains(j.JobId)) continue;
                         recorded.Add(j.JobId);
                         orderedIds.Add(j.JobId);
@@ -241,6 +250,7 @@ namespace LoomC
                 foreach (JobSummary j in liveJobs)
                 {
                     if (j == null || string.IsNullOrEmpty(j.JobId)) continue;
+                    if (IsFailedJob(j)) continue;
                     if (recorded.Contains(j.JobId)) continue;
                     long inTok = Math.Max(0, (long)j.PromptTokens);
                     long outTok = Math.Max(0, (long)j.CompletionTokens);

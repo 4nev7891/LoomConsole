@@ -173,6 +173,40 @@ class TestToolReceiptsParticipationLevel(unittest.TestCase):
                 self.assertEqual(data_status.get("participation_level"), "heavy",
                                  "Status receipt should include participation_level=heavy")
 
+    def test_digest_default_2048_and_truncated_and_honest_failed_dispatch(self):
+        # Schema check
+        dig_tool = next(t for t in mcp.TOOLS if t["name"] == "local_digest")
+        self.assertEqual(dig_tool["inputSchema"]["properties"]["max_tokens"]["default"], 2048)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            captured_cmds = []
+
+            def fake_run(cmd_base, task_text, extra_args, timeout_sec=None):
+                captured_cmds.append(list(cmd_base))
+                return (0, "partial digest", "", {"job_id": "j-dig", "prompt_tokens": 5000, "finish_reason": "length"})
+
+            with patch.object(mcp.wb, "load_backend_config", return_value={"base_url": "http://localhost:11434", "live_jobs_dir": tmpdir}), \
+                 patch.object(mcp, "ensure_backend_ready", return_value=(True, "mock")), \
+                 patch.object(mcp, "_run_local_worker", side_effect=fake_run):
+                raw_dig = mcp._tool_local_digest({"files": [os.path.join(tmpdir, "big.py")], "question": "sum"})
+                d = json.loads(raw_dig)
+                self.assertTrue(d["ok"])
+                self.assertTrue(d.get("truncated"))
+                self.assertIn("--max-tokens=2048", captured_cmds[0])
+
+            # Failed dispatch (missing code fence -> ok=False) must report saved_output_tokens=0 and non-duplicated error/verify_tail
+            target_file = os.path.join(tmpdir, "fail.py")
+            with patch.object(mcp.wb, "load_backend_config", return_value={"base_url": "http://localhost:11434", "live_jobs_dir": tmpdir}), \
+                 patch.object(mcp, "ensure_backend_ready", return_value=(True, "mock")), \
+                 patch.object(mcp, "_run_local_worker", return_value=(0, "plain text without fence", "", {"job_id": "j-fail", "status": "DONE", "completion_tokens": 1234})):
+                raw_fail = mcp._tool_dispatch_local_worker({"task": "write", "write_to_file": target_file})
+                f = json.loads(raw_fail)
+                self.assertFalse(f["ok"])
+                self.assertEqual(f["saved_output_tokens"], 0)
+                self.assertEqual(f["local_completion_tokens"], 1234)
+                self.assertEqual(f.get("verify_tail", ""), "")
+                self.assertTrue(len(f["error"]) > 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -942,9 +942,10 @@ namespace LoomC
         public string StopCmd = "";
         public string ConfigPath = "";
         public bool SupportsReasoningEffort = false;
-        public int DefaultMaxTokens = 8192;
+        public int DefaultMaxTokens = 0;
         public double DefaultTemperature = 0.3;
         public string LiveJobsDir = "";
+        public Dictionary<string, object> ExtraBody = null;
     }
 
     public class McpWorkerResult
@@ -988,6 +989,11 @@ namespace LoomC
             "NEED_INPUT only when critical requirements are genuinely missing — ask all questions at once with concrete options.\n" +
             "If the user only greets you or makes small talk, reply briefly and naturally like a friendly assistant; no receipt is needed. " +
             "Reply in the language of the task.";
+
+        private const string PlanSuffix =
+            "\n\nPLAN STAGE (current request): Do NOT produce the final deliverable yet. " +
+            "Restate your understanding of the goal, list the concrete steps you would take, note assumptions and risks, " +
+            "and finish with a structured receipt whose STATUS is NEED_INPUT asking the orchestrator to approve the plan.";
 
         // ----- 配置加载 -----
 
@@ -1076,6 +1082,11 @@ namespace LoomC
             cfg.SupportsReasoningEffort = McpJson.GetBool(chosen, "supports_reasoning_effort", cfg.SupportsReasoningEffort);
             cfg.DefaultMaxTokens = McpJson.GetInt(chosen, "default_max_tokens", cfg.DefaultMaxTokens);
             cfg.DefaultTemperature = McpJson.GetDouble(chosen, "default_temperature", cfg.DefaultTemperature);
+            object extraObj = null;
+            if (chosen.TryGetValue("extra_body", out extraObj) && extraObj is Dictionary<string, object>)
+            {
+                cfg.ExtraBody = (Dictionary<string, object>)extraObj;
+            }
 
             object ljd2 = null;
             data.TryGetValue("live_jobs_dir", out ljd2);
@@ -1532,6 +1543,10 @@ namespace LoomC
                 {
                     systemPrompt += BuildContextBlock(contextFiles);
                 }
+                if (string.Equals(stage, "plan", StringComparison.OrdinalIgnoreCase))
+                {
+                    systemPrompt += PlanSuffix;
+                }
             }
             catch (Exception exc)
             {
@@ -1553,7 +1568,7 @@ namespace LoomC
             string endpointUrl = NormalizeCompletionsUrl(cfg.BaseUrl);
             string apiKey = LoadApiKey(cfg);
             double temp = temperature;
-            if (temp <= 0.0 && cfg.DefaultTemperature > 0.0)
+            if (temp < 0.0 && cfg.DefaultTemperature >= 0.0)
             {
                 temp = cfg.DefaultTemperature;
             }
@@ -1574,6 +1589,16 @@ namespace LoomC
             if (!string.IsNullOrEmpty(reasoningEffort) && cfg.SupportsReasoningEffort)
             {
                 payload["reasoning_effort"] = reasoningEffort;
+            }
+            if (cfg.ExtraBody != null)
+            {
+                foreach (KeyValuePair<string, object> ekv in cfg.ExtraBody)
+                {
+                    if (!payload.ContainsKey(ekv.Key))
+                    {
+                        payload[ekv.Key] = ekv.Value;
+                    }
+                }
             }
 
             string payloadJson = McpJson.Serialize(payload);
@@ -1770,7 +1795,7 @@ namespace LoomC
                                         job["content"] = contentSb.ToString();
                                         job["reasoning"] = reasoningSb.ToString();
                                         job["state"] = "running";
-                                        job["metrics"] = BuildMetrics(jobId, caller, cfg, sw.Elapsed.TotalSeconds, ttft, usage, timings, stage, reasoningEffort, null, finishReason, null);
+                                        job["metrics"] = BuildMetrics(jobId, caller, cfg, sw.Elapsed.TotalSeconds, ttft, usage, timings, stage, reasoningEffort, null, finishReason, null, reasoningSb.Length);
                                         job["updated_at"] = NowIso();
                                         try
                                         {
@@ -1858,7 +1883,7 @@ namespace LoomC
             Dictionary<string, string> receiptFields;
             McpCodeFence.ParseReceipt(content, out status, out receiptFields);
 
-            Dictionary<string, object> metrics = BuildMetrics(jobId, caller, cfg, elapsed, ttft, usage, timings, stage, reasoningEffort, status, finishReason, receiptFields);
+            Dictionary<string, object> metrics = BuildMetrics(jobId, caller, cfg, elapsed, ttft, usage, timings, stage, reasoningEffort, status, finishReason, receiptFields, reasoning.Length);
 
             result.JobId = jobId;
             result.Content = content;
@@ -2061,7 +2086,7 @@ namespace LoomC
             string jobId, string caller, McpBackendConfig cfg, double elapsed, double? ttft,
             Dictionary<string, object> usage, Dictionary<string, object> timings,
             string stage, string reasoningEffort, string status, string finishReason,
-            Dictionary<string, string> receipt)
+            Dictionary<string, string> receipt, int reasoningChars)
         {
             Dictionary<string, object> metrics = new Dictionary<string, object>();
             metrics["job_id"] = jobId;
@@ -2071,6 +2096,7 @@ namespace LoomC
             metrics["ttft_sec"] = ttft;
             metrics["prompt_tokens"] = usage != null ? GetObj(usage, "prompt_tokens") : null;
             object cached = null;
+            object reasoningTokens = null;
             if (usage != null)
             {
                 object detailsObj = null;
@@ -2082,6 +2108,13 @@ namespace LoomC
                     details.TryGetValue("cached_tokens", out detailsObj);
                     cached = detailsObj;
                 }
+                object compDetObj = null;
+                usage.TryGetValue("completion_tokens_details", out compDetObj);
+                Dictionary<string, object> compDet = compDetObj as Dictionary<string, object>;
+                if (compDet != null)
+                {
+                    compDet.TryGetValue("reasoning_tokens", out reasoningTokens);
+                }
             }
             if (cached == null && timings != null)
             {
@@ -2089,7 +2122,8 @@ namespace LoomC
             }
             metrics["cached_tokens"] = cached;
             metrics["completion_tokens"] = usage != null ? GetObj(usage, "completion_tokens") : null;
-            metrics["reasoning_chars"] = 0;
+            metrics["reasoning_tokens"] = reasoningTokens;
+            metrics["reasoning_chars"] = reasoningChars;
             object tps = null;
             if (timings != null)
             {
@@ -2251,13 +2285,49 @@ namespace LoomC
             return jobs;
         }
 
+        public static List<Dictionary<string, object>> DiscoverLocalBackends(int timeoutMs)
+        {
+            string[][] candidates = new string[][]
+            {
+                new string[] { "ollama", "Ollama", "http://127.0.0.1:11434" },
+                new string[] { "lmstudio", "LM Studio", "http://127.0.0.1:1234" },
+                new string[] { "basalt", "Basalt", "http://127.0.0.1:8001" },
+                new string[] { "llamacpp", "llama.cpp", "http://127.0.0.1:8080" },
+                new string[] { "vllm", "vLLM", "http://127.0.0.1:8000" }
+            };
+            List<Dictionary<string, object>> found = new List<Dictionary<string, object>>();
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                McpBackendConfig probeCfg = new McpBackendConfig();
+                probeCfg.Id = candidates[i][0];
+                probeCfg.Engine = candidates[i][0];
+                probeCfg.DisplayName = candidates[i][1];
+                probeCfg.BaseUrl = candidates[i][2];
+                Dictionary<string, object> h = ProbeHealth(probeCfg, timeoutMs);
+                if (McpJson.GetBool(h, "reachable", false))
+                {
+                    Dictionary<string, object> item = new Dictionary<string, object>();
+                    item["id"] = probeCfg.Id;
+                    item["display_name"] = probeCfg.DisplayName;
+                    item["engine"] = probeCfg.Engine;
+                    item["base_url"] = probeCfg.BaseUrl;
+                    item["reachable"] = true;
+                    item["models"] = GetObj(h, "models");
+                    found.Add(item);
+                }
+            }
+            return found;
+        }
+
         public static Dictionary<string, object> SummarizeTokenSavings(string liveDir)
         {
             List<Dictionary<string, object>> jobs = ListJobs(liveDir, 0);
+            string todayStr = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             long promptTokens = 0;
             long cachedTokens = 0;
             long completionTokens = 0;
-            int jobCount = 0;
+            int totalJobs = 0;
+            int todayJobs = 0;
             HashSet<string> recordedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             try
@@ -2286,7 +2356,9 @@ namespace LoomC
                                     {
                                         Dictionary<string, object> b = kv.Value as Dictionary<string, object>;
                                         if (b == null) continue;
-                                        jobCount += (int)ToLong(GetObj(b, "jobs"));
+                                        int jc = (int)ToLong(GetObj(b, "jobs"));
+                                        totalJobs += jc;
+                                        if (string.Equals(kv.Key, todayStr, StringComparison.OrdinalIgnoreCase)) todayJobs += jc;
                                         promptTokens += ToLong(GetObj(b, "input_tokens"));
                                         cachedTokens += ToLong(GetObj(b, "cached_tokens"));
                                         completionTokens += ToLong(GetObj(b, "output_tokens"));
@@ -2303,26 +2375,36 @@ namespace LoomC
             {
                 string jid = GetObj(job, "job_id") != null ? GetObj(job, "job_id").ToString() : "";
                 if (!string.IsNullOrEmpty(jid) && recordedIds.Contains(jid)) continue;
+                string state = (GetObj(job, "state") != null ? GetObj(job, "state").ToString() : "").Trim().ToLowerInvariant();
+                Dictionary<string, object> ver = GetObj(job, "verify") as Dictionary<string, object>;
+                string verRes = (ver != null && GetObj(ver, "result") != null ? GetObj(ver, "result").ToString() : "").Trim().ToLowerInvariant();
+                if (state == "failed" || state == "cancelled" || state == "error" || verRes == "fail") continue;
+
                 object metricsObj = null;
                 job.TryGetValue("metrics", out metricsObj);
                 Dictionary<string, object> metrics = metricsObj as Dictionary<string, object>;
+                totalJobs++;
+                string started = GetObj(job, "started_at") != null ? GetObj(job, "started_at").ToString() : "";
+                if (started.Length >= 10 && string.Equals(started.Substring(0, 10), todayStr, StringComparison.Ordinal))
+                {
+                    todayJobs++;
+                }
                 if (metrics == null)
                 {
                     continue;
                 }
-                jobCount++;
                 promptTokens += ToLong(GetObj(metrics, "prompt_tokens"));
                 cachedTokens += ToLong(GetObj(metrics, "cached_tokens"));
                 completionTokens += ToLong(GetObj(metrics, "completion_tokens"));
             }
-            double cachedRatio = promptTokens > 0 ? Math.Round((double)cachedTokens / promptTokens, 4) : 0.0;
+            double estUsdSaved = Math.Round(promptTokens * 3.0 / 1000000.0 + completionTokens * 15.0 / 1000000.0, 4);
             Dictionary<string, object> summary = new Dictionary<string, object>();
-            summary["jobs"] = jobCount;
-            summary["prompt_tokens"] = promptTokens;
-            summary["cached_tokens"] = cachedTokens;
-            summary["completion_tokens"] = completionTokens;
-            summary["cached_ratio"] = cachedRatio;
-            summary["saved_prompt_tokens"] = cachedTokens;
+            summary["total_jobs"] = totalJobs;
+            summary["today_jobs"] = todayJobs;
+            summary["saved_output_tokens"] = completionTokens;
+            summary["saved_input_tokens"] = promptTokens;
+            summary["cached_kv_tokens"] = cachedTokens;
+            summary["est_usd_saved"] = estUsdSaved;
             return summary;
         }
 

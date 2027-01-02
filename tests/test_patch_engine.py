@@ -248,9 +248,17 @@ class TestMcpGuards(unittest.TestCase):
     def test_outside_workspace_denied(self):
         with tempfile.TemporaryDirectory() as other:
             target = os.path.join(other, "evil.py")
-            res = self._call({"task": "t", "edit_file": target})
+            res = self._call({"task": "t", "edit_file": target, "verify_cwd": self.root})
             self.assertFalse(res["ok"])
             self.assertEqual(res.get("code"), "ACCESS_DENIED")
+
+    def test_cross_workspace_allowed_independent_of_desktop_prefs(self):
+        with tempfile.TemporaryDirectory() as other:
+            target = os.path.join(other, "missing_other.py")
+            res = self._call({"task": "t", "edit_file": target})
+            self.assertFalse(res["ok"])
+            self.assertNotEqual(res.get("code"), "ACCESS_DENIED")
+            self.assertIn("does not exist", res["error"])
 
     def test_nonexistent_edit_file_rejected(self):
         target = os.path.join(self.root, "missing.py")
